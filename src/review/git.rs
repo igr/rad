@@ -88,7 +88,72 @@ pub struct GitOutput {
 
 /// Runs git, keeping at most `limit` bytes of stdout. Excess output is drained and flagged.
 pub fn run(cwd: &Path, args: &[&OsStr], limit: usize) -> Result<GitOutput> {
-    let mut child = git_command(cwd)
+    run_with(cwd, args, limit, None)
+}
+
+/// A private copy of a worktree's index. Porcelain `git diff` against the working files
+/// refreshes stat data and writes the index it read, even with `GIT_OPTIONAL_LOCKS=0`. Given
+/// this copy, it never writes (or locks) the repository's own index.
+pub(crate) struct PrivateIndex {
+    dir: PathBuf,
+}
+
+static PRIVATE_INDEX_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+impl PrivateIndex {
+    pub(crate) fn copy_of(worktree: &Path) -> Result<Self> {
+        let out = run(
+            worktree,
+            &[
+                os("rev-parse"),
+                os("--path-format=absolute"),
+                os("--git-path"),
+                os("index"),
+            ],
+            64 * 1024,
+        )?;
+        if out.code != Some(0) {
+            bail!("git rev-parse --git-path failed: {}", out.stderr.trim());
+        }
+        let real = PathBuf::from(OsStr::from_bytes(out.stdout.trim_ascii_end()));
+        let seq = PRIVATE_INDEX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("vcr-index-{}-{seq}", std::process::id()));
+        std::fs::create_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        let private = Self { dir };
+        match std::fs::copy(&real, private.path()) {
+            // No index yet (nothing staged in a new repository) reads as an empty one.
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                Err(anyhow!(e).context(format!("cannot copy {}", real.display())))
+            }
+            _ => Ok(private),
+        }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.dir.join("index")
+    }
+}
+
+impl Drop for PrivateIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// [`run`] with the index replaced by `index`.
+pub(crate) fn run_with(
+    cwd: &Path,
+    args: &[&OsStr],
+    limit: usize,
+    index: Option<&PrivateIndex>,
+) -> Result<GitOutput> {
+    let mut cmd = git_command(cwd);
+    if let Some(index) = index {
+        // A split index would make Git write a new shared index file into the Git directory.
+        cmd.env("GIT_INDEX_FILE", index.path())
+            .args(["-c", "core.splitIndex=false"]);
+    }
+    let mut child = cmd
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -128,9 +193,20 @@ pub fn run(cwd: &Path, args: &[&OsStr], limit: usize) -> Result<GitOutput> {
     })
 }
 
-fn os(s: &str) -> &OsStr {
+pub(crate) fn os(s: &str) -> &OsStr {
     OsStr::new(s)
 }
+
+/// Flags of every patch Review shows, so all views render the same way.
+pub(crate) const PATCH_FLAGS: [&str; 7] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--find-renames",
+    "--submodule=short",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
 
 /// Finds the Git worktree containing `path`. `Ok(None)` means "not inside a Git checkout".
 pub fn discover(path: &Path) -> Result<Option<WorktreeInfo>> {
@@ -200,6 +276,10 @@ pub enum Category {
     Staged,
     Unstaged,
     Untracked,
+    /// Merge base with the base branch → HEAD.
+    BranchCommits,
+    /// Merge base with the base branch → working files, untracked files included.
+    BranchAll,
 }
 
 impl Category {
@@ -209,6 +289,8 @@ impl Category {
             Category::Staged => "Staged",
             Category::Unstaged => "Unstaged",
             Category::Untracked => "Untracked",
+            Category::BranchCommits => "Branch commits",
+            Category::BranchAll => "Branch + uncommitted",
         }
     }
 
@@ -219,6 +301,8 @@ impl Category {
             Category::Staged => ("HEAD", "Index"),
             Category::Unstaged => ("Index", "Working file"),
             Category::Untracked => ("Empty", "Working file"),
+            Category::BranchCommits => ("Base", "HEAD"),
+            Category::BranchAll => ("Base", "Working file"),
         }
     }
 }
@@ -237,17 +321,12 @@ pub fn patch(
     orig_path: Option<&GitPath>,
     limit: usize,
 ) -> Result<Patch> {
-    let common = [
-        os("--no-color"),
-        os("--no-ext-diff"),
-        os("--no-textconv"),
-        os("--find-renames"),
-        os("--submodule=short"),
-        os("--src-prefix=a/"),
-        os("--dst-prefix=b/"),
-    ];
+    let common = PATCH_FLAGS.map(os);
     let mut args: Vec<&OsStr> = Vec::new();
     match category {
+        Category::BranchCommits | Category::BranchAll => {
+            bail!("branch rows need a merge base")
+        }
         Category::Staged => {
             args.push(os("diff"));
             args.push(os("--cached"));
@@ -273,11 +352,32 @@ pub fn patch(
             args.push(path.as_path().as_os_str());
         }
     }
-    let out = run(worktree, &args, limit)?;
-    // `diff --no-index` exits 1 when files differ; other diffs exit 0.
-    let ok = match category {
-        Category::Untracked => matches!(out.code, Some(0) | Some(1)),
-        _ => out.code == Some(0),
+    let index = match category {
+        Category::Unstaged | Category::Conflicted => Some(PrivateIndex::copy_of(worktree)?),
+        _ => None,
+    };
+    run_patch(
+        worktree,
+        &args,
+        category == Category::Untracked,
+        limit,
+        index.as_ref(),
+    )
+}
+
+/// Runs a `git diff` for one patch. A `--no-index` diff exits 1 when the files differ.
+pub(crate) fn run_patch(
+    worktree: &Path,
+    args: &[&OsStr],
+    no_index: bool,
+    limit: usize,
+    index: Option<&PrivateIndex>,
+) -> Result<Patch> {
+    let out = run_with(worktree, args, limit, index)?;
+    let ok = if no_index {
+        matches!(out.code, Some(0) | Some(1))
+    } else {
+        out.code == Some(0)
     };
     if !ok {
         bail!("git diff failed: {}", out.stderr.trim());

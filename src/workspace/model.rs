@@ -181,7 +181,25 @@ pub struct WorkspaceUi {
     #[serde(default)]
     pub review_selected_project_only: bool,
     #[serde(default)]
+    pub review_mode: ReviewMode,
+    /// Base branch per worktree root. No entry means `main`, then `master`.
+    #[serde(default)]
+    pub review_base: BTreeMap<PathBuf, String>,
+    #[serde(default)]
     pub projects: BTreeMap<ProjectId, ProjectUi>,
+}
+
+/// What Review compares.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMode {
+    /// Staged, unstaged, untracked and conflicted changes.
+    #[default]
+    Uncommitted,
+    /// Merge base with the base branch → HEAD.
+    BranchCommits,
+    /// Merge base with the base branch → working files.
+    BranchAll,
 }
 
 fn default_sidebar_width() -> f32 {
@@ -208,6 +226,8 @@ impl Default for WorkspaceUi {
             review_list_width: default_review_list_width(),
             review_split: false,
             review_selected_project_only: false,
+            review_mode: ReviewMode::Uncommitted,
+            review_base: BTreeMap::new(),
             projects: BTreeMap::new(),
         }
     }
@@ -261,5 +281,29 @@ mod tests {
         assert_eq!(ws.ui.selected_project, Some(b));
         assert!(!ws.ui.projects.contains_key(&a));
         assert!(ws.remove_project(a).is_none());
+    }
+
+    #[test]
+    fn review_mode_and_bases_default_and_round_trip() {
+        let old = r#"{"schema_version":1,"id":"6f1c2a52-6c0e-4d2f-9a4f-0a1b2c3d4e5f","name":"w","ui":{"active_view":"review"}}"#;
+        let mut ws: Workspace = serde_json::from_str(old).unwrap();
+        assert_eq!(ws.ui.review_mode, ReviewMode::Uncommitted);
+        assert!(ws.ui.review_base.is_empty());
+
+        ws.ui.review_mode = ReviewMode::BranchAll;
+        ws.ui
+            .review_base
+            .insert(PathBuf::from("/w/a"), "origin/main".into());
+        ws.ui
+            .review_base
+            .insert(PathBuf::from("/w/b"), "develop".into());
+        let json = serde_json::to_string(&ws).unwrap();
+        assert!(json.contains(r#""review_mode":"branch_all""#), "{json}");
+        let back: Workspace = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ws);
+        assert_eq!(
+            back.ui.review_base[std::path::Path::new("/w/a")],
+            "origin/main"
+        );
     }
 }

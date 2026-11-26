@@ -31,6 +31,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 - Exit status for saved CLI launches comes from a `/bin/sh` wrapper (Ghostty cannot report it on macOS).
 - Refresh-on-focus keeps the previous discovery result while re-checking (fixes Review selection being cleared).
 - Workspace metadata: versioned JSON, atomic writes, unsupported versions are never overwritten. `VCR_DATA_DIR` overrides the location (used for tests).
+- Diffs against working files (Unstaged, Conflicted, Branch + uncommitted) read a private copy of the index (`GIT_INDEX_FILE`). Porcelain `git diff` writes the index it reads when a file was touched but not changed, even with `GIT_OPTIONAL_LOCKS=0`; that write could make a concurrent `git add` or `git commit` fail on `index.lock`.
 
 ## Commands run (latest results)
 
@@ -38,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 64 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the GUI fix pass) |
+| `cargo test --locked` | 75 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the branch views) |
 | `./scripts/package-app.sh` | `dist/Vibe Control Room.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin vcr live_ -- --ignored --test-threads=1` | 3 passed (JDT, Kotlin, mixed) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -111,7 +112,33 @@ Found and documented, not changed:
 - Claude Code's own Java LSP plugin writes Eclipse metadata into the project (its JDT LS, not VCR's).
 - Pick a diff line by clicking its line number (the button tooltip says so).
 
+## Review branch views (2026-11-26)
+
+Review has a three-way switch: **Uncommitted** (as before), **Branch commits** (merge base with the base branch → HEAD) and **Branch + uncommitted** (merge base → working files, untracked files included). Change base… sets the base for each worktree; the default is `main`, then `master`. Design: `docs/superpowers/specs/2026-11-26-review-branch-views-design.md`. Plan: `docs/superpowers/plans/2026-11-26-review-branch-views.md`.
+
+| Test | Proves |
+| --- | --- |
+| `parses_raw_records_with_renames_modes_submodules_and_odd_names` | `git diff --raw -z` records become rows: renames, mode-only, submodules, odd names |
+| `branch_commits_use_the_merge_base_not_the_base_tip` | Commits on `main` after the split are not in the branch diff |
+| `branch_all_compares_the_merge_base_with_working_files` | Staged, unstaged and untracked work joins the branch diff |
+| `base_choice_and_notes` | Typed bases, invalid text, a missing base, unborn and on-base cases |
+| `master_is_the_fallback_and_unrelated_history_is_a_note` | `master` as the default; no common commit; no default base |
+| `every_branch_patch_in_the_fixtures_loads` | Every branch patch shape loads and parses |
+| `browse_target_maps_each_category_and_side` | The Open in Browse target for every category and side |
+| `review_mode_and_bases_default_and_round_trip` | Old workspaces load; the mode and the bases persist |
+| `working_tree_diffs_never_write_the_index` | Working-file diffs never write `.git/index` (see Decisions) |
+
+A fresh review found no critical issues and three important ones, all fixed with a failing test first:
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| In Branch + uncommitted, a path deleted on the branch and back on disk gave two rows with one identity; the open diff could jump to the other row | Untracked rows keep the Untracked category | `branch_all_compares_the_merge_base_with_working_files` |
+| A base such as `^main` passed `rev-parse --verify` and left the worktree in a failed state without Change base… | Only a bare commit id counts as resolved; the failure row has Change base… | `base_choice_and_notes` |
+| Working-file diffs wrote `.git/index` (also before this change, for Unstaged patches) | Private index copy | `working_tree_diffs_never_write_the_index` |
+
+The GUI checks #27–#31 in `docs/manual-checks.md` are not run yet (the owner was at the Mac).
+
 ## Next
 
-1. Owner review of this pass, then a commit.
-2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, scroll-restore check for Back/Forward on long files.
+1. Run the manual checks #27–#31 for the branch views.
+2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

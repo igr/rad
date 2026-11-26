@@ -73,7 +73,7 @@ pub struct Change {
 }
 
 /// A blob id usable for a snapshot: not all zeros and not a submodule commit.
-fn blob(hash: &str, mode: &str) -> Option<String> {
+pub(crate) fn blob(hash: &str, mode: &str) -> Option<String> {
     let usable = !hash.is_empty() && !hash.bytes().all(|b| b == b'0') && mode != "160000";
     usable.then(|| hash.to_string())
 }

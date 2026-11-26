@@ -13,6 +13,8 @@ pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 pub enum GitRev {
     Head,
     Index,
+    /// The merge base of a branch view.
+    Base,
 }
 
 /// Identity of a document. Display strings are never identities.
@@ -88,6 +90,7 @@ impl DocUri {
                 match rev {
                     GitRev::Head => "HEAD",
                     GitRev::Index => "Index",
+                    GitRev::Base => "base",
                 }
             ),
             DocUri::Virtual(s) => virtual_name(s),
@@ -274,6 +277,17 @@ pub fn read_file(path: &Path) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base_snapshot_is_labelled() {
+        let uri = DocUri::Git {
+            worktree: PathBuf::from("/w"),
+            rev: GitRev::Base,
+            path: GitPath(b"src/A.java".to_vec()),
+            blob: "abc".into(),
+        };
+        assert_eq!(uri.file_name(), "A.java (base)");
+    }
 
     #[test]
     fn file_uris_round_trip_with_spaces_and_unicode() {

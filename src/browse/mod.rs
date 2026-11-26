@@ -1451,6 +1451,7 @@ impl BrowseView {
                 match rev {
                     document::GitRev::Head => "HEAD",
                     document::GitRev::Index => "index (staged)",
+                    document::GitRev::Base => "merge base",
                 },
                 &blob[..blob.len().min(10)],
                 worktree.display()

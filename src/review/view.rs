@@ -7,8 +7,10 @@ use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    dialog::{DialogAction, DialogClose, DialogFooter},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
     h_flex,
+    input::{Input, InputState},
     label::Label,
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -16,13 +18,14 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::branch::{self, BranchOutcome};
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
 use super::model::{Change, ChangeKind, changes};
 use super::status::{BranchInfo, GitPath};
 use crate::app::ToggleDiffLayout;
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
-use crate::workspace::model::{ProjectId, ViewKind};
+use crate::workspace::model::{ProjectId, ReviewMode, ViewKind};
 use crate::workspace::session::{Discovery, SessionEvent, WorkspaceSession};
 
 #[derive(Clone)]
@@ -36,11 +39,54 @@ struct WorktreeReview {
     info: WorktreeInfo,
     projects: Vec<ProjectId>,
     status: Load<(BranchInfo, Vec<Change>)>,
+    /// The branch comparison of the current mode; not computed in Uncommitted mode.
+    branch: Load<BranchOutcome>,
     generation: u64,
     refreshing: bool,
     /// Another refresh was requested while one was running.
     pending: bool,
     _task: Option<Task<()>>,
+}
+
+impl WorktreeReview {
+    /// The loaded rows that `category` belongs to. `None` while they are loading.
+    fn list_for(&self, category: Category) -> Option<&[Change]> {
+        if !is_branch(category) {
+            return match &self.status {
+                Load::Ready((_, list)) => Some(list),
+                _ => None,
+            };
+        }
+        match &self.branch {
+            Load::Loading => None,
+            Load::Ready(BranchOutcome::Ready(d)) => Some(&d.changes),
+            Load::Ready(BranchOutcome::Note(_)) | Load::Failed(_) => Some(&[]),
+        }
+    }
+
+    /// Merge base and HEAD of the loaded branch comparison.
+    fn branch_range(&self) -> Option<(String, String)> {
+        match &self.branch {
+            Load::Ready(BranchOutcome::Ready(d)) => Some((d.merge_base.clone(), d.head.clone())),
+            _ => None,
+        }
+    }
+}
+
+fn is_branch(category: Category) -> bool {
+    matches!(category, Category::BranchCommits | Category::BranchAll)
+}
+
+fn mode_category(mode: ReviewMode) -> Option<Category> {
+    match mode {
+        ReviewMode::Uncommitted => None,
+        ReviewMode::BranchCommits => Some(Category::BranchCommits),
+        ReviewMode::BranchAll => Some(Category::BranchAll),
+    }
+}
+
+fn commits_since(n: usize, base: &str) -> String {
+    format!("{n} commit{} since {base}", if n == 1 { "" } else { "s" })
 }
 
 /// Identity of the selected row: worktree, category and raw path.
@@ -74,6 +120,12 @@ enum Row {
         tone: Tone,
         retry: Option<usize>,
     },
+    /// The branch summary or a branch note, with a Change base button.
+    Base {
+        worktree: PathBuf,
+        text: String,
+        tone: Tone,
+    },
     Category {
         category: Category,
         count: usize,
@@ -92,6 +144,39 @@ enum Loaded {
         text: String,
         files: Result<Vec<DiffFile>, String>,
     },
+}
+
+/// What Open in Browse opens for one side of a row. Snapshot sides open the exact blob the diff
+/// compared, never today's file.
+fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) -> Option<DocUri> {
+    let snapshot = |rev, path: &GitPath, blob: &Option<String>| {
+        blob.clone().map(|blob| DocUri::Git {
+            worktree: worktree.to_path_buf(),
+            rev,
+            path: path.clone(),
+            blob,
+        })
+    };
+    match side {
+        DiffSide::Modified if change.kind == ChangeKind::Deleted => None,
+        DiffSide::Modified => match change.category {
+            Category::Staged => snapshot(GitRev::Index, &change.path, &change.new_blob),
+            Category::BranchCommits => snapshot(GitRev::Head, &change.path, &change.new_blob),
+            Category::Unstaged
+            | Category::Untracked
+            | Category::Conflicted
+            | Category::BranchAll => Some(DocUri::File(worktree.join(change.path.as_path()))),
+        },
+        DiffSide::Original => {
+            let rev = match change.category {
+                Category::Staged => GitRev::Head,
+                Category::BranchCommits | Category::BranchAll => GitRev::Base,
+                Category::Unstaged | Category::Untracked | Category::Conflicted => GitRev::Index,
+            };
+            let path = change.orig_path.as_ref().unwrap_or(&change.path);
+            snapshot(rev, path, &change.old_blob)
+        }
+    }
 }
 
 /// True when `text` is the patch already shown for `sel`.
@@ -258,6 +343,7 @@ impl ReviewView {
                         info,
                         projects,
                         status: Load::Loading,
+                        branch: Load::Loading,
                         generation: 0,
                         refreshing: false,
                         pending: false,
@@ -285,6 +371,12 @@ impl ReviewView {
     }
 
     fn refresh(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let ui = &self.session.read(cx).workspace.ui;
+        let mode = ui.review_mode;
+        let base = self
+            .worktrees
+            .get(ix)
+            .and_then(|w| ui.review_base.get(&w.info.root).cloned());
         let Some(w) = self.worktrees.get_mut(ix) else {
             return;
         };
@@ -299,13 +391,29 @@ impl ReviewView {
         let root = w.info.root.clone();
         w._task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                let r = root.clone();
+                let (r, b) = (root.clone(), base.clone());
                 let result = cx
                     .background_spawn(async move {
-                        git::status(&r).map(|s| (s.branch.clone(), changes(&s)))
+                        let status = git::status(&r)?;
+                        let list = changes(&status);
+                        let branch = mode_category(mode).map(|category| {
+                            let untracked: Vec<GitPath> = list
+                                .iter()
+                                .filter(|c| c.category == Category::Untracked)
+                                .map(|c| c.path.clone())
+                                .collect();
+                            let to_working = category == Category::BranchAll;
+                            branch::branch_diff(&r, b.as_deref(), to_working, &untracked)
+                                .map_err(|e| format!("{e:#}"))
+                        });
+                        anyhow::Ok((status.branch.clone(), list, branch))
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    let ui = &this.session.read(cx).workspace.ui;
+                    // A mode or base change during the run makes its branch result stale.
+                    let current =
+                        ui.review_mode == mode && ui.review_base.get(&root) == base.as_ref();
                     let Some(w) = this.worktrees.iter_mut().find(|w| w.info.root == root) else {
                         return;
                     };
@@ -313,10 +421,18 @@ impl ReviewView {
                         return; // a newer refresh is running
                     }
                     w.refreshing = false;
-                    w.status = match result {
-                        Ok(v) => Load::Ready(v),
-                        Err(e) => Load::Failed(format!("{e:#}")),
-                    };
+                    match result {
+                        Ok((info, list, branch)) => {
+                            w.status = Load::Ready((info, list));
+                            if let Some(branch) = branch.filter(|_| current) {
+                                w.branch = match branch {
+                                    Ok(outcome) => Load::Ready(outcome),
+                                    Err(e) => Load::Failed(e),
+                                };
+                            }
+                        }
+                        Err(e) => w.status = Load::Failed(format!("{e:#}")),
+                    }
                     let again = std::mem::take(&mut w.pending);
                     this.revalidate_selection(cx);
                     if again
@@ -339,7 +455,7 @@ impl ReviewView {
         let Some(w) = self.worktrees.iter().find(|w| w.info.root == sel.worktree) else {
             return;
         };
-        let Load::Ready((_, list)) = &w.status else {
+        let Some(list) = w.list_for(sel.category) else {
             return;
         };
         match list
@@ -418,19 +534,33 @@ impl ReviewView {
             self.preview = Preview::Loading;
         }
         let worktree = sel.worktree.clone();
+        let range = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == sel.worktree)
+            .and_then(WorktreeReview::branch_range);
         self._preview_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let c = change.clone();
                 // Git and parsing both run off the UI thread.
                 let loaded = cx
                     .background_spawn(async move {
-                        match git::patch(
-                            &worktree,
-                            c.category,
-                            &c.path,
-                            c.orig_path.as_ref(),
-                            PATCH_LIMIT,
-                        ) {
+                        let patch = match (is_branch(c.category), &range) {
+                            (false, _) => git::patch(
+                                &worktree,
+                                c.category,
+                                &c.path,
+                                c.orig_path.as_ref(),
+                                PATCH_LIMIT,
+                            ),
+                            (true, Some((base, head))) => {
+                                branch::branch_patch(&worktree, base, head, &c, PATCH_LIMIT)
+                            }
+                            (true, None) => {
+                                Err(anyhow::anyhow!("the branch comparison is not loaded yet"))
+                            }
+                        };
+                        match patch {
                             Err(e) => Loaded::Failed(format!("{e:#}")),
                             Ok(p) if p.too_large => Loaded::TooLarge,
                             Ok(p) => {
@@ -517,6 +647,91 @@ impl ReviewView {
         });
     }
 
+    fn set_mode(&mut self, mode: ReviewMode, cx: &mut Context<Self>) {
+        if self.session.read(cx).workspace.ui.review_mode == mode {
+            return;
+        }
+        self.session.update(cx, |s, cx| {
+            s.workspace.ui.review_mode = mode;
+            s.mark_dirty(cx);
+        });
+        self.clear_selection(cx);
+        for w in &mut self.worktrees {
+            w.branch = Load::Loading;
+        }
+        self.refresh_all(cx);
+        cx.notify();
+    }
+
+    fn change_base(&mut self, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self
+            .session
+            .read(cx)
+            .workspace
+            .ui
+            .review_base
+            .get(&worktree);
+        let saved = saved.cloned().unwrap_or_default();
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(saved));
+        let field = input.clone();
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (input, weak, worktree) = (input.clone(), weak.clone(), worktree.clone());
+            dialog
+                .title("Base Branch")
+                .child(
+                    v_flex().gap_2().child(Input::new(&input)).child(
+                        Label::new("Empty uses main, then master. A branch, tag or commit works, for example origin/main.")
+                            .text_xs(),
+                    ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label("Cancel").outline()),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("ok").label("Use Base").primary()),
+                        ),
+                )
+                .on_ok(move |_, _, cx| {
+                    let text = input.read(cx).value().trim().to_string();
+                    let worktree = worktree.clone();
+                    let _ = weak.update(cx, |this, cx| this.set_base(worktree, text, cx));
+                    true
+                })
+        });
+        // Opening a dialog moves focus to the dialog; focus the field afterwards.
+        field.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Saves the base of one worktree (empty text: the default) and compares again.
+    fn set_base(&mut self, worktree: PathBuf, text: String, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| {
+            let bases = &mut s.workspace.ui.review_base;
+            if text.is_empty() {
+                bases.remove(&worktree);
+            } else {
+                bases.insert(worktree.clone(), text);
+            }
+            s.mark_dirty(cx);
+        });
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| s.worktree == worktree && is_branch(s.category))
+        {
+            self.clear_selection(cx);
+        }
+        if let Some(ix) = self.worktrees.iter().position(|w| w.info.root == worktree) {
+            self.worktrees[ix].branch = Load::Loading;
+            self.refresh(ix, cx);
+        }
+        cx.notify();
+    }
+
     /// Opens the picked line in Browse. Index and HEAD sides open read-only snapshots, so an
     /// old-side line number is never applied to the current working file.
     fn open_in_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,35 +758,7 @@ impl ReviewView {
                     .or_else(|| w.projects.first().copied())
             });
         let Some(project) = project else { return };
-        let original_path = change
-            .orig_path
-            .clone()
-            .unwrap_or_else(|| change.path.clone());
-        // Snapshot sides open the exact blob the diff compared, never today's file.
-        let snapshot = |rev: GitRev, path: GitPath, blob: Option<String>| {
-            blob.map(|blob| DocUri::Git {
-                worktree: sel.worktree.clone(),
-                rev,
-                path,
-                blob,
-            })
-        };
-        let uri = match (change.category, side) {
-            (
-                Category::Unstaged | Category::Untracked | Category::Conflicted,
-                DiffSide::Modified,
-            ) => Some(DocUri::File(sel.worktree.join(change.path.as_path()))),
-            (Category::Staged, DiffSide::Modified) => {
-                snapshot(GitRev::Index, change.path.clone(), change.new_blob.clone())
-            }
-            (Category::Staged, DiffSide::Original) => {
-                snapshot(GitRev::Head, original_path, change.old_blob.clone())
-            }
-            (_, DiffSide::Original) => {
-                snapshot(GitRev::Index, original_path, change.old_blob.clone())
-            }
-        };
-        let Some(uri) = uri else {
+        let Some(uri) = browse_target(&sel.worktree, &change, side) else {
             window.push_notification(
                 "This side of the comparison has no file content (the file was added or deleted).",
                 cx,
@@ -586,10 +773,95 @@ impl ReviewView {
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
     }
 
+    fn push_category(
+        &self,
+        rows: &mut Vec<Row>,
+        root: &std::path::Path,
+        category: Category,
+        items: &[&Change],
+    ) {
+        rows.push(Row::Category {
+            category,
+            count: items.len(),
+        });
+        for change in items.iter().take(MAX_ROWS_PER_CATEGORY) {
+            // A row's own category: branch lists also hold Untracked rows.
+            let selected = self.selection.as_ref().is_some_and(|s| {
+                s.worktree == root && s.category == change.category && s.path == change.path
+            });
+            rows.push(Row::Change {
+                worktree: root.to_path_buf(),
+                change: (*change).clone(),
+                selected,
+            });
+        }
+        if items.len() > MAX_ROWS_PER_CATEGORY {
+            let tool = if is_branch(category) {
+                "git diff"
+            } else {
+                "git status"
+            };
+            rows.push(Row::Note {
+                text: format!(
+                    "{} more {} changes are not listed. Use {tool} in the Terminal.",
+                    items.len() - MAX_ROWS_PER_CATEGORY,
+                    category.label().to_lowercase()
+                ),
+                tone: Tone::Warning,
+                retry: None,
+            });
+        }
+    }
+
+    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview, category: Category) {
+        let worktree = w.info.root.clone();
+        match &w.branch {
+            Load::Loading => rows.push(Row::Note {
+                text: "Reading branch…".into(),
+                tone: Tone::Muted,
+                retry: None,
+            }),
+            // Change base… stays reachable: a saved base can be the cause.
+            Load::Failed(e) => rows.push(Row::Base {
+                worktree,
+                text: format!("Branch comparison failed: {e}"),
+                tone: Tone::Danger,
+            }),
+            Load::Ready(BranchOutcome::Note(text)) => rows.push(Row::Base {
+                worktree,
+                text: text.clone(),
+                tone: Tone::Warning,
+            }),
+            Load::Ready(BranchOutcome::Ready(d)) => {
+                rows.push(Row::Base {
+                    worktree,
+                    text: commits_since(d.commits, &d.base),
+                    tone: Tone::Muted,
+                });
+                if d.changes.is_empty() {
+                    let what = if category == Category::BranchCommits && d.commits == 0 {
+                        "commits"
+                    } else {
+                        "changes"
+                    };
+                    rows.push(Row::Note {
+                        text: format!("No {what} since {}.", d.base),
+                        tone: Tone::Muted,
+                        retry: None,
+                    });
+                } else {
+                    let items: Vec<&Change> = d.changes.iter().collect();
+                    self.push_category(rows, &w.info.root, category, &items);
+                }
+            }
+        }
+    }
+
     /// Flattens worktrees and changes into fixed-height rows for a virtualized list.
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
         let only_selected = ws.workspace.ui.review_selected_project_only;
+        let mode = mode_category(ws.workspace.ui.review_mode);
         let selected_project = ws.selected_project();
         let mut rows = Vec::new();
         let visible: Vec<(usize, &WorktreeReview)> = self
@@ -640,23 +912,24 @@ impl ReviewView {
                 tone: Tone::Muted,
                 retry: None,
             });
-            match &w.status {
-                Load::Loading => rows.push(Row::Note {
+            match (&w.status, mode) {
+                (Load::Loading, _) => rows.push(Row::Note {
                     text: "Reading Git status…".into(),
                     tone: Tone::Muted,
                     retry: None,
                 }),
-                Load::Failed(e) => rows.push(Row::Note {
+                (Load::Failed(e), _) => rows.push(Row::Note {
                     text: format!("Git status failed: {e}"),
                     tone: Tone::Danger,
                     retry: Some(ix),
                 }),
-                Load::Ready((_, list)) if list.is_empty() => rows.push(Row::Note {
+                (Load::Ready(_), Some(category)) => self.push_branch(&mut rows, w, category),
+                (Load::Ready((_, list)), None) if list.is_empty() => rows.push(Row::Note {
                     text: "No local changes.".into(),
                     tone: Tone::Muted,
                     retry: None,
                 }),
-                Load::Ready((_, list)) => {
+                (Load::Ready((_, list)), None) => {
                     for category in [
                         Category::Conflicted,
                         Category::Staged,
@@ -665,35 +938,8 @@ impl ReviewView {
                     ] {
                         let items: Vec<&Change> =
                             list.iter().filter(|c| c.category == category).collect();
-                        if items.is_empty() {
-                            continue;
-                        }
-                        rows.push(Row::Category {
-                            category,
-                            count: items.len(),
-                        });
-                        for change in items.iter().take(MAX_ROWS_PER_CATEGORY) {
-                            let selected = self.selection.as_ref().is_some_and(|s| {
-                                s.worktree == w.info.root
-                                    && s.category == category
-                                    && s.path == change.path
-                            });
-                            rows.push(Row::Change {
-                                worktree: w.info.root.clone(),
-                                change: (*change).clone(),
-                                selected,
-                            });
-                        }
-                        if items.len() > MAX_ROWS_PER_CATEGORY {
-                            rows.push(Row::Note {
-                                text: format!(
-                                    "{} more {} changes are not listed. Use git status in the Terminal.",
-                                    items.len() - MAX_ROWS_PER_CATEGORY,
-                                    category.label().to_lowercase()
-                                ),
-                                tone: Tone::Warning,
-                                retry: None,
-                            });
+                        if !items.is_empty() {
+                            self.push_category(&mut rows, &w.info.root, category, &items);
                         }
                     }
                 }
@@ -733,6 +979,11 @@ impl ReviewView {
                 .map(|ix| {
                     let row = rows[ix].clone();
                     let view = view.clone();
+                    let tone_color = |tone: Tone| match tone {
+                        Tone::Muted => theme.muted_foreground,
+                        Tone::Danger => theme.danger,
+                        Tone::Warning => theme.warning,
+                    };
                     let base = h_flex()
                         .id(("review-row", ix))
                         .h(px(24.))
@@ -769,14 +1020,40 @@ impl ReviewView {
                                 )
                             })
                             .into_any_element(),
+                        Row::Base {
+                            worktree,
+                            text,
+                            tone,
+                        } => base
+                            .pl_3()
+                            .child(
+                                Label::new(text)
+                                    .text_xs()
+                                    .truncate()
+                                    .flex_1()
+                                    .text_color(tone_color(tone)),
+                            )
+                            .child(
+                                Button::new(("change-base", ix))
+                                    .xsmall()
+                                    .ghost()
+                                    .label("Change base…")
+                                    .on_click(move |_, window, cx| {
+                                        let worktree = worktree.clone();
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.change_base(worktree, window, cx)
+                                        });
+                                    }),
+                            )
+                            .into_any_element(),
                         Row::Note { text, tone, retry } => base
-                            .child(Label::new(text).text_xs().truncate().flex_1().text_color(
-                                match tone {
-                                    Tone::Muted => theme.muted_foreground,
-                                    Tone::Danger => theme.danger,
-                                    Tone::Warning => theme.warning,
-                                },
-                            ))
+                            .child(
+                                Label::new(text)
+                                    .text_xs()
+                                    .truncate()
+                                    .flex_1()
+                                    .text_color(tone_color(tone)),
+                            )
                             .when_some(retry, |h, wix| {
                                 h.child(
                                     Button::new(("retry", wix))
@@ -962,6 +1239,20 @@ impl Render for ReviewView {
             _ => "Only selected project".into(),
         };
         let only = ui.review_selected_project_only;
+        let mode = ui.review_mode;
+        let modes = [
+            (ReviewMode::Uncommitted, "Uncommitted"),
+            (ReviewMode::BranchCommits, "Branch commits"),
+            (ReviewMode::BranchAll, "Branch + uncommitted"),
+        ]
+        .map(|(m, label)| {
+            Button::new(label)
+                .xsmall()
+                .label(label)
+                .when(mode == m, |b| b.primary())
+                .when(mode != m, |b| b.ghost())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx)))
+        });
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -973,6 +1264,8 @@ impl Render for ReviewView {
                     .py_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
+                    .children(modes)
+                    .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
                     .child(
                         Button::new("filter-all")
                             .xsmall()
@@ -1051,6 +1344,104 @@ mod tests {
             category,
             path: GitPath(path.as_bytes().to_vec()),
         }
+    }
+
+    #[test]
+    fn commits_since_counts_and_pluralises() {
+        assert_eq!(commits_since(0, "main"), "0 commits since main");
+        assert_eq!(commits_since(1, "main"), "1 commit since main");
+        assert_eq!(
+            commits_since(3, "origin/main"),
+            "3 commits since origin/main"
+        );
+    }
+
+    #[test]
+    fn browse_target_maps_each_category_and_side() {
+        let wt = std::path::Path::new("/w");
+        let change = |category, kind| Change {
+            category,
+            path: GitPath(b"src/A.java".to_vec()),
+            orig_path: None,
+            kind,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: Some("old".into()),
+            new_blob: Some("new".into()),
+        };
+        let file = Some(DocUri::File(PathBuf::from("/w/src/A.java")));
+        let git = |rev, path: &[u8], blob: &str| {
+            Some(DocUri::Git {
+                worktree: PathBuf::from("/w"),
+                rev,
+                path: GitPath(path.to_vec()),
+                blob: blob.into(),
+            })
+        };
+        let (new, old) = (DiffSide::Modified, DiffSide::Original);
+        let modified = |category| change(category, ChangeKind::Modified);
+        for category in [
+            Category::Unstaged,
+            Category::Untracked,
+            Category::Conflicted,
+        ] {
+            assert_eq!(browse_target(wt, &modified(category), new), file);
+            assert_eq!(
+                browse_target(wt, &modified(category), old),
+                git(GitRev::Index, b"src/A.java", "old")
+            );
+        }
+        let cases = [
+            (
+                Category::Staged,
+                new,
+                git(GitRev::Index, b"src/A.java", "new"),
+            ),
+            (
+                Category::Staged,
+                old,
+                git(GitRev::Head, b"src/A.java", "old"),
+            ),
+            (
+                Category::BranchCommits,
+                new,
+                git(GitRev::Head, b"src/A.java", "new"),
+            ),
+            (
+                Category::BranchCommits,
+                old,
+                git(GitRev::Base, b"src/A.java", "old"),
+            ),
+            (Category::BranchAll, new, file.clone()),
+            (
+                Category::BranchAll,
+                old,
+                git(GitRev::Base, b"src/A.java", "old"),
+            ),
+        ];
+        for (category, side, want) in cases {
+            assert_eq!(
+                browse_target(wt, &modified(category), side),
+                want,
+                "{category:?}"
+            );
+        }
+
+        let mut renamed = change(Category::BranchCommits, ChangeKind::Renamed { score: 90 });
+        renamed.orig_path = Some(GitPath(b"src/Old.java".to_vec()));
+        assert_eq!(
+            browse_target(wt, &renamed, old),
+            git(GitRev::Base, b"src/Old.java", "old")
+        );
+        for category in [Category::Unstaged, Category::BranchAll] {
+            assert_eq!(
+                browse_target(wt, &change(category, ChangeKind::Deleted), new),
+                None
+            );
+        }
+        let mut added = change(Category::BranchAll, ChangeKind::Added);
+        added.old_blob = None;
+        assert_eq!(browse_target(wt, &added, old), None);
     }
 
     #[test]

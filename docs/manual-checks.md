@@ -47,6 +47,18 @@ Driver: a guarded helper that sends keys only to VCR's process and refuses any c
 | 25 | Long diff: scroll, then let the CLI touch other files | Diff keeps its position | **Passed** |
 | 26 | Cmd-3 from the terminal, then Cmd-1/Cmd-Q | Shortcuts and menus keep working | **Passed** (Browse-only menu items are disabled outside Browse, as intended) |
 
+## Branch views (added 2026-11-26, not run yet)
+
+Use the `branch` project of the test workspace. Its branch `feature` has 2 commits, and `main` moved on after the split. It also has an unstaged edit, a staged new file, an untracked file, and `delete-me.txt`, which a branch commit deleted and which is back on disk, not added.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 27 | Switch Uncommitted, Branch commits, Branch + uncommitted with a file selected; quit and reopen | Each switch clears the selection; the switch position is restored after reopen | Not run yet |
+| 28 | Branch commits and Branch + uncommitted on `branch`; set the base of `branch` to `feature~1`; set the base of `repo-linked` to `feature` | "2 commits since main"; no `keep.txt`; `staged.txt` and `untracked.txt` only in Branch + uncommitted; `delete-me.txt` there twice (deleted, and untracked), and selecting one highlights only that row; then "1 commit since feature~1"; `repo-linked` shows "0 commits since feature" while `repo` keeps `main` | Not run yet |
+| 29 | Commit in the Terminal while Branch commits shows a diff; then move the base: `git -C <fx>/branch branch -f main feature~1` | The count goes up and the list and the open diff update; after the move "1 commit since main" (plus the new commit) and the diff follows | Not run yet |
+| 30 | Change base to `-x`, then `^main`, then empty; Open in Browse on the base, HEAD and working sides | A "Not a valid base" note, a "not found" note (each with Change base…), then `main` again; read-only base and HEAD snapshots; the real file in Branch + uncommitted | Not run yet |
+| 31 | Narrow window (about 720 px wide) in Review | The header buttons stay readable and do not overlap | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

@@ -28,6 +28,7 @@ projects = [
     project("java-maven", f"{root}/tests/fixtures/java-maven"),
     project("kotlin-gradle", f"{root}/tests/fixtures/kotlin-gradle"),
     project("mixed-java-kotlin", f"{root}/tests/fixtures/mixed-java-kotlin"),
+    project("branch", f"{fx}/branch"),
 ]
 data = os.path.join(target, "data")
 os.makedirs(os.path.join(data, "workspaces"), exist_ok=True)

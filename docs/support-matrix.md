@@ -45,6 +45,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Open in Browse from HEAD/index side at the picked line | Verified (pick a line by clicking its number) |
 | External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
+| Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
+| Branch + uncommitted (merge base → working files, untracked included) | Verified headless (fixture tests); GUI unverified |
 | Git writes (stage, commit, …) | Unsupported by design |
 
 ## Terminal

@@ -19,6 +19,8 @@ cargo run --release                 # development run
 open "dist/Vibe Control Room.app"
 ```
 
+With [just](https://github.com/casey/just): `just build` (the app bundle), `just run` (build, then open), `just clean` (remove `target/` and `dist/`).
+
 For Java and Kotlin navigation, install the language servers (see setup). Without them, browsing, Terminal and Review still work.
 
 ## Checks

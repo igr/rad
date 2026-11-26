@@ -97,4 +97,32 @@ printf 'main side\n' > "$REPO/conflict.txt"
 g commit -qam main
 g merge -q other >/dev/null 2>&1 || true
 
+# --- branch with its own commits; main moves on after the split
+REPO="$TARGET/branch"
+init
+printf 'keep\n' > "$REPO/keep.txt"
+printf 'one\ntwo\nthree\n' > "$REPO/change.txt"
+printf 'r1\nr2\nr3\nr4\nr5\nr6\nr7\nr8\n' > "$REPO/rename-me.txt"
+printf 'bye\n' > "$REPO/delete-me.txt"
+g add -A && g commit -qm base
+g checkout -qb feature
+printf 'one\ntwo committed\nthree\n' > "$REPO/change.txt"
+printf 'added on the branch\n' > "$REPO/added.txt"
+g mv rename-me.txt renamed.txt
+g rm -q delete-me.txt
+g add -A && g commit -qm "feature 1"
+printf 'one\ntwo committed\nthree\nfour committed\n' > "$REPO/change.txt"
+g commit -qam "feature 2"
+g checkout -q main
+printf 'keep, changed on main\n' > "$REPO/keep.txt"
+g commit -qam "main moves on"
+g checkout -q feature
+# Uncommitted work on top of the branch.
+printf 'one\ntwo committed\nthree\nfour committed\nfive unstaged\n' > "$REPO/change.txt"
+printf 'staged only\n' > "$REPO/staged.txt"
+g add staged.txt
+printf 'not added\n' > "$REPO/untracked.txt"
+# Deleted by a branch commit, then created again and not added.
+printf 'back again\n' > "$REPO/delete-me.txt"
+
 echo "$TARGET"
