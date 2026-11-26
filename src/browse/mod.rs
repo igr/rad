@@ -1,0 +1,1911 @@
+pub mod document;
+pub mod history;
+pub mod outline;
+pub mod quick_open;
+pub mod search;
+pub mod tree;
+
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Editor, EditorState, Input, InputEvent, InputState},
+    label::Label,
+    resizable::{h_resizable, resizable_panel},
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::{
+    BROWSE_CONTEXT, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition, ReimportProject,
+    RestartLanguageServer, ShowLanguageLog, ToggleOutline,
+};
+use crate::language::position::{LineIndex, PositionEncoding};
+use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
+use crate::workspace::model::{ProjectId, ProjectUi, SavedDocument};
+use crate::workspace::session::{SessionEvent, WorkspaceSession};
+use document::{Content, DocUri};
+use history::{History, NavEntry};
+use outline::OutlineItem;
+use quick_open::QuickOpen;
+use search::TextMatch;
+use tree::{DirState, FileTree};
+
+/// Where to put the selection after a document opens.
+#[derive(Clone, Debug)]
+pub enum Reveal {
+    Bytes(Range<usize>),
+    /// Zero-based line.
+    Line(usize),
+    Lsp(lsp_types::Range, PositionEncoding),
+}
+
+pub struct DocEntry {
+    pub content: Content,
+    pub revision: u64,
+    pub outline: Option<Arc<Vec<OutlineItem>>>,
+    pub outline_revision: u64,
+}
+
+struct Tab {
+    uri: DocUri,
+    editor: Entity<EditorState>,
+    shown_revision: u64,
+    pending: Option<Reveal>,
+    _sub: Subscription,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftMode {
+    Files,
+    Search,
+}
+
+struct SearchPanel {
+    input: Entity<InputState>,
+    case_sensitive: bool,
+    regex: bool,
+    results: Vec<TextMatch>,
+    status: String,
+    generation: u64,
+    cancel: Arc<AtomicBool>,
+    _task: Option<Task<()>>,
+    _sub: Subscription,
+}
+
+/// Results shown in the bottom panel: references or several definition targets.
+pub struct ResultsPanel {
+    pub title: String,
+    pub groups: Vec<(DocUri, Vec<NavTarget>)>,
+    pub note: Option<String>,
+}
+
+struct ProjectBrowse {
+    tree: FileTree,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    history: History,
+    left: LeftMode,
+    search: Option<SearchPanel>,
+    results: Option<ResultsPanel>,
+    /// Increments on every navigation; late definition/reference replies for older values are dropped.
+    nav_generation: u64,
+    show_outline: bool,
+    restored: bool,
+}
+
+pub struct BrowseView {
+    session: Entity<WorkspaceSession>,
+    pub language: Entity<LanguageManager>,
+    docs: HashMap<DocUri, DocEntry>,
+    projects: HashMap<ProjectId, ProjectBrowse>,
+    loading: HashMap<DocUri, Task<()>>,
+    focus: FocusHandle,
+    quick_open: Option<Entity<QuickOpen>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl BrowseView {
+    pub fn new(
+        session: Entity<WorkspaceSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let language = cx.new(|cx| LanguageManager::new(session.clone(), cx));
+        let subs = vec![
+            cx.subscribe_in(
+                &session,
+                window,
+                |this, _, ev: &SessionEvent, window, cx| this.on_session_event(ev, window, cx),
+            ),
+            cx.observe(&language, |_, _, cx| cx.notify()),
+            cx.subscribe_in(
+                &language,
+                window,
+                |this, _, ev: &crate::language::LanguageEvent, window, cx| {
+                    this.on_language_event(ev, window, cx)
+                },
+            ),
+        ];
+        Self {
+            session,
+            language,
+            docs: HashMap::new(),
+            projects: HashMap::new(),
+            loading: HashMap::new(),
+            focus: cx.focus_handle(),
+            quick_open: None,
+            _subscriptions: subs,
+        }
+    }
+
+    pub fn shutdown(&mut self, cx: &mut Context<Self>) {
+        self.save_ui(cx);
+        self.language.update(cx, |l, cx| l.shutdown_all(cx));
+        self.projects.clear();
+        self.docs.clear();
+        self.loading.clear();
+    }
+
+    pub fn status_summary(&self, cx: &App) -> Option<String> {
+        self.language.read(cx).status_summary()
+    }
+
+    fn selected(&self, cx: &App) -> Option<ProjectId> {
+        self.session.read(cx).selected_project()
+    }
+
+    fn on_session_event(&mut self, ev: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            SessionEvent::ProjectRemoved(id) => {
+                self.projects.remove(id);
+                self.language.update(cx, |l, cx| l.project_removed(*id, cx));
+            }
+            SessionEvent::FsChanged(change) => {
+                let change = change.clone();
+                for p in self.projects.values_mut() {
+                    let all = change.overflow;
+                    if p.tree.invalidate(&change.paths, all) {
+                        cx.notify();
+                    }
+                }
+                let affected: Vec<DocUri> = self
+                    .docs
+                    .keys()
+                    .filter(|u| match u {
+                        DocUri::File(p) => change.overflow || change.paths.iter().any(|c| c == p),
+                        _ => false,
+                    })
+                    .cloned()
+                    .collect();
+                for uri in affected {
+                    self.load_doc(uri, window, cx);
+                }
+                self.language
+                    .update(cx, |l, cx| l.files_changed(&change, cx));
+                self.load_tree_dirs(cx);
+            }
+            SessionEvent::RefreshRequested => {
+                for p in self.projects.values_mut() {
+                    p.tree.invalidate(&[], true);
+                }
+                let uris: Vec<DocUri> = self
+                    .docs
+                    .keys()
+                    .filter(|u| matches!(u, DocUri::File(_)))
+                    .cloned()
+                    .collect();
+                for uri in uris {
+                    self.load_doc(uri, window, cx);
+                }
+                self.load_tree_dirs(cx);
+            }
+            SessionEvent::SelectionChanged
+            | SessionEvent::ProjectsChanged
+            | SessionEvent::DiscoveryChanged => {
+                self.ensure_project(window, cx);
+            }
+            SessionEvent::WorkspaceRenamed => {}
+        }
+        cx.notify();
+    }
+
+    fn on_language_event(
+        &mut self,
+        ev: &crate::language::LanguageEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match ev {
+            crate::language::LanguageEvent::VirtualDocument { uri, result } => {
+                let content = match result {
+                    Ok(text) => Content::Text(Arc::from(text.as_str())),
+                    Err(e) => Content::Unsupported(e.clone()),
+                };
+                self.set_doc_content(uri.clone(), content, window, cx);
+            }
+        }
+    }
+
+    /// Creates per-project state for the selected project and restores saved tabs once.
+    fn ensure_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let ws = self.session.read(cx);
+        let Some(project) = ws.workspace.project(id) else {
+            return;
+        };
+        let root = project.root.clone();
+        let saved = ws
+            .workspace
+            .ui
+            .projects
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
+        self.projects.entry(id).or_insert_with(|| ProjectBrowse {
+            tree: FileTree::new(root.clone(), saved.expanded_dirs.clone()),
+            tabs: Vec::new(),
+            active: None,
+            history: History::default(),
+            left: LeftMode::Files,
+            search: None,
+            results: None,
+            nav_generation: 0,
+            show_outline: true,
+            restored: false,
+        });
+        let needs_restore = !self.projects[&id].restored;
+        if needs_restore {
+            self.projects.get_mut(&id).unwrap().restored = true;
+            for doc in &saved.open_documents {
+                if let Some(uri) = DocUri::from_persisted(&doc.uri) {
+                    self.open_tab(
+                        id,
+                        uri,
+                        Some(Reveal::Bytes(doc.cursor_offset..doc.cursor_offset)),
+                        false,
+                        window,
+                        cx,
+                    );
+                }
+            }
+            if let Some(active) = saved.active_document
+                && let Some(p) = self.projects.get_mut(&id)
+                && active < p.tabs.len()
+            {
+                p.active = Some(active);
+            }
+        }
+        self.load_tree_dirs(cx);
+    }
+
+    fn load_tree_dirs(&mut self, cx: &mut Context<Self>) {
+        for (id, p) in self.projects.iter_mut() {
+            for dir in p.tree.dirs_to_load() {
+                p.tree.dirs.insert(dir.clone(), DirState::Loading);
+                let id = *id;
+                cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                    let d = dir.clone();
+                    let result = cx.background_spawn(async move { tree::list_dir(&d) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(p) = this.projects.get_mut(&id) {
+                            p.tree.dirs.insert(
+                                dir,
+                                match result {
+                                    Ok(e) => DirState::Loaded(e),
+                                    Err(e) => DirState::Failed(e),
+                                },
+                            );
+                            this.load_tree_dirs(cx);
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    pub fn save_ui(&mut self, cx: &mut Context<Self>) {
+        let mut states = Vec::new();
+        for (id, p) in &self.projects {
+            let open_documents = p
+                .tabs
+                .iter()
+                .filter_map(|t| {
+                    let uri = t.uri.to_persisted()?;
+                    let editor = t.editor.read(cx);
+                    Some(SavedDocument {
+                        uri,
+                        cursor_offset: editor.cursor(),
+                        scroll_y: editor.scroll_y_f64(),
+                    })
+                })
+                .collect();
+            states.push((
+                *id,
+                ProjectUi {
+                    open_documents,
+                    active_document: p.active,
+                    expanded_dirs: p.tree.expanded_relative(),
+                },
+            ));
+        }
+        self.session.update(cx, |s, cx| {
+            for (id, ui) in states {
+                if s.workspace.project(id).is_some() {
+                    s.workspace.ui.projects.insert(id, ui);
+                }
+            }
+            s.mark_dirty(cx);
+        });
+    }
+
+    pub fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_project(window, cx);
+        if let Some(tab) = self.active_tab(cx) {
+            tab.editor.update(cx, |e, cx| e.focus(window, cx));
+        } else {
+            self.focus.focus(window, cx);
+        }
+    }
+
+    fn active_tab(&self, cx: &App) -> Option<&Tab> {
+        let p = self.projects.get(&self.selected(cx)?)?;
+        p.tabs.get(p.active?)
+    }
+
+    fn current_entry(&self, project: ProjectId, cx: &App) -> Option<NavEntry> {
+        let p = self.projects.get(&project)?;
+        let tab = p.tabs.get(p.active?)?;
+        let editor = tab.editor.read(cx);
+        Some(NavEntry {
+            uri: tab.uri.clone(),
+            selection: editor.selected_range(),
+            scroll_y: editor.scroll_y_f64(),
+        })
+    }
+
+    /// Opens `uri` in `project`, optionally revealing a location and recording history.
+    pub fn open_location(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        reveal: Option<Reveal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.read(cx).selected_project() != Some(project) {
+            self.session
+                .update(cx, |s, cx| s.select_project(project, cx));
+        }
+        self.ensure_project(window, cx);
+        if let Some(current) = self.current_entry(project, cx)
+            && let Some(p) = self.projects.get_mut(&project)
+        {
+            p.history.push(current);
+        }
+        self.open_tab(project, uri, reveal, true, window, cx);
+    }
+
+    fn open_tab(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        reveal: Option<Reveal>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.projects.get_mut(&project) else {
+            return;
+        };
+        p.nav_generation += 1;
+        if let DocUri::File(path) = &uri
+            && path.starts_with(&p.tree.root)
+        {
+            p.tree.reveal(path);
+        }
+        let ix = match p.tabs.iter().position(|t| t.uri == uri) {
+            Some(ix) => ix,
+            None => {
+                let language = uri.language();
+                let editor = cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .language(language)
+                        .line_number(true)
+                        .searchable(true)
+                        .soft_wrap(false)
+                });
+                editor.update(cx, |e, cx| e.set_readonly(true, cx));
+                let sub = cx.subscribe(&editor, |_, _, _: &InputEvent, cx| cx.notify());
+                p.tabs.push(Tab {
+                    uri: uri.clone(),
+                    editor,
+                    shown_revision: 0,
+                    pending: None,
+                    _sub: sub,
+                });
+                p.tabs.len() - 1
+            }
+        };
+        p.active = Some(ix);
+        p.tabs[ix].pending = reveal;
+        if !self.docs.contains_key(&uri) {
+            self.docs.insert(
+                uri.clone(),
+                DocEntry {
+                    content: Content::Loading,
+                    revision: 0,
+                    outline: None,
+                    outline_revision: 0,
+                },
+            );
+            self.load_doc(uri.clone(), window, cx);
+        } else {
+            self.sync_tabs(&uri, window, cx);
+        }
+        if focus {
+            let editor = self.projects[&project].tabs[ix].editor.clone();
+            editor.update(cx, |e, cx| e.focus(window, cx));
+        }
+        self.load_tree_dirs(cx);
+        self.save_ui(cx);
+        cx.notify();
+    }
+
+    fn load_doc(&mut self, uri: DocUri, window: &mut Window, cx: &mut Context<Self>) {
+        match &uri {
+            DocUri::File(path) => {
+                let path = path.clone();
+                let u = uri.clone();
+                let task = cx.spawn_in(
+                    window,
+                    async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                        let content = cx
+                            .background_spawn(async move { document::read_file(&path) })
+                            .await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.loading.remove(&u);
+                            this.set_doc_content(u, content, window, cx);
+                        });
+                    },
+                );
+                self.loading.insert(uri, task);
+            }
+            DocUri::Git {
+                worktree,
+                rev,
+                path,
+            } => {
+                let spec = match rev {
+                    document::GitRev::Head => [b"HEAD:".as_slice(), &path.0].concat(),
+                    document::GitRev::Index => [b":".as_slice(), &path.0].concat(),
+                };
+                let worktree = worktree.clone();
+                let u = uri.clone();
+                let task = cx.spawn_in(
+                    window,
+                    async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                        let content = cx
+                            .background_spawn(async move {
+                                match crate::review::git::show_blob(
+                                    &worktree,
+                                    &spec,
+                                    document::MAX_TEXT_BYTES,
+                                ) {
+                                    Ok(bytes) => {
+                                        let size = bytes.len() as u64;
+                                        document::classify(bytes, size)
+                                    }
+                                    Err(e) => Content::Failed(format!("{e:#}")),
+                                }
+                            })
+                            .await;
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.loading.remove(&u);
+                            this.set_doc_content(u, content, window, cx);
+                        });
+                    },
+                );
+                self.loading.insert(uri, task);
+            }
+            DocUri::Virtual(_) => {
+                let project = self.selected(cx);
+                self.language.update(cx, |l, cx| {
+                    l.request_virtual_document(project, uri.clone(), cx)
+                });
+            }
+        }
+    }
+
+    fn set_doc_content(
+        &mut self,
+        uri: DocUri,
+        content: Content,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = self.docs.entry(uri.clone()).or_insert(DocEntry {
+            content: Content::Loading,
+            revision: 0,
+            outline: None,
+            outline_revision: 0,
+        });
+        let changed = match (&entry.content, &content) {
+            (Content::Text(a), Content::Text(b)) => a != b,
+            _ => true,
+        };
+        if changed || entry.revision == 0 {
+            entry.content = content;
+            entry.revision += 1;
+            entry.outline = None;
+            let revision = entry.revision;
+            if let (Some(text), DocUri::File(_)) = (entry.content.text().cloned(), &uri) {
+                self.language
+                    .update(cx, |l, cx| l.document_changed(&uri, text, revision, cx));
+            }
+            self.compute_outline(uri.clone(), cx);
+        }
+        self.sync_tabs(&uri, window, cx);
+        cx.notify();
+    }
+
+    fn compute_outline(&mut self, uri: DocUri, cx: &mut Context<Self>) {
+        let Some(entry) = self.docs.get(&uri) else {
+            return;
+        };
+        let language = uri.language();
+        let Some(text) = entry.content.text().cloned() else {
+            return;
+        };
+        if !outline::supports(language) {
+            return;
+        }
+        let revision = entry.revision;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let items = cx
+                .background_spawn(
+                    async move { outline::outline(language, &text).unwrap_or_default() },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(e) = this.docs.get_mut(&uri)
+                    && e.revision == revision
+                {
+                    e.outline = Some(Arc::new(items));
+                    e.outline_revision = revision;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Pushes the current snapshot into every tab showing `uri`, keeping selection and scroll.
+    fn sync_tabs(&mut self, uri: &DocUri, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.docs.get(uri) else {
+            return;
+        };
+        let revision = entry.revision;
+        let text = entry.content.text().cloned();
+        for p in self.projects.values_mut() {
+            for tab in p.tabs.iter_mut().filter(|t| &t.uri == uri) {
+                if tab.shown_revision != revision {
+                    let editor = tab.editor.clone();
+                    let new_text = text.clone().unwrap_or_else(|| Arc::from(""));
+                    editor.update(cx, |e, cx| {
+                        let selection = e.selected_range();
+                        let scroll = e.scroll_offset();
+                        e.set_value(SharedString::from(new_text.to_string()), window, cx);
+                        if tab.shown_revision != 0 {
+                            let len = new_text.len();
+                            let clamp = |o: usize| {
+                                let mut o = o.min(len);
+                                while !new_text.is_char_boundary(o) {
+                                    o -= 1;
+                                }
+                                o
+                            };
+                            e.set_selected_range(clamp(selection.start)..clamp(selection.end), cx);
+                            e.set_scroll_offset(scroll, cx);
+                        }
+                    });
+                    tab.shown_revision = revision;
+                }
+                if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
+                    tab.pending = None;
+                    apply_reveal(&tab.editor, text, &reveal, window, cx);
+                }
+            }
+        }
+    }
+
+    fn close_tab(&mut self, project: ProjectId, ix: usize, cx: &mut Context<Self>) {
+        let Some(p) = self.projects.get_mut(&project) else {
+            return;
+        };
+        if ix >= p.tabs.len() {
+            return;
+        }
+        let tab = p.tabs.remove(ix);
+        p.active = match p.active {
+            Some(a) if a > ix => Some(a - 1),
+            Some(a) if a == ix => {
+                if p.tabs.is_empty() {
+                    None
+                } else {
+                    Some(ix.min(p.tabs.len() - 1))
+                }
+            }
+            other => other,
+        };
+        let still_open = self
+            .projects
+            .values()
+            .any(|p| p.tabs.iter().any(|t| t.uri == tab.uri));
+        if !still_open {
+            self.docs.remove(&tab.uri);
+            self.language
+                .update(cx, |l, cx| l.document_closed(&tab.uri, cx));
+        }
+        self.save_ui(cx);
+        cx.notify();
+    }
+
+    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let current = self.current_entry(id, cx);
+        let target = self
+            .projects
+            .get_mut(&id)
+            .and_then(|p| p.history.back(current));
+        if let Some(t) = target {
+            self.restore_entry(id, t, window, cx);
+        }
+    }
+
+    fn go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let current = self.current_entry(id, cx);
+        let target = self
+            .projects
+            .get_mut(&id)
+            .and_then(|p| p.history.forward(current));
+        if let Some(t) = target {
+            self.restore_entry(id, t, window, cx);
+        }
+    }
+
+    fn restore_entry(
+        &mut self,
+        project: ProjectId,
+        entry: NavEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let scroll = entry.scroll_y;
+        self.open_tab(
+            project,
+            entry.uri.clone(),
+            Some(Reveal::Bytes(entry.selection.clone())),
+            true,
+            window,
+            cx,
+        );
+        if let Some(p) = self.projects.get(&project)
+            && let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix))
+            && tab.pending.is_none()
+        {
+            tab.editor
+                .update(cx, |e, cx| e.set_scroll_y_f64(scroll, cx));
+        }
+    }
+
+    pub fn quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(root) = self
+            .session
+            .read(cx)
+            .workspace
+            .project(id)
+            .map(|p| p.root.clone())
+        else {
+            return;
+        };
+        let view = cx.entity().downgrade();
+        let qo = cx.new(|cx| QuickOpen::new(root, id, view, window, cx));
+        self.quick_open = Some(qo.clone());
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Go to File").w(px(640.)).child(qo.clone())
+        });
+    }
+
+    pub fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_project(window, cx);
+        let Some(id) = self.selected(cx) else { return };
+        let Some(p) = self.projects.get_mut(&id) else {
+            return;
+        };
+        p.left = LeftMode::Search;
+        if p.search.is_none() {
+            let input =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Search text in project"));
+            let sub = cx.subscribe_in(
+                &input,
+                window,
+                move |this, _, ev: &InputEvent, window, cx| {
+                    if let InputEvent::PressEnter { .. } = ev {
+                        this.run_text_search(id, window, cx);
+                    }
+                },
+            );
+            p.search = Some(SearchPanel {
+                input,
+                case_sensitive: false,
+                regex: false,
+                results: Vec::new(),
+                status: "Type a query and press Enter.".into(),
+                generation: 0,
+                cancel: Arc::new(AtomicBool::new(false)),
+                _task: None,
+                _sub: sub,
+            });
+        }
+        if let Some(s) = &p.search {
+            let input = s.input.clone();
+            input.update(cx, |i, cx| i.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn run_text_search(
+        &mut self,
+        project: ProjectId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self
+            .session
+            .read(cx)
+            .workspace
+            .project(project)
+            .map(|p| p.root.clone())
+        else {
+            return;
+        };
+        let Some(s) = self
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.search.as_mut())
+        else {
+            return;
+        };
+        let query = s.input.read(cx).value().to_string();
+        s.cancel.store(true, Ordering::Relaxed);
+        s.cancel = Arc::new(AtomicBool::new(false));
+        s.generation += 1;
+        s.results.clear();
+        if query.is_empty() {
+            s.status = "Type a query and press Enter.".into();
+            cx.notify();
+            return;
+        }
+        let re = match search::build_regex(&query, s.case_sensitive, s.regex) {
+            Ok(re) => re,
+            Err(e) => {
+                s.status = format!("Invalid pattern: {e}");
+                cx.notify();
+                return;
+            }
+        };
+        s.status = "Searching…".into();
+        let generation = s.generation;
+        let cancel = s.cancel.clone();
+        s._task = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let outcome = cx
+                    .background_spawn(async move { search::text_search(&root, &re, &cancel) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(s) = this
+                        .projects
+                        .get_mut(&project)
+                        .and_then(|p| p.search.as_mut())
+                    else {
+                        return;
+                    };
+                    if s.generation != generation || outcome.cancelled {
+                        return;
+                    }
+                    s.status = if outcome.truncated {
+                        format!(
+                            "Showing the first {} matches (limit reached) in {} files searched.",
+                            outcome.matches.len(),
+                            outcome.files_searched
+                        )
+                    } else {
+                        format!(
+                            "{} matches in {} files searched.",
+                            outcome.matches.len(),
+                            outcome.files_searched
+                        )
+                    };
+                    s.results = outcome.matches;
+                    cx.notify();
+                });
+            }),
+        );
+        cx.notify();
+    }
+
+    // ---- language actions
+
+    fn cursor_request(&self, cx: &App) -> Option<(ProjectId, DocUri, Arc<str>, u64, usize, u64)> {
+        let id = self.selected(cx)?;
+        let p = self.projects.get(&id)?;
+        let tab = p.tabs.get(p.active?)?;
+        let entry = self.docs.get(&tab.uri)?;
+        let text = entry.content.text()?.clone();
+        let offset = tab.editor.read(cx).cursor();
+        Some((
+            id,
+            tab.uri.clone(),
+            text,
+            entry.revision,
+            offset,
+            p.nav_generation,
+        ))
+    }
+
+    fn go_to_definition(
+        &mut self,
+        _: &GoToDefinition,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((project, uri, text, revision, offset, generation)) = self.cursor_request(cx)
+        else {
+            return;
+        };
+        let task = self.language.update(cx, |l, cx| {
+            l.definition(project, &uri, text, revision, offset, cx)
+        });
+        self.handle_nav_task(project, generation, "Definitions", task, window, cx);
+    }
+
+    fn find_references(&mut self, _: &FindReferences, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((project, uri, text, revision, offset, generation)) = self.cursor_request(cx)
+        else {
+            return;
+        };
+        let task = self.language.update(cx, |l, cx| {
+            l.references(project, &uri, text, revision, offset, cx)
+        });
+        self.handle_nav_task(project, generation, "References", task, window, cx);
+    }
+
+    fn handle_nav_task(
+        &mut self,
+        project: ProjectId,
+        generation: u64,
+        title: &'static str,
+        task: Task<NavResult>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = self.projects.get_mut(&project) {
+            p.results = Some(ResultsPanel {
+                title: format!("{title}: working…"),
+                groups: Vec::new(),
+                note: None,
+            });
+        }
+        cx.notify();
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let result = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let Some(p) = this.projects.get_mut(&project) else {
+                        return;
+                    };
+                    if p.nav_generation != generation {
+                        // The user navigated meanwhile; this reply is obsolete.
+                        log::info!(
+                            "dropping stale {title} reply (generation {generation} != {})",
+                            p.nav_generation
+                        );
+                        return;
+                    }
+                    match result {
+                        NavResult::Targets(targets)
+                            if title == "Definitions" && targets.len() == 1 =>
+                        {
+                            p.results = None;
+                            let t = targets.into_iter().next().unwrap();
+                            this.open_location(
+                                project,
+                                t.uri.clone(),
+                                Some(Reveal::Lsp(t.range, t.encoding)),
+                                window,
+                                cx,
+                            );
+                        }
+                        NavResult::Targets(targets) => {
+                            let mut groups: Vec<(DocUri, Vec<NavTarget>)> = Vec::new();
+                            for t in targets {
+                                match groups.iter_mut().find(|(u, _)| *u == t.uri) {
+                                    Some((_, v)) => v.push(t),
+                                    None => groups.push((t.uri.clone(), vec![t])),
+                                }
+                            }
+                            let count: usize = groups.iter().map(|g| g.1.len()).sum();
+                            p.results = Some(ResultsPanel {
+                                title: format!("{title}: {count} in {} files", groups.len()),
+                                note: if count == 0 {
+                                    Some("No results.".into())
+                                } else {
+                                    None
+                                },
+                                groups,
+                            });
+                        }
+                        NavResult::Unavailable(reason) => {
+                            p.results = Some(ResultsPanel {
+                                title: title.to_string(),
+                                groups: Vec::new(),
+                                note: Some(reason),
+                            });
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .detach();
+    }
+
+    fn reveal_in_active(
+        &mut self,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(current) = self.current_entry(id, cx)
+            && let Some(p) = self.projects.get_mut(&id)
+        {
+            p.history.push(current);
+            p.nav_generation += 1;
+        }
+        let Some(tab) = self.active_tab(cx) else {
+            return;
+        };
+        let Some(text) = self
+            .docs
+            .get(&tab.uri)
+            .and_then(|d| d.content.text().cloned())
+        else {
+            return;
+        };
+        apply_reveal(
+            &tab.editor.clone(),
+            &text,
+            &Reveal::Bytes(range),
+            window,
+            cx,
+        );
+    }
+}
+
+/// Moves the editor selection to `reveal`, converting protocol positions with the snapshot text.
+fn apply_reveal(
+    editor: &Entity<EditorState>,
+    text: &str,
+    reveal: &Reveal,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let index = LineIndex::new(text);
+    let range = match reveal {
+        Reveal::Bytes(r) => r.start.min(text.len())..r.end.min(text.len()),
+        Reveal::Line(line) => {
+            let start = index.line_start((*line).min(index.line_count().saturating_sub(1)));
+            start..start
+        }
+        Reveal::Lsp(r, enc) => {
+            index.lsp_offset(text, r.start, *enc)..index.lsp_offset(text, r.end, *enc)
+        }
+    };
+    let mut start = range.start;
+    while !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let line = index.line_of(start);
+    let chars = text[index.line_start(line)..start].chars().count();
+    editor.update(cx, |e, cx| {
+        e.set_cursor_position(
+            gpui_kit::component::input::Position::new(line as u32, chars as u32),
+            window,
+            cx,
+        );
+        if range.end > range.start {
+            e.set_selected_range(range.clone(), cx);
+        }
+    });
+}
+
+impl BrowseView {
+    fn render_tree(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = self.projects.get(&id) else {
+            return div().into_any_element();
+        };
+        let rows = p.tree.rows();
+        let selected = p.tree.selected.clone();
+        let view = cx.entity().downgrade();
+        let theme_accent = cx.theme().accent;
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
+        uniform_list("file-tree", rows.len(), move |range, _, _| {
+            range
+                .map(|ix| {
+                    let row = rows[ix].clone();
+                    let view = view.clone();
+                    let path = row.entry.path.clone();
+                    let is_dir = row.entry.is_dir;
+                    let is_selected = selected.as_ref() == Some(&path);
+                    let icon = if row.note.is_some() {
+                        None
+                    } else if is_dir {
+                        Some(if row.expanded {
+                            gpui_kit::assets::IconName::FolderOpen
+                        } else {
+                            gpui_kit::assets::IconName::Folder
+                        })
+                    } else {
+                        Some(gpui_kit::assets::IconName::File)
+                    };
+                    h_flex()
+                        .id(("tree-row", ix))
+                        .h(px(22.))
+                        .pl(px(8. + row.depth as f32 * 14.))
+                        .gap_1()
+                        .when(is_selected, |d| d.bg(theme_accent))
+                        .hover(|d| d.bg(theme_accent.opacity(0.5)))
+                        .when_some(icon, |d, i| d.child(Icon::new(i).xsmall()))
+                        .child(match &row.note {
+                            Some(n) => Label::new(n.clone())
+                                .text_xs()
+                                .text_color(if n.starts_with("Cannot") {
+                                    danger
+                                } else {
+                                    muted
+                                })
+                                .into_any_element(),
+                            None => Label::new(row.entry.name.clone())
+                                .text_sm()
+                                .truncate()
+                                .into_any_element(),
+                        })
+                        .when(row.note.is_none(), |d| {
+                            d.on_click(move |_, window, cx| {
+                                let path = path.clone();
+                                let _ = view.update(cx, |this, cx| {
+                                    let Some(id) = this.selected(cx) else { return };
+                                    if is_dir {
+                                        if let Some(p) = this.projects.get_mut(&id) {
+                                            p.tree.toggle(&path);
+                                            p.tree.selected = Some(path);
+                                        }
+                                        this.load_tree_dirs(cx);
+                                        this.save_ui(cx);
+                                        cx.notify();
+                                    } else {
+                                        this.open_location(
+                                            id,
+                                            DocUri::File(path),
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                });
+                            })
+                        })
+                })
+                .collect::<Vec<_>>()
+        })
+        .size_full()
+        .into_any_element()
+    }
+
+    fn render_search(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(s) = self.projects.get(&id).and_then(|p| p.search.as_ref()) else {
+            return div().into_any_element();
+        };
+        let root = self
+            .session
+            .read(cx)
+            .workspace
+            .project(id)
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
+        let results = s.results.clone();
+        let view = cx.entity().downgrade();
+        let muted = cx.theme().muted_foreground;
+        let accent = cx.theme().accent;
+        v_flex()
+            .size_full()
+            .gap_1()
+            .p_1()
+            .child(Input::new(&s.input).small().cleanable(true))
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(
+                        Button::new("case")
+                            .xsmall()
+                            .label("Aa")
+                            .tooltip("Match case")
+                            .when(s.case_sensitive, |b| b.primary())
+                            .when(!s.case_sensitive, |b| b.ghost())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(s) =
+                                    this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
+                                {
+                                    s.case_sensitive = !s.case_sensitive;
+                                }
+                                this.run_text_search(id, window, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("regex")
+                            .xsmall()
+                            .label(".*")
+                            .tooltip("Regular expression")
+                            .when(s.regex, |b| b.primary())
+                            .when(!s.regex, |b| b.ghost())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(s) =
+                                    this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
+                                {
+                                    s.regex = !s.regex;
+                                }
+                                this.run_text_search(id, window, cx);
+                            })),
+                    )
+                    .child(
+                        Label::new(s.status.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .flex_1()
+                            .truncate(),
+                    ),
+            )
+            .child(
+                div().flex_1().min_h_0().child(
+                    uniform_list("search-results", results.len(), move |range, _, _| {
+                        range
+                            .map(|ix| {
+                                let m = results[ix].clone();
+                                let rel = m
+                                    .path
+                                    .strip_prefix(&root)
+                                    .unwrap_or(&m.path)
+                                    .display()
+                                    .to_string();
+                                let view = view.clone();
+                                v_flex()
+                                    .id(("search-row", ix))
+                                    .h(px(36.))
+                                    .px_2()
+                                    .hover(|d| d.bg(accent.opacity(0.5)))
+                                    .child(
+                                        Label::new(format!("{}:{}", rel, m.line + 1))
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        Label::new(m.line_text.trim().to_string())
+                                            .text_sm()
+                                            .truncate(),
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        let m = m.clone();
+                                        let _ = view.update(cx, |this, cx| {
+                                            if let Some(id) = this.selected(cx) {
+                                                this.open_location(
+                                                    id,
+                                                    DocUri::File(m.path.clone()),
+                                                    Some(Reveal::Bytes(m.offset..m.offset + m.len)),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        });
+                                    })
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .size_full(),
+                ),
+            )
+            .into_any_element()
+    }
+
+    fn render_left(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let mode = self
+            .projects
+            .get(&id)
+            .map(|p| p.left)
+            .unwrap_or(LeftMode::Files);
+        let switch = |label: &'static str, m: LeftMode, cx: &mut Context<Self>| {
+            Button::new(label)
+                .xsmall()
+                .label(label)
+                .when(mode == m, |b| b.primary())
+                .when(mode != m, |b| b.ghost())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if m == LeftMode::Search {
+                        this.find_in_project(window, cx);
+                    } else if let Some(p) = this.projects.get_mut(&id) {
+                        p.left = m;
+                        cx.notify();
+                    }
+                }))
+        };
+        v_flex()
+            .size_full()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_1()
+                    .p_1()
+                    .child(switch("Files", LeftMode::Files, cx))
+                    .child(switch("Search", LeftMode::Search, cx))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("go-to-file")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Search)
+                            .tooltip("Go to File (⌘P)")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.quick_open(window, cx)),
+                            ),
+                    ),
+            )
+            .child(div().flex_1().min_h_0().child(match mode {
+                LeftMode::Files => self.render_tree(id, cx),
+                LeftMode::Search => self.render_search(id, cx),
+            }))
+            .into_any_element()
+    }
+
+    fn render_tabs(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = self.projects.get(&id) else {
+            return div().into_any_element();
+        };
+        let mut bar = h_flex()
+            .id("tabs")
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().tab_bar);
+        for (ix, tab) in p.tabs.iter().enumerate() {
+            let active = p.active == Some(ix);
+            let missing = matches!(
+                self.docs.get(&tab.uri).map(|d| &d.content),
+                Some(Content::Missing)
+            );
+            let title = tab.uri.file_name();
+            let tooltip = match &tab.uri {
+                DocUri::File(path) => path.display().to_string(),
+                DocUri::Git { worktree, path, .. } => {
+                    format!("{} in {}", path.display(), worktree.display())
+                }
+                DocUri::Virtual(s) => s.clone(),
+            };
+            bar = bar.child(
+                h_flex()
+                    .id(("tab", ix))
+                    .gap_1()
+                    .pl_3()
+                    .pr_1()
+                    .py_1()
+                    .border_r_1()
+                    .border_color(cx.theme().border)
+                    .when(active, |d| d.bg(cx.theme().tab_active))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if let Some(p) = this.projects.get_mut(&id) {
+                            p.active = Some(ix);
+                            p.nav_generation += 1;
+                        }
+                        this.save_ui(cx);
+                        this.focus_main(window, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        Label::new(title)
+                            .text_sm()
+                            .when(missing, |l| l.line_through())
+                            .when(!active, |l| l.text_color(cx.theme().muted_foreground)),
+                    )
+                    .child(
+                        Button::new(("close-tab", ix))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Close)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.close_tab(id, ix, cx)),
+                            ),
+                    ),
+            );
+        }
+        bar.into_any_element()
+    }
+
+    fn render_editor(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(p) = self.projects.get(&id) else {
+            return div().into_any_element();
+        };
+        let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix)) else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .child(Label::new("No file open").text_color(cx.theme().muted_foreground))
+                .child(
+                    Label::new("Choose a file in the tree, or press ⌘P to go to a file.")
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .into_any_element();
+        };
+        let entry = self.docs.get(&tab.uri);
+        let message = entry.and_then(|e| e.content.describe());
+        let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
+        let header = match &tab.uri {
+            DocUri::File(path) => {
+                let root = self
+                    .session
+                    .read(cx)
+                    .workspace
+                    .project(id)
+                    .map(|p| p.root.clone());
+                root.and_then(|r| path.strip_prefix(&r).ok().map(Path::to_path_buf))
+                    .unwrap_or_else(|| path.clone())
+                    .display()
+                    .to_string()
+            }
+            DocUri::Git {
+                rev,
+                path,
+                worktree,
+            } => format!(
+                "{} — read-only {} snapshot from {}",
+                path.display(),
+                match rev {
+                    document::GitRev::Head => "HEAD",
+                    document::GitRev::Index => "index (staged)",
+                },
+                worktree.display()
+            ),
+            DocUri::Virtual(s) => format!(
+                "{} — read-only dependency source",
+                document::percent_decode(s)
+            ),
+        };
+        let lang = self.language.read(cx).status_for(id, &tab.uri);
+        let can_back = p.history.can_go_back();
+        let can_forward = p.history.can_go_forward();
+        let mut col = v_flex().size_full().child(
+            h_flex()
+                .gap_2()
+                .px_2()
+                .py_0p5()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Label::new(header)
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .truncate(),
+                )
+                .when(lossy, |h| {
+                    h.child(
+                        Label::new("Not valid UTF-8: shown with replacement characters")
+                            .text_xs()
+                            .text_color(cx.theme().warning),
+                    )
+                })
+                .when(
+                    matches!(
+                        lang,
+                        LanguageStatus::Failed(_) | LanguageStatus::Unavailable(_)
+                    ),
+                    |h| {
+                        h.child(
+                            Button::new("language-settings")
+                                .xsmall()
+                                .label("Settings…")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(crate::app::OpenLanguageSettings),
+                                        cx,
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new("language-restart")
+                                .xsmall()
+                                .label("Restart")
+                                .on_click(|_, window, cx| {
+                                    window.dispatch_action(Box::new(RestartLanguageServer), cx)
+                                }),
+                        )
+                    },
+                )
+                .child(render_language_status(lang.clone(), cx))
+                .child(
+                    Button::new("nav-back")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(gpui_kit::assets::IconName::ArrowLeft))
+                        .tooltip("Back (⌘[)")
+                        .disabled(!can_back)
+                        .on_click(cx.listener(|this, _, w, cx| this.go_back(&GoBack, w, cx))),
+                )
+                .child(
+                    Button::new("nav-forward")
+                        .xsmall()
+                        .ghost()
+                        .icon(Icon::new(gpui_kit::assets::IconName::ArrowRight))
+                        .tooltip("Forward (⌘])")
+                        .disabled(!can_forward)
+                        .on_click(cx.listener(|this, _, w, cx| this.go_forward(&GoForward, w, cx))),
+                )
+                .child(
+                    Button::new("definition")
+                        .xsmall()
+                        .ghost()
+                        .label("Definition")
+                        .tooltip("Go to Definition (F12 / ⌘B)")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.go_to_definition(&GoToDefinition, w, cx)
+                        })),
+                )
+                .child(
+                    Button::new("references")
+                        .xsmall()
+                        .ghost()
+                        .label("References")
+                        .tooltip("Find References (⇧F12)")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.find_references(&FindReferences, w, cx)
+                        })),
+                ),
+        );
+        col = match message {
+            Some(m) => col.child(
+                v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .child(Label::new(m).text_color(cx.theme().muted_foreground)),
+            ),
+            None => col.child(
+                div().flex_1().min_h_0().child(
+                    Editor::new(&tab.editor)
+                        .readonly(true)
+                        .bordered(false)
+                        .size_full()
+                        .text_size(px(13.)),
+                ),
+            ),
+        };
+        col.into_any_element()
+    }
+
+    fn render_outline(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+        let tab = self
+            .projects
+            .get(&id)
+            .and_then(|p| p.active.and_then(|ix| p.tabs.get(ix)));
+        let entry = tab.and_then(|t| self.docs.get(&t.uri));
+        let language = tab.map(|t| t.uri.language()).unwrap_or("text");
+        let mut col = v_flex()
+            .size_full()
+            .border_l_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .child(
+                        Label::new("OUTLINE")
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .flex_1(),
+                    )
+                    .child(
+                        Label::new("structure")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            );
+        let items = match (entry, outline::supports(language)) {
+            (None, _) => {
+                return col
+                    .child(Label::new("No file open").text_xs().px_2())
+                    .into_any_element();
+            }
+            (Some(_), false) => {
+                return col
+                    .child(
+                        Label::new("Outline is available for Java and Kotlin files.")
+                            .text_xs()
+                            .px_2(),
+                    )
+                    .into_any_element();
+            }
+            (Some(e), true) => match &e.outline {
+                None => {
+                    return col
+                        .child(Label::new("Parsing…").text_xs().px_2())
+                        .into_any_element();
+                }
+                Some(items) => items.clone(),
+            },
+        };
+        let flat: Vec<(usize, OutlineItem)> = OutlineItem::flatten(&items)
+            .into_iter()
+            .map(|(d, i)| (d, i.clone()))
+            .collect();
+        if flat.is_empty() {
+            col = col.child(Label::new("No declarations found.").text_xs().px_2());
+            return col.into_any_element();
+        }
+        let view = cx.entity().downgrade();
+        let accent = cx.theme().accent;
+        let muted = cx.theme().muted_foreground;
+        col.child(
+            div().flex_1().min_h_0().child(
+                uniform_list("outline", flat.len(), move |range, _, _| {
+                    range
+                        .map(|ix| {
+                            let (depth, item) = flat[ix].clone();
+                            let view = view.clone();
+                            let sel = item.selection.clone();
+                            h_flex()
+                                .id(("outline-row", ix))
+                                .h(px(22.))
+                                .pl(px(6. + depth as f32 * 12.))
+                                .gap_1()
+                                .hover(|d| d.bg(accent.opacity(0.5)))
+                                .child(Label::new(item.kind.label()).text_xs().text_color(muted))
+                                .child(Label::new(item.name.clone()).text_sm())
+                                .child(
+                                    Label::new(item.detail.clone())
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .truncate(),
+                                )
+                                .on_click(move |_, window, cx| {
+                                    let sel = sel.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.reveal_in_active(sel, window, cx)
+                                    });
+                                })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .size_full(),
+            ),
+        )
+        .into_any_element()
+    }
+
+    fn render_results(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.projects.get(&id)?;
+        let r = p.results.as_ref()?;
+        let root = self
+            .session
+            .read(cx)
+            .workspace
+            .project(id)
+            .map(|p| p.root.clone())
+            .unwrap_or_default();
+        let mut rows: Vec<(Option<DocUri>, String, Option<NavTarget>)> = Vec::new();
+        for (uri, targets) in &r.groups {
+            let label = match uri {
+                DocUri::File(path) => path
+                    .strip_prefix(&root)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+                other => other.file_name(),
+            };
+            let scope = targets
+                .first()
+                .and_then(|t| t.scope.clone())
+                .map(|s| format!("  ·  {s}"))
+                .unwrap_or_default();
+            rows.push((None, format!("{label}{scope}"), None));
+            for t in targets {
+                rows.push((
+                    Some(uri.clone()),
+                    format!(
+                        "{:>5}  {}",
+                        t.range.start.line + 1,
+                        t.snippet.clone().unwrap_or_default().trim()
+                    ),
+                    Some(t.clone()),
+                ));
+            }
+        }
+        let view = cx.entity().downgrade();
+        let accent = cx.theme().accent;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            v_flex()
+                .h(px(220.))
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    h_flex()
+                        .px_2()
+                        .py_0p5()
+                        .bg(cx.theme().tab_bar)
+                        .child(
+                            Label::new(r.title.clone())
+                                .text_xs()
+                                .font_semibold()
+                                .flex_1(),
+                        )
+                        .child(
+                            Button::new("close-results")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(p) = this.projects.get_mut(&id) {
+                                        p.results = None;
+                                    }
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .when_some(r.note.clone(), |d, n| {
+                    d.child(Label::new(n).text_sm().px_2().py_1())
+                })
+                .child(
+                    div().flex_1().min_h_0().child(
+                        uniform_list("results", rows.len(), move |range, _, _| {
+                            range
+                                .map(|ix| {
+                                    let (uri, text, target) = rows[ix].clone();
+                                    let view = view.clone();
+                                    let is_header = target.is_none();
+                                    h_flex()
+                                        .id(("result-row", ix))
+                                        .h(px(20.))
+                                        .px_2()
+                                        .when(!is_header, |d| {
+                                            d.pl_4().hover(|d| d.bg(accent.opacity(0.5)))
+                                        })
+                                        .child(
+                                            Label::new(text)
+                                                .text_xs()
+                                                .truncate()
+                                                .when(is_header, |l| l.font_semibold())
+                                                .when(!is_header, |l| {
+                                                    l.font_family("Menlo").text_color(muted)
+                                                }),
+                                        )
+                                        .when_some(uri.zip(target), |d, (uri, t)| {
+                                            d.on_click(move |_, window, cx| {
+                                                let (uri, t) = (uri.clone(), t.clone());
+                                                let _ = view.update(cx, |this, cx| {
+                                                    if let Some(id) = this.selected(cx) {
+                                                        this.open_location(
+                                                            id,
+                                                            uri,
+                                                            Some(Reveal::Lsp(t.range, t.encoding)),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    }
+                                                });
+                                            })
+                                        })
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .size_full(),
+                    ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn render_language_status(status: LanguageStatus, cx: &App) -> AnyElement {
+    let (text, color) = match &status {
+        LanguageStatus::NotApplicable => return div().into_any_element(),
+        LanguageStatus::NotStarted => (
+            "Language service: idle".to_string(),
+            cx.theme().muted_foreground,
+        ),
+        LanguageStatus::Starting(m) => (
+            format!("Language service: {m}"),
+            cx.theme().muted_foreground,
+        ),
+        LanguageStatus::Ready(name) => (format!("{name}: ready"), cx.theme().success),
+        LanguageStatus::Failed(e) => (format!("Language service failed: {e}"), cx.theme().danger),
+        LanguageStatus::Unavailable(e) => (e.clone(), cx.theme().warning),
+    };
+    Label::new(text)
+        .text_xs()
+        .text_color(color)
+        .truncate()
+        .max_w(px(380.))
+        .into_any_element()
+}
+
+impl Render for BrowseView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self
+            .selected(cx)
+            .is_some_and(|id| !self.projects.contains_key(&id))
+        {
+            self.ensure_project(window, cx);
+        }
+        let Some(id) = self.selected(cx) else {
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .key_context(BROWSE_CONTEXT)
+                .track_focus(&self.focus)
+                .child(
+                    Label::new("Select or add a project to browse its files.")
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .into_any_element();
+        };
+        let exists = self
+            .session
+            .read(cx)
+            .runtime
+            .get(&id)
+            .map(|r| r.exists)
+            .unwrap_or(true);
+        if !exists {
+            let root = self
+                .session
+                .read(cx)
+                .workspace
+                .project(id)
+                .map(|p| p.root.display().to_string())
+                .unwrap_or_default();
+            return v_flex()
+                .size_full()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .key_context(BROWSE_CONTEXT)
+                .track_focus(&self.focus)
+                .child(
+                    Label::new(format!("The project folder is missing: {root}"))
+                        .text_color(cx.theme().danger),
+                )
+                .child(
+                    Label::new("Restore the folder or remove the project from the workspace.")
+                        .text_sm(),
+                )
+                .into_any_element();
+        }
+        let ui = self.session.read(cx).workspace.ui.clone();
+        let show_outline = self
+            .projects
+            .get(&id)
+            .map(|p| p.show_outline)
+            .unwrap_or(true);
+        let session = self.session.clone();
+        let center = v_flex()
+            .size_full()
+            .min_w_0()
+            .child(self.render_tabs(id, cx))
+            .child(div().flex_1().min_h_0().child(self.render_editor(id, cx)))
+            .children(self.render_results(id, cx));
+        let mut layout = h_resizable("browse-layout")
+            .on_resize(move |state, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                session.update(cx, |s, cx| {
+                    if let Some(w) = sizes.first() {
+                        s.workspace.ui.file_panel_width = f32::from(*w);
+                    }
+                    if sizes.len() == 3 {
+                        s.workspace.ui.outline_width = f32::from(sizes[2]);
+                    }
+                    s.mark_dirty(cx);
+                });
+            })
+            .child(
+                resizable_panel()
+                    .size(px(ui.file_panel_width))
+                    .size_range(px(160.)..px(600.))
+                    .child(self.render_left(id, cx)),
+            )
+            .child(resizable_panel().child(center));
+        if show_outline {
+            layout = layout.child(
+                resizable_panel()
+                    .size(px(ui.outline_width))
+                    .size_range(px(140.)..px(520.))
+                    .child(self.render_outline(id, cx)),
+            );
+        }
+        div()
+            .size_full()
+            .key_context(BROWSE_CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::go_back))
+            .on_action(cx.listener(Self::go_forward))
+            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
+                if let Some(tab) = this.active_tab(cx) {
+                    let editor = tab.editor.clone();
+                    editor.update(cx, |e, cx| {
+                        e.focus(window, cx);
+                        e.open_search(false, cx);
+                    });
+                }
+            }))
+            .on_action(cx.listener(Self::find_references))
+            .on_action(cx.listener(move |this, _: &ToggleOutline, _, cx| {
+                if let Some(p) = this.projects.get_mut(&id) {
+                    p.show_outline = !p.show_outline;
+                }
+                cx.notify();
+            }))
+            .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
+                this.language
+                    .update(cx, |l, cx| l.restart_for_project(id, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &ReimportProject, _, cx| {
+                this.language
+                    .update(cx, |l, cx| l.reimport_for_project(id, cx));
+            }))
+            .on_action(cx.listener(move |this, _: &ShowLanguageLog, window, cx| {
+                let log = this.language.read(cx).log_path();
+                window.push_notification(format!("Language server logs: {}", log.display()), cx);
+                cx.open_url(&format!("file://{}", log.display()));
+            }))
+            .child(layout)
+            .into_any_element()
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: PathBuf) {}

@@ -1,0 +1,44 @@
+# Vibe Control Room (VCR)
+
+A native macOS workspace for three jobs on a group of local projects:
+
+- **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition, Find References, Back/Forward.
+- **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
+- **Review**: read-only staged, unstaged, untracked and conflicted Git changes, grouped by worktree, with diffs and navigation into the source.
+
+Built with Rust, [GPUI](https://github.com/zed-industries/zed) through [GPUI Kit](https://github.com/longbridge/gpui-kit), and an embedded [Ghostty](https://ghostty.org) terminal (`gpui-libghostty`).
+
+## Quick start
+
+Requirements: Apple silicon Mac, Xcode command-line tools, `rustup`, Git. Details: [docs/setup.md](docs/setup.md).
+
+```sh
+./scripts/bootstrap-zig.sh          # project-local Zig 0.17.0 for the terminal build
+cargo run --release                 # development run
+./scripts/package-app.sh            # builds dist/Vibe Control Room.app (ad-hoc signed)
+open "dist/Vibe Control Room.app"
+```
+
+For Java and Kotlin navigation, install the language servers (see setup). Without them, browsing, Terminal and Review still work.
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo test --bin vcr live_ -- --ignored --test-threads=1   # real JDT LS and Kotlin LSP
+cargo build --release --locked
+```
+
+## Documentation
+
+| Document | Content |
+| --- | --- |
+| [docs/setup.md](docs/setup.md) | Install, build, language servers, data locations |
+| [docs/support-matrix.md](docs/support-matrix.md) | What is verified, unsupported, or not yet verified |
+| [docs/compatibility.md](docs/compatibility.md) | Dependency versions and technical decisions |
+| [docs/lsp-track-b.md](docs/lsp-track-b.md) | Language server evidence |
+| [docs/manual-checks.md](docs/manual-checks.md) | Interactive macOS checks |
+| [docs/progress.md](docs/progress.md) | Milestones and next steps |
+| [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licenses of bundled components |

@@ -1,0 +1,530 @@
+//! Read-only Git access through the installed `git` executable.
+
+use std::ffi::OsStr;
+use std::io::Read;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use anyhow::{Context as _, Result, anyhow, bail};
+
+use super::status::{self, GitPath, Status};
+
+/// Bytes kept from one patch before it is reported as too large.
+pub const PATCH_LIMIT: usize = 2 * 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WorktreeInfo {
+    /// Checkout root (`--show-toplevel`).
+    pub root: PathBuf,
+    /// This worktree's Git directory (`--absolute-git-dir`); a linked worktree has its own.
+    pub git_dir: PathBuf,
+    /// Shared Git directory (`--git-common-dir`).
+    pub common_dir: PathBuf,
+}
+
+impl WorktreeInfo {
+    pub fn is_linked(&self) -> bool {
+        self.git_dir != self.common_dir
+    }
+
+    /// Short label: the checkout directory name.
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.root.display().to_string())
+    }
+}
+
+pub fn git_command(cwd: &Path) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .args([
+            "--no-pager",
+            "--literal-pathspecs",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "color.ui=false",
+            "-c",
+            "diff.external=",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.relative=false",
+        ])
+        .stdin(Stdio::null());
+    cmd
+}
+
+pub struct GitOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: String,
+    pub code: Option<i32>,
+    pub truncated: bool,
+}
+
+/// Runs git, keeping at most `limit` bytes of stdout. Excess output is drained and flagged.
+pub fn run(cwd: &Path, args: &[&OsStr], limit: usize) -> Result<GitOutput> {
+    let mut child = git_command(cwd)
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("cannot start git; is it installed?")?;
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stderr_thread = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr_pipe.read_to_string(&mut s);
+        s
+    });
+    let mut stdout = Vec::new();
+    let mut truncated = false;
+    if let Some(mut out) = child.stdout.take() {
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = out.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            if stdout.len() < limit {
+                let take = n.min(limit - stdout.len());
+                stdout.extend_from_slice(&buf[..take]);
+                truncated |= take < n;
+            } else {
+                truncated = true;
+            }
+        }
+    }
+    let status = child.wait()?;
+    let stderr = stderr_thread.join().unwrap_or_default();
+    Ok(GitOutput {
+        stdout,
+        stderr,
+        code: status.code(),
+        truncated,
+    })
+}
+
+fn os(s: &str) -> &OsStr {
+    OsStr::new(s)
+}
+
+/// Finds the Git worktree containing `path`. `Ok(None)` means "not inside a Git checkout".
+pub fn discover(path: &Path) -> Result<Option<WorktreeInfo>> {
+    if !path.is_dir() {
+        bail!("{} is not a directory", path.display());
+    }
+    let out = run(
+        path,
+        &[
+            os("rev-parse"),
+            os("--path-format=absolute"),
+            os("--show-toplevel"),
+            os("--absolute-git-dir"),
+            os("--git-common-dir"),
+        ],
+        64 * 1024,
+    )?;
+    if out.code != Some(0) {
+        if out.stderr.contains("not a git repository") {
+            return Ok(None);
+        }
+        if out.stderr.contains("must be run in a work tree") {
+            return Ok(None);
+        }
+        bail!("git rev-parse failed: {}", out.stderr.trim());
+    }
+    let mut lines = out.stdout.split(|b| *b == b'\n');
+    let mut next = |what: &str| -> Result<PathBuf> {
+        let line = lines
+            .next()
+            .filter(|l| !l.is_empty())
+            .ok_or_else(|| anyhow!("git rev-parse did not report {what}"))?;
+        Ok(PathBuf::from(OsStr::from_bytes(line)))
+    };
+    Ok(Some(WorktreeInfo {
+        root: next("the worktree root")?,
+        git_dir: next("the git directory")?,
+        common_dir: next("the common git directory")?,
+    }))
+}
+
+pub fn status(worktree: &Path) -> Result<Status> {
+    let out = run(
+        worktree,
+        &[
+            os("status"),
+            os("--porcelain=v2"),
+            os("-z"),
+            os("--branch"),
+            os("--untracked-files=all"),
+            os("--ignore-submodules=none"),
+        ],
+        64 * 1024 * 1024,
+    )?;
+    if out.code != Some(0) {
+        bail!("git status failed: {}", out.stderr.trim());
+    }
+    if out.truncated {
+        bail!("git status output exceeded 64 MB");
+    }
+    Ok(status::parse(&out.stdout)?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Category {
+    Conflicted,
+    Staged,
+    Unstaged,
+    Untracked,
+}
+
+impl Category {
+    pub fn label(self) -> &'static str {
+        match self {
+            Category::Conflicted => "Conflicts",
+            Category::Staged => "Staged",
+            Category::Unstaged => "Unstaged",
+            Category::Untracked => "Untracked",
+        }
+    }
+
+    /// What the two sides of this comparison are.
+    pub fn sides(self) -> (&'static str, &'static str) {
+        match self {
+            Category::Conflicted => ("Index stages", "Working file"),
+            Category::Staged => ("HEAD", "Index"),
+            Category::Unstaged => ("Index", "Working file"),
+            Category::Untracked => ("Empty", "Working file"),
+        }
+    }
+}
+
+pub struct Patch {
+    pub text: String,
+    /// The patch was larger than [`PATCH_LIMIT`]; `text` is empty.
+    pub too_large: bool,
+}
+
+/// Gets the patch for one changed path in one comparison category.
+pub fn patch(
+    worktree: &Path,
+    category: Category,
+    path: &GitPath,
+    orig_path: Option<&GitPath>,
+    limit: usize,
+) -> Result<Patch> {
+    let common = [
+        os("--no-color"),
+        os("--no-ext-diff"),
+        os("--no-textconv"),
+        os("--find-renames"),
+        os("--submodule=short"),
+        os("--src-prefix=a/"),
+        os("--dst-prefix=b/"),
+    ];
+    let mut args: Vec<&OsStr> = Vec::new();
+    match category {
+        Category::Staged => {
+            args.push(os("diff"));
+            args.push(os("--cached"));
+            args.extend(common);
+            args.push(os("--"));
+            args.push(path.as_path().as_os_str());
+            if let Some(orig) = orig_path {
+                args.push(orig.as_path().as_os_str());
+            }
+        }
+        Category::Unstaged | Category::Conflicted => {
+            args.push(os("diff"));
+            args.extend(common);
+            args.push(os("--"));
+            args.push(path.as_path().as_os_str());
+        }
+        Category::Untracked => {
+            args.push(os("diff"));
+            args.push(os("--no-index"));
+            args.extend(common);
+            args.push(os("--"));
+            args.push(os("/dev/null"));
+            args.push(path.as_path().as_os_str());
+        }
+    }
+    let out = run(worktree, &args, limit)?;
+    // `diff --no-index` exits 1 when files differ; other diffs exit 0.
+    let ok = match category {
+        Category::Untracked => matches!(out.code, Some(0) | Some(1)),
+        _ => out.code == Some(0),
+    };
+    if !ok {
+        bail!("git diff failed: {}", out.stderr.trim());
+    }
+    if out.truncated {
+        return Ok(Patch {
+            text: String::new(),
+            too_large: true,
+        });
+    }
+    Ok(Patch {
+        text: String::from_utf8_lossy(&out.stdout).into_owned(),
+        too_large: false,
+    })
+}
+
+/// Reads a blob at `rev:path` (e.g. `HEAD:src/A.java` or `:src/A.java` for the index).
+pub fn show_blob(worktree: &Path, spec: &[u8], limit: usize) -> Result<Vec<u8>> {
+    let out = run(worktree, &[os("show"), OsStr::from_bytes(spec)], limit)?;
+    if out.code != Some(0) {
+        bail!("git show failed: {}", out.stderr.trim());
+    }
+    if out.truncated {
+        bail!("file is larger than {} bytes", limit);
+    }
+    Ok(out.stdout)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::review::model::{ChangeKind, changes};
+
+    pub(crate) fn make_fixture() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("fx");
+        let script =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/make-git-fixture.sh");
+        let out = Command::new("/bin/sh")
+            .arg(&script)
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let target = target.canonicalize().unwrap();
+        (dir, target)
+    }
+
+    #[test]
+    fn discovery_distinguishes_main_linked_and_non_git_dirs() {
+        let (_dir, fx) = make_fixture();
+        let main = discover(&fx.join("repo/src")).unwrap().unwrap();
+        assert_eq!(main.root, fx.join("repo"));
+        assert!(!main.is_linked());
+        let linked = discover(&fx.join("repo-linked")).unwrap().unwrap();
+        assert_eq!(linked.root, fx.join("repo-linked"));
+        assert!(linked.is_linked());
+        assert_eq!(linked.common_dir, main.common_dir);
+        assert_ne!(linked.git_dir, main.git_dir);
+        assert!(fx.join("repo-linked/.git").is_file());
+        let plain = tempfile::tempdir().unwrap();
+        assert_eq!(discover(plain.path()).unwrap(), None);
+    }
+
+    fn find<'a>(
+        list: &'a [crate::review::model::Change],
+        category: Category,
+        path: &str,
+    ) -> &'a crate::review::model::Change {
+        list.iter()
+            .find(|c| c.category == category && c.path.display() == path)
+            .unwrap_or_else(|| panic!("missing {category:?} {path}"))
+    }
+
+    #[test]
+    fn fixture_changes_match_git_categories_and_patches() {
+        let (_dir, fx) = make_fixture();
+        let repo = fx.join("repo");
+        let st = status(&repo).unwrap();
+        let list = changes(&st);
+
+        // Partially staged file appears in both categories with different patches.
+        find(&list, Category::Staged, "src/partial.txt");
+        find(&list, Category::Unstaged, "src/partial.txt");
+        let path = GitPath(b"src/partial.txt".to_vec());
+        let staged = patch(&repo, Category::Staged, &path, None, PATCH_LIMIT)
+            .unwrap()
+            .text;
+        let unstaged = patch(&repo, Category::Unstaged, &path, None, PATCH_LIMIT)
+            .unwrap()
+            .text;
+        assert!(staged.contains("-line 1\n+line 1 staged"), "{staged}");
+        assert!(!staged.contains("unstaged"));
+        assert!(unstaged.contains("-line 5\n+line 5 unstaged"), "{unstaged}");
+        assert!(!unstaged.contains("-line 1"));
+
+        assert_eq!(
+            find(&list, Category::Staged, "src/added.txt").kind,
+            ChangeKind::Added
+        );
+        assert_eq!(
+            find(&list, Category::Staged, "src/delete-staged.txt").kind,
+            ChangeKind::Deleted
+        );
+        assert_eq!(
+            find(&list, Category::Unstaged, "src/delete-unstaged.txt").kind,
+            ChangeKind::Deleted
+        );
+        assert_eq!(
+            find(&list, Category::Staged, "run.sh").kind,
+            ChangeKind::ModeChanged
+        );
+        assert_eq!(
+            find(&list, Category::Unstaged, "libs/sub").kind,
+            ChangeKind::Submodule
+        );
+
+        let renamed = find(&list, Category::Staged, "src/new name.txt");
+        assert!(matches!(renamed.kind, ChangeKind::Renamed { .. }));
+        assert_eq!(
+            renamed.orig_path.as_ref().unwrap().display(),
+            "src/old name.txt"
+        );
+        let rename_patch = patch(
+            &repo,
+            Category::Staged,
+            &renamed.path,
+            renamed.orig_path.as_ref(),
+            PATCH_LIMIT,
+        )
+        .unwrap()
+        .text;
+        assert!(
+            rename_patch.contains("rename from src/old name.txt"),
+            "{rename_patch}"
+        );
+        assert!(rename_patch.contains("+gamma CHANGED"));
+
+        let mode_patch = patch(
+            &repo,
+            Category::Staged,
+            &GitPath(b"run.sh".to_vec()),
+            None,
+            PATCH_LIMIT,
+        )
+        .unwrap()
+        .text;
+        assert!(mode_patch.contains("old mode 100644") && mode_patch.contains("new mode 100755"));
+
+        let binary = patch(
+            &repo,
+            Category::Unstaged,
+            &GitPath(b"docs/image.bin".to_vec()),
+            None,
+            PATCH_LIMIT,
+        )
+        .unwrap()
+        .text;
+        assert!(binary.contains("Binary files"), "{binary}");
+
+        for p in ["notes.txt", "new dir/nested/deep file.txt", "tab\tname.txt"] {
+            assert_eq!(
+                find(&list, Category::Untracked, p).kind,
+                ChangeKind::Untracked
+            );
+        }
+        let untracked = patch(
+            &repo,
+            Category::Untracked,
+            &GitPath(b"new dir/nested/deep file.txt".to_vec()),
+            None,
+            PATCH_LIMIT,
+        )
+        .unwrap()
+        .text;
+        assert!(
+            untracked.contains("new file mode") && untracked.contains("+deep"),
+            "{untracked}"
+        );
+
+        // Size limit is reported instead of a partial patch.
+        let tiny = patch(&repo, Category::Staged, &path, None, 10).unwrap();
+        assert!(tiny.too_large && tiny.text.is_empty());
+
+        // Index snapshot differs from the working file for the partially staged path.
+        let index = show_blob(&repo, b":src/partial.txt", 1 << 20).unwrap();
+        assert_eq!(
+            String::from_utf8(index).unwrap(),
+            "line 1 staged\nline 2\nline 3\nline 4\nline 5\n"
+        );
+    }
+
+    #[test]
+    fn unborn_branch_and_conflicts() {
+        let (_dir, fx) = make_fixture();
+        let unborn = status(&fx.join("unborn")).unwrap();
+        assert!(unborn.branch.is_unborn());
+        let list = changes(&unborn);
+        assert_eq!(
+            find(&list, Category::Staged, "staged.txt").kind,
+            ChangeKind::Added
+        );
+        find(&list, Category::Untracked, "untracked.txt");
+        let staged = patch(
+            &fx.join("unborn"),
+            Category::Staged,
+            &GitPath(b"staged.txt".to_vec()),
+            None,
+            PATCH_LIMIT,
+        )
+        .unwrap()
+        .text;
+        assert!(staged.contains("+first file"), "{staged}");
+
+        let conflict = status(&fx.join("conflict")).unwrap();
+        let list = changes(&conflict);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].category, Category::Conflicted);
+        assert!(matches!(list[0].kind, ChangeKind::Unmerged { .. }));
+    }
+}
+
+#[cfg(test)]
+mod diff_parse_tests {
+    use super::tests::make_fixture;
+    use super::*;
+    use crate::review::model::{ChangeKind, changes};
+    use gpui_kit::component::diff::DiffFile;
+
+    #[test]
+    fn kit_diff_parses_every_fixture_patch_shape_except_conflicts() {
+        let (_dir, fx) = make_fixture();
+        for repo in ["repo", "repo-linked", "unborn", "conflict"] {
+            let root = fx.join(repo);
+            for change in changes(&status(&root).unwrap()) {
+                let p = patch(
+                    &root,
+                    change.category,
+                    &change.path,
+                    change.orig_path.as_ref(),
+                    PATCH_LIMIT,
+                )
+                .unwrap();
+                let parsed = DiffFile::parse(&p.text);
+                if matches!(change.kind, ChangeKind::Unmerged { .. }) {
+                    assert!(parsed.is_err(), "combined diff unexpectedly parsed");
+                    continue;
+                }
+                let files =
+                    parsed.unwrap_or_else(|e| panic!("{repo} {}: {e:?}", change.path.display()));
+                assert_eq!(files.len(), 1, "{repo} {}", change.path.display());
+                if change.path.display() == "docs/image.bin" {
+                    assert!(files[0].is_binary());
+                }
+            }
+        }
+    }
+}

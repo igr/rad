@@ -1,0 +1,2 @@
+# Keep CRLF exactly as committed (global core.autocrlf=input would convert it).
+core/src/main/java/com/example/core/CrlfMath.java -text

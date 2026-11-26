@@ -1,0 +1,71 @@
+# Compatibility decisions (M1)
+
+Tested on: MacBook Pro, Apple M4 Max, macOS 27.2.1 (build 26B131), arm64. Date: 2026-11-26.
+
+## Selected dependency family
+
+| Part | Version | Source | Notes |
+| --- | --- | --- | --- |
+| Rust toolchain | 1.98.1 | `rust-toolchain.toml` | Same version Zed pins at the GPUI snapshot. GPUI 0.3.14 does not build on 1.97 (`Option::map_or_default`). |
+| GPUI | `gpui-pre` 0.3.14 (snapshot of zed@f126950) | crates.io, through GPUI Kit | Used only through the `gpui_kit::*` facade. One GPUI in the graph (`cargo tree -i gpui-pre`). |
+| GPUI Kit | `gpui-kit` 0.11.0 (`gpui-component`, `gpui-base` 0.11.0) | crates.io | Features: `tree-sitter-java`, `tree-sitter-kotlin`, yaml, toml, markdown, bash, rust. |
+| Terminal | `gpui-libghostty` 0.4.1-rc.1 (Ghostty 1.4.0, commit 83fb956) | crates.io | Bound to GPUI Kit's GPUI with `bind_gpui!(gpui_kit)`. No local patches. |
+| Zig (terminal build only) | 0.17.0 | `scripts/bootstrap-zig.sh` → `.tools/zig/0.17.0` | SHA-256 checked. `.cargo/config.toml` sets `ZIG`. |
+| Tree-sitter | `tree-sitter` 0.26, `tree-sitter-java` 0.23, `tree-sitter-kotlin-sg` 0.4 | crates.io | Same versions GPUI Kit uses, so one copy each. |
+| LSP types | `lsp-types` 0.97 | crates.io | Same as GPUI Kit. |
+| JDT LS | 1.63.0 | Homebrew `jdtls` | Needs Java 25 to run. Tested with Temurin 25.0.2. |
+| Kotlin LSP | 271.2085.0 (Alpha, EAP build) | `scripts/bootstrap-kotlin-lsp.sh` → `.tools/kotlin-lsp/271.2085.0` | Bundled JBR 25. SHA-256 `2d22388f…16b4a`. |
+| Git | 2.55.0 | system | |
+
+`Cargo.lock` holds the exact crate graph.
+
+## Terminal: candidates and result
+
+| Candidate | Result |
+| --- | --- |
+| `gpui-libghostty` 0.4.1-rc.1 (behzade) | **Selected.** Builds against `gpui-pre` 0.3.14 without patches through `bind_gpui!`. Real Ghostty terminal (PTY, VT, Metal renderer) in a native child view of the GPUI window. Verified in the VCR window: login shell, typing, ANSI colour, Unicode/emoji output, Ctrl-C to the foreground job (exit 130), resize propagation (98×35 → 62×27), and the session keeps running while the Terminal view is hidden. |
+| `gpui-ghostty` (Xuanwo) | Not evaluated further. It pins Zed's GPUI from December 2025 (11 months older than GPUI Kit 0.11's snapshot), Zig 0.14.1 and Ghostty 1.2.3, and leaves the PTY to the host. It would need a port to `gpui-pre` 0.3.14. Kept as the fallback. |
+
+Known limits of the selected terminal (see also `docs/support-matrix.md`):
+
+- The surface is a native view above GPUI content. VCR hides it while a dialog or sheet is open and while another view is shown.
+- Ghostty cannot report exit codes on macOS (its `login(1)` wrapper). VCR runs saved CLI commands through a `/bin/sh` wrapper that writes the status to a private file. A plain login shell shows "Exited" without a code.
+- Multi-line paste into a program without bracketed paste would be refused by Ghostty's paste protection with no prompt. VCR approves user-initiated pastes and denies OSC 52 clipboard reads.
+- `ghostty` terminfo is not bundled; Ghostty uses `TERM=xterm-256color`. Shell integration is off.
+
+## Language servers
+
+Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions VCR implements (`src/language/launch.rs`):
+
+- JDT LS runs with `JAVA_HOME` set to Java 25 or newer (auto-detected with `/usr/libexec/java_home`, then checked against the JDK's `release` file, because `java_home` falls back silently).
+- `--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false` is always passed. Without it JDT writes `.project`, `.classpath` and `.settings/` into the user's project.
+- `java.autobuild.enabled=false`, so JDT does not rewrite `target/classes`.
+- `extendedClientCapabilities.classFileContentsSupport=true`, so library definitions return `jdt://` documents. Content comes from `workspace/textDocumentContent` when the server declares it, else `java/classFileContents`.
+- `-configuration` and `-data` live in VCR's cache, one directory per build root, guarded by VCR's own `flock` lock (JDT does not lock).
+- Kotlin LSP gets `--stdio`, `--system-path=<cache>/system` and `indexDir` (keeps ~310 MB per project out of `~/Library/Caches`).
+- Known unavoidable side effect: both servers create `<root>/.gradle/` when they import a Gradle project that was never built.
+- References from Java are shown only when a definition resolves at the same position (JDT returns the enclosing method for unresolved names).
+
+### Live results through VCR's client code
+
+`cargo test --bin vcr live_ -- --ignored --test-threads=1` (2026-11-26, all pass):
+
+| Fixture | Check | Result |
+| --- | --- | --- |
+| java-maven | Cross-module definition after `"héllo 世界"` | Pass |
+| java-maven | Definition after 1 and 8 emoji (UTF-16) | Pass |
+| java-maven | References from a declaration after an emoji | Pass |
+| java-maven | Definition into a CRLF file | Pass |
+| java-maven | Definition into module dir `util lib` (space) | Pass |
+| java-maven | Dependency source (`jdt://` commons-lang3) | Pass |
+| java-maven | No `.project` / `.classpath` written | Pass |
+| kotlin-gradle | Extension function across modules, after 8 emoji | Pass |
+| kotlin-gradle | Each of 3 overloads resolves to its own declaration | Pass |
+| kotlin-gradle | References to the extension function | Pass |
+| mixed | Kotlin → Java definition (Kotlin LSP) | Pass |
+| mixed | Java → Java definition (JDT) | Pass |
+| mixed | Java → Kotlin definition (JDT) | **Not supported by the server** (empty). VCR shows an explanation. |
+
+## Licenses
+
+GPUI and GPUI Kit: Apache-2.0. `gpui-libghostty` and Ghostty: MIT. Lucide icons: ISC. Tree-sitter and the grammars: MIT. The license of Zed application code is not inferred from GPUI's. See `THIRD_PARTY_NOTICES.md`.

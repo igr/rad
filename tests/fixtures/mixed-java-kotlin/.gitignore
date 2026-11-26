@@ -1,0 +1,9 @@
+.gradle/
+.kotlin/
+build/
+# IDE/language-server metadata, in case a server writes it into the project.
+.idea/
+.project
+.classpath
+.settings/
+bin/

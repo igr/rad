@@ -1,0 +1,200 @@
+pub mod assets;
+mod settings;
+mod window;
+
+use gpui_kit::*;
+
+pub use window::VcrWindow;
+
+actions!(
+    vcr,
+    [
+        ShowBrowse,
+        ShowTerminal,
+        ShowReview,
+        AddProject,
+        RemoveProject,
+        Refresh,
+        NewWorkspace,
+        OpenWorkspace,
+        RenameWorkspace,
+        Quit,
+        CloseWindow,
+        GoBack,
+        GoForward,
+        QuickOpen,
+        FindInFile,
+        FindInProject,
+        GoToDefinition,
+        FindReferences,
+        NewShell,
+        ToggleOutline,
+        ToggleDiffLayout,
+        RestartLanguageServer,
+        ReimportProject,
+        ShowLanguageLog,
+        EditLaunchConfigs,
+        OpenLanguageSettings,
+        About
+    ]
+);
+
+pub const WORKSPACE_CONTEXT: &str = "VcrWorkspace";
+pub const BROWSE_CONTEXT: &str = "VcrBrowse";
+
+/// Key context of the embedded terminal (set by the terminal component).
+pub const TERMINAL_CONTEXT: &str = "Terminal";
+
+/// Keys that GPUI Kit binds at the window root but that a focused terminal must receive:
+/// Tab/Shift-Tab (completion, Claude Code mode switching) and Cmd-C (copy selection).
+pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
+    ["tab", "shift-tab", "cmd-c"]
+        .into_iter()
+        .map(|k| KeyBinding::new(k, NoAction, Some(TERMINAL_CONTEXT)))
+        .collect()
+}
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys(terminal_passthrough_bindings());
+    cx.bind_keys([
+        KeyBinding::new("cmd-1", ShowBrowse, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-2", ShowTerminal, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-3", ShowReview, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-w", CloseWindow, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-shift-o", AddProject, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-r", Refresh, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-t", NewShell, Some(WORKSPACE_CONTEXT)),
+        // Browse-only shortcuts, so they never take keys from a focused terminal.
+        KeyBinding::new("cmd-p", QuickOpen, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("ctrl--", GoBack, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("ctrl-shift--", GoForward, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("f12", GoToDefinition, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-b", GoToDefinition, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("shift-f12", FindReferences, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("alt-f7", FindReferences, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-shift-b", ToggleOutline, Some(BROWSE_CONTEXT)),
+    ]);
+    cx.set_menus([
+        Menu::new("VCR").items([
+            MenuItem::action("About Vibe Control Room", About),
+            MenuItem::separator(),
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Quit Vibe Control Room", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Workspace…", NewWorkspace),
+            MenuItem::action("Open Workspace…", OpenWorkspace),
+            MenuItem::action("Rename Workspace…", RenameWorkspace),
+            MenuItem::separator(),
+            MenuItem::action("Add Project Folder…", AddProject),
+            MenuItem::action("Remove Selected Project…", RemoveProject),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
+            MenuItem::os_action(
+                "Select All",
+                gpui_kit::component::input::SelectAll,
+                OsAction::SelectAll,
+            ),
+            MenuItem::separator(),
+            MenuItem::action("Find in File", FindInFile),
+            MenuItem::action("Find in Project…", FindInProject),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Browse", ShowBrowse),
+            MenuItem::action("Terminal", ShowTerminal),
+            MenuItem::action("Review", ShowReview),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Outline", ToggleOutline),
+            MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
+            MenuItem::separator(),
+            MenuItem::action("Refresh", Refresh),
+        ]),
+        Menu::new("Navigate").items([
+            MenuItem::action("Go to File…", QuickOpen),
+            MenuItem::action("Go to Definition", GoToDefinition),
+            MenuItem::action("Find References", FindReferences),
+            MenuItem::separator(),
+            MenuItem::action("Back", GoBack),
+            MenuItem::action("Forward", GoForward),
+        ]),
+        Menu::new("Terminal").items([
+            MenuItem::action("New Shell in Selected Project", NewShell),
+            MenuItem::action("Launch Settings…", EditLaunchConfigs),
+        ]),
+        Menu::new("Language").items([
+            MenuItem::action("Language Settings…", OpenLanguageSettings),
+            MenuItem::separator(),
+            MenuItem::action("Restart Language Server", RestartLanguageServer),
+            MenuItem::action("Reimport Project", ReimportProject),
+            MenuItem::action("Show Language Server Log", ShowLanguageLog),
+        ]),
+    ]);
+}
+
+pub fn open_main_window(cx: &mut App) {
+    let mut options = gpui_kit::component::TitleBar::window_options();
+    options.window_bounds = Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx));
+    options.window_min_size = Some(size(px(720.), px(480.)));
+    options.app_id = Some("dev.vcr.VibeControlRoom".into());
+    match gpui_kit::open_window(options, cx, |window, cx| {
+        cx.new(|cx| VcrWindow::new(window, cx))
+    }) {
+        Ok(_) => {}
+        Err(e) => {
+            log::error!("cannot open window: {e:#}");
+            cx.quit();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn terminal_context_receives_tab_shift_tab_and_copy() {
+        // Stand-ins for GPUI Kit's root bindings (Tab/TabPrev/Copy in the "Root" context).
+        let mut bindings = vec![
+            KeyBinding::new("tab", ShowBrowse, Some("Root")),
+            KeyBinding::new("shift-tab", ShowReview, Some("Root")),
+            KeyBinding::new("cmd-c", ShowTerminal, Some("Root")),
+            KeyBinding::new("cmd-2", ShowTerminal, Some(WORKSPACE_CONTEXT)),
+        ];
+        bindings.extend(terminal_passthrough_bindings());
+        let keymap = Keymap::new(bindings);
+        let stack = |names: &[&str]| -> Vec<KeyContext> {
+            names
+                .iter()
+                .map(|n| KeyContext::parse(n).unwrap())
+                .collect()
+        };
+        let in_terminal = stack(&["Root", WORKSPACE_CONTEXT, TERMINAL_CONTEXT]);
+        let in_browse = stack(&["Root", WORKSPACE_CONTEXT, BROWSE_CONTEXT]);
+        for key in ["tab", "shift-tab", "cmd-c"] {
+            let input = [Keystroke::parse(key).unwrap()];
+            let (found, _) = keymap.bindings_for_input(&input, &in_terminal);
+            assert!(found.is_empty(), "{key} would be taken from the terminal");
+            let (found, _) = keymap.bindings_for_input(&input, &in_browse);
+            assert_eq!(
+                found.len(),
+                1,
+                "{key} must keep working outside the terminal"
+            );
+        }
+        // View switching still works while the terminal has focus.
+        let (found, _) =
+            keymap.bindings_for_input(&[Keystroke::parse("cmd-2").unwrap()], &in_terminal);
+        assert_eq!(found.len(), 1);
+    }
+}

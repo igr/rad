@@ -1,0 +1,1452 @@
+pub mod build_root;
+pub mod launch;
+#[cfg(test)]
+mod live_tests;
+pub mod position;
+pub mod settings;
+pub mod transport;
+
+use std::collections::{HashMap, HashSet};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::FutureExt as _;
+use futures::channel::oneshot;
+use gpui_kit::*;
+use serde_json::{Value, json};
+
+use crate::browse::document::{DocUri, file_uri};
+use crate::workspace::model::ProjectId;
+use crate::workspace::session::{FsChange, WorkspaceSession};
+use build_root::{BuildRoot, build_root_for, is_build_file};
+use position::{LineIndex, PositionEncoding};
+use settings::LanguageSettings;
+use transport::{Connection, Incoming, RpcError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Backend {
+    Java,
+    Kotlin,
+}
+
+impl Backend {
+    pub fn for_uri(uri: &DocUri) -> Option<Self> {
+        match uri.language() {
+            "java" => Some(Backend::Java),
+            "kotlin" => Some(Backend::Kotlin),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Backend::Java => "Java (JDT LS)",
+            Backend::Kotlin => "Kotlin LSP",
+        }
+    }
+
+    fn language_id(self) -> &'static str {
+        match self {
+            Backend::Java => "java",
+            Backend::Kotlin => "kotlin",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServerKey {
+    pub backend: Backend,
+    pub build: BuildRoot,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LanguageStatus {
+    NotApplicable,
+    NotStarted,
+    Starting(String),
+    Ready(String),
+    Failed(String),
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct NavTarget {
+    pub uri: DocUri,
+    pub range: lsp_types::Range,
+    pub encoding: PositionEncoding,
+    pub snippet: Option<String>,
+    /// Build-root scope that produced the result.
+    pub scope: Option<String>,
+}
+
+pub enum NavResult {
+    Targets(Vec<NavTarget>),
+    Unavailable(String),
+}
+
+#[derive(Clone, Debug)]
+pub enum LanguageEvent {
+    VirtualDocument {
+        uri: DocUri,
+        result: Result<String, String>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum ServerStatus {
+    Starting,
+    Running,
+    Failed(String),
+}
+
+struct Server {
+    key: ServerKey,
+    status: ServerStatus,
+    conn: Option<Arc<Connection>>,
+    encoding: PositionEncoding,
+    capabilities: Value,
+    progress: HashMap<String, String>,
+    service_ready: bool,
+    child: Option<Child>,
+    pgid: Option<i32>,
+    state_dir: Option<PathBuf>,
+    /// Kotlin LSP import phase from `intellij/workspaceImportState`.
+    import_phase: Option<String>,
+    waiters: Vec<oneshot::Sender<Result<Arc<Connection>, String>>>,
+    opened: HashMap<DocUri, (i32, u64)>,
+    _task: Option<Task<()>>,
+}
+
+impl Server {
+    fn summary(&self) -> String {
+        match &self.status {
+            ServerStatus::Starting => "starting…".into(),
+            ServerStatus::Failed(e) => format!("failed: {e}"),
+            ServerStatus::Running => match self.progress.values().next() {
+                Some(m) => format!("importing: {m}"),
+                None if self.key.backend == Backend::Java && !self.service_ready => {
+                    "importing…".into()
+                }
+                None if self.import_phase.as_deref() == Some("FAILED") => {
+                    "project import failed; see log, then Reimport".into()
+                }
+                None => "ready".into(),
+            },
+        }
+    }
+}
+
+type ConnectionTask = Task<Result<Arc<Connection>, String>>;
+type PositionRequest = (ServerKey, ConnectionTask, Value);
+
+/// Documents VCR knows: text snapshot and revision.
+struct DocInfo {
+    text: Arc<str>,
+    revision: u64,
+}
+
+pub struct LanguageManager {
+    session: Entity<WorkspaceSession>,
+    settings: LanguageSettings,
+    settings_note: Option<String>,
+    servers: HashMap<ServerKey, Server>,
+    docs: HashMap<DocUri, DocInfo>,
+    /// Which server a virtual document came from.
+    virtual_owner: HashMap<DocUri, ServerKey>,
+    log_dir: PathBuf,
+    cache_dir: PathBuf,
+    /// A server start waits for the login shell environment (PATH) to be known.
+    env_pending: bool,
+    _env_watch: Subscription,
+}
+
+impl EventEmitter<LanguageEvent> for LanguageManager {}
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Process groups of running servers, so they can be stopped on any app exit path.
+static SERVER_GROUPS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+
+fn register_group(pgid: i32) {
+    if let Ok(mut g) = SERVER_GROUPS.lock() {
+        g.push(pgid);
+    }
+}
+
+fn unregister_group(pgid: i32) {
+    if let Ok(mut g) = SERVER_GROUPS.lock() {
+        g.retain(|p| *p != pgid);
+    }
+}
+
+/// Stops every language server VCR started (only their own process groups).
+pub fn kill_all_server_groups() {
+    let groups: Vec<i32> = SERVER_GROUPS
+        .lock()
+        .map(|mut g| std::mem::take(&mut *g))
+        .unwrap_or_default();
+    for pgid in &groups {
+        // SAFETY: plain libc call on process groups VCR created.
+        unsafe {
+            libc::killpg(*pgid, libc::SIGTERM);
+        }
+    }
+    if !groups.is_empty() {
+        std::thread::sleep(Duration::from_millis(300));
+        for pgid in &groups {
+            unsafe {
+                libc::killpg(*pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+impl LanguageManager {
+    pub fn new(session: Entity<WorkspaceSession>, cx: &mut Context<Self>) -> Self {
+        let data_dir = session.read(cx).data_dir.clone();
+        let (settings, settings_note) = LanguageSettings::load(&data_dir);
+        let log_dir = data_dir.join("logs");
+        let _ = std::fs::create_dir_all(&log_dir);
+        let env_watch = cx.observe(&session, |this: &mut Self, session, cx| {
+            if this.env_pending && session.read(cx).login_env.is_some() {
+                this.env_pending = false;
+                this.start_pending(cx);
+            }
+        });
+        Self {
+            session,
+            settings,
+            settings_note,
+            servers: HashMap::new(),
+            docs: HashMap::new(),
+            virtual_owner: HashMap::new(),
+            log_dir,
+            cache_dir: data_dir.join("cache"),
+            env_pending: false,
+            _env_watch: env_watch,
+        }
+    }
+
+    /// Starts servers for open documents once the login environment is available.
+    fn start_pending(&mut self, cx: &mut Context<Self>) {
+        let uris: Vec<DocUri> = self
+            .docs
+            .keys()
+            .filter(|u| matches!(u, DocUri::File(_)))
+            .cloned()
+            .collect();
+        for uri in uris {
+            if let Ok(key) = self.key_for(None, &uri, cx) {
+                self.ensure_server(&key, cx);
+                self.sync_doc(&key, &uri);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn settings(&self) -> &LanguageSettings {
+        &self.settings
+    }
+
+    /// Saves new server settings and restarts running servers so they take effect.
+    pub fn update_settings(
+        &mut self,
+        settings: LanguageSettings,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let data_dir = self.session.read(cx).data_dir.clone();
+        settings.save(&data_dir).map_err(|e| {
+            format!(
+                "Could not save {}: {e}",
+                settings::settings_path(&data_dir).display()
+            )
+        })?;
+        self.settings = settings;
+        self.settings_note = None;
+        let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+        for key in keys {
+            if let Some(mut s) = self.servers.remove(&key) {
+                Self::stop_server(&mut s);
+            }
+            self.ensure_server(&key, cx);
+        }
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn log_path(&self) -> PathBuf {
+        self.log_dir.clone()
+    }
+
+    pub fn status_summary(&self) -> Option<String> {
+        let busy: Vec<String> = self
+            .servers
+            .values()
+            .filter(|s| s.status != ServerStatus::Running || !s.progress.is_empty())
+            .map(|s| format!("{}: {}", s.key.backend.name(), s.summary()))
+            .collect();
+        busy.first().cloned()
+    }
+
+    /// The server key for a document opened in `project`.
+    fn key_for(
+        &self,
+        project: Option<ProjectId>,
+        uri: &DocUri,
+        cx: &App,
+    ) -> Result<ServerKey, String> {
+        let backend = Backend::for_uri(uri).ok_or("No language service for this file type")?;
+        if let DocUri::Virtual(_) = uri {
+            return self.virtual_owner.get(uri).cloned().ok_or_else(|| {
+                "This dependency source is not attached to a running language server.".into()
+            });
+        }
+        let path = uri
+            .path()
+            .ok_or("Git snapshots are not indexed by language services")?;
+        let ws = self.session.read(cx);
+        let project = project
+            .and_then(|id| ws.workspace.project(id))
+            .or_else(|| {
+                ws.workspace
+                    .projects
+                    .iter()
+                    .find(|p| path.starts_with(&p.root))
+            })
+            .ok_or("The file is outside every project")?;
+        let limit = ws
+            .worktree(project.id)
+            .map(|w| w.root.clone())
+            .filter(|w| path.starts_with(w))
+            .unwrap_or_else(|| project.root.clone());
+        let dir = path.parent().unwrap_or(path);
+        let build = build_root_for(dir, &limit, project.build_root_override.as_deref())
+            .ok_or("No Maven or Gradle build was found for this file, so semantic navigation is unavailable. Set a build root override if needed.")?;
+        Ok(ServerKey { backend, build })
+    }
+
+    pub fn status_for(&self, project: ProjectId, uri: &DocUri) -> LanguageStatus {
+        if Backend::for_uri(uri).is_none() {
+            return LanguageStatus::NotApplicable;
+        }
+        let key = self.servers.keys().find(|k| match uri {
+            DocUri::File(p) => {
+                p.starts_with(&k.build.root) && Some(k.backend) == Backend::for_uri(uri)
+            }
+            DocUri::Virtual(_) => self.virtual_owner.get(uri) == Some(k),
+            _ => false,
+        });
+        let _ = project;
+        match key.and_then(|k| self.servers.get(k)) {
+            None if self.env_pending => {
+                LanguageStatus::Starting("waiting for the shell environment…".into())
+            }
+            None => {
+                if matches!(uri, DocUri::Git { .. }) {
+                    return LanguageStatus::Unavailable("Snapshot: no semantic navigation".into());
+                }
+                match &self.settings_note {
+                    Some(n) => LanguageStatus::Unavailable(n.clone()),
+                    None => LanguageStatus::NotStarted,
+                }
+            }
+            Some(s) => match &s.status {
+                ServerStatus::Starting => LanguageStatus::Starting("starting…".into()),
+                ServerStatus::Failed(e) => LanguageStatus::Failed(e.clone()),
+                ServerStatus::Running => {
+                    let summary = s.summary();
+                    if summary == "ready" {
+                        LanguageStatus::Ready(format!(
+                            "{} · {}",
+                            s.key.backend.name(),
+                            s.key.build.label()
+                        ))
+                    } else {
+                        LanguageStatus::Starting(format!("{} {}", s.key.backend.name(), summary))
+                    }
+                }
+            },
+        }
+    }
+
+    // ---- document synchronization
+
+    pub fn document_changed(
+        &mut self,
+        uri: &DocUri,
+        text: Arc<str>,
+        revision: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if Backend::for_uri(uri).is_none() {
+            return;
+        }
+        self.docs.insert(uri.clone(), DocInfo { text, revision });
+        // Start the service lazily when a Java/Kotlin file is first shown.
+        if let Ok(key) = self.key_for(None, uri, cx) {
+            self.ensure_server(&key, cx);
+            self.sync_doc(&key, uri);
+        }
+        cx.notify();
+    }
+
+    pub fn document_closed(&mut self, uri: &DocUri, _cx: &mut Context<Self>) {
+        self.docs.remove(uri);
+        for s in self.servers.values_mut() {
+            if s.opened.remove(uri).is_some()
+                && let (Some(conn), Some(lsp)) = (&s.conn, uri.to_lsp())
+            {
+                let _ = conn.notify(
+                    "textDocument/didClose",
+                    json!({"textDocument": {"uri": lsp.as_str()}}),
+                );
+            }
+        }
+    }
+
+    /// Sends didOpen/didChange so the server sees VCR's current snapshot.
+    fn sync_doc(&mut self, key: &ServerKey, uri: &DocUri) {
+        let Some(doc) = self.docs.get(uri) else {
+            return;
+        };
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        let Some(conn) = server.conn.clone() else {
+            return;
+        };
+        if server.status != ServerStatus::Running {
+            return;
+        }
+        let Some(lsp) = uri.to_lsp() else { return };
+        match server.opened.get(uri).copied() {
+            None => {
+                let _ = conn.notify(
+                    "textDocument/didOpen",
+                    json!({"textDocument": {
+                        "uri": lsp.as_str(),
+                        "languageId": key.backend.language_id(),
+                        "version": 1,
+                        "text": &*doc.text,
+                    }}),
+                );
+                server.opened.insert(uri.clone(), (1, doc.revision));
+            }
+            Some((version, revision)) if revision != doc.revision => {
+                let version = version + 1;
+                let _ = conn.notify(
+                    "textDocument/didChange",
+                    json!({
+                        "textDocument": {"uri": lsp.as_str(), "version": version},
+                        "contentChanges": [{"text": &*doc.text}],
+                    }),
+                );
+                server.opened.insert(uri.clone(), (version, doc.revision));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn files_changed(&mut self, change: &FsChange, _cx: &mut Context<Self>) {
+        for server in self.servers.values_mut() {
+            let Some(conn) = server.conn.clone() else {
+                continue;
+            };
+            let root = &server.key.build.root;
+            let changes: Vec<Value> = change
+                .paths
+                .iter()
+                .filter(|p| p.starts_with(root))
+                .filter(|p| {
+                    is_build_file(p)
+                        || matches!(
+                            p.extension().and_then(|e| e.to_str()),
+                            Some("java" | "kt" | "kts")
+                        )
+                })
+                .filter(|p| !server.opened.contains_key(&DocUri::File((*p).clone())))
+                .filter_map(|p| {
+                    let uri = file_uri(p)?;
+                    // 1 = Created, 2 = Changed, 3 = Deleted.
+                    let kind = if p.exists() { 2 } else { 3 };
+                    Some(json!({"uri": uri.as_str(), "type": kind}))
+                })
+                .collect();
+            if !changes.is_empty() {
+                let _ = conn.notify(
+                    "workspace/didChangeWatchedFiles",
+                    json!({"changes": changes}),
+                );
+            }
+        }
+    }
+
+    // ---- server lifecycle
+
+    fn ensure_server(&mut self, key: &ServerKey, cx: &mut Context<Self>) {
+        if self.servers.contains_key(key) {
+            return;
+        }
+        let Some(login) = self.session.read(cx).login_env.clone() else {
+            // Resolving executables needs the login shell's PATH (Finder launches lack it).
+            self.env_pending = true;
+            return;
+        };
+        let login = Some(login);
+        let dirs = login.as_deref().map(|e| e.path_dirs()).unwrap_or_default();
+        let mut server = Server {
+            key: key.clone(),
+            status: ServerStatus::Starting,
+            conn: None,
+            encoding: PositionEncoding::Utf16,
+            capabilities: Value::Null,
+            progress: HashMap::new(),
+            service_ready: false,
+            child: None,
+            pgid: None,
+            state_dir: None,
+            import_phase: None,
+            waiters: Vec::new(),
+            opened: HashMap::new(),
+            _task: None,
+        };
+        // Locking the cache, finding Java (a process) and spawning happen off the UI thread.
+        let cache = self.server_cache_dir(key);
+        let settings = self.settings.clone();
+        let log_dir = self.log_dir.clone();
+        let path_var = login
+            .as_deref()
+            .and_then(|e| e.path_var())
+            .map(str::to_string);
+        let k = key.clone();
+        server._task = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let k2 = k.clone();
+                let launched = cx
+                    .background_spawn(async move {
+                        let state = lock_cache_dir(&cache)?;
+                        let plan = launch::launch_plan(
+                            &k2,
+                            &settings,
+                            &state,
+                            &dirs,
+                            path_var.as_deref(),
+                        )?;
+                        spawn_process(&log_dir, &k2, plan)
+                    })
+                    .await;
+                let started = this.update(cx, |this, cx| {
+                    let Some(server) = this.servers.get_mut(&k) else {
+                        return Err(launched.ok().map(Box::new));
+                    };
+                    if server.status != ServerStatus::Starting || server.conn.is_some() {
+                        return Err(launched.ok().map(Box::new));
+                    }
+                    match launched {
+                        Ok((child, conn, rx, plan)) => {
+                            server.pgid = Some(child.id() as i32);
+                            server.child = Some(child);
+                            server.conn = Some(conn.clone());
+                            server.state_dir = Some(plan.state_dir.clone());
+                            let init = launch::initialize_params(&k, &plan.init_options);
+                            cx.notify();
+                            Ok((conn, rx, init))
+                        }
+                        Err(e) => {
+                            server.status = ServerStatus::Failed(e.clone());
+                            for w in server.waiters.drain(..) {
+                                let _ = w.send(Err(e.clone()));
+                            }
+                            cx.notify();
+                            Err(None)
+                        }
+                    }
+                });
+                match started {
+                    Ok(Ok((conn, rx, init))) => Self::run_server(this, k, conn, rx, init, cx).await,
+                    // The server was stopped or replaced while it launched: stop the orphan.
+                    Ok(Err(Some(orphan))) => {
+                        let (child, _, _, _) = *orphan;
+                        // SAFETY: signals only the process group created for this launch.
+                        unsafe {
+                            libc::killpg(child.id() as i32, libc::SIGKILL);
+                        }
+                        unregister_group(child.id() as i32);
+                        let mut child = child;
+                        let _ = child.wait();
+                    }
+                    _ => {}
+                }
+            }),
+        );
+        self.servers.insert(key.clone(), server);
+        cx.notify();
+    }
+
+    fn server_cache_dir(&self, key: &ServerKey) -> PathBuf {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        key.build.root.hash(&mut h);
+        let name = key
+            .build
+            .root
+            .file_name()
+            .map(|n| {
+                n.to_string_lossy()
+                    .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
+            })
+            .unwrap_or_default();
+        let backend = match key.backend {
+            Backend::Java => "jdtls",
+            Backend::Kotlin => "kotlin-lsp",
+        };
+        self.cache_dir
+            .join(backend)
+            .join(format!("{name}-{:016x}", h.finish()))
+    }
+
+    async fn run_server(
+        this: WeakEntity<Self>,
+        key: ServerKey,
+        conn: Arc<Connection>,
+        rx: smol::channel::Receiver<Incoming>,
+        init_params: Value,
+        cx: &mut AsyncApp,
+    ) {
+        let (_, init) = conn.request("initialize", init_params);
+        let rx2 = rx.clone();
+        let conn2 = conn.clone();
+        let key2 = key.clone();
+        let this2 = this.clone();
+        // Serve server-to-client messages while initialize is in flight as well.
+        let pump = cx.spawn(async move |cx: &mut AsyncApp| {
+            while let Ok(msg) = rx2.recv().await {
+                let closed = matches!(msg, Incoming::Closed);
+                if this2
+                    .update(cx, |this, cx| this.handle_incoming(&key2, &conn2, msg, cx))
+                    .is_err()
+                    || closed
+                {
+                    break;
+                }
+            }
+        });
+        let result = init.await.unwrap_or(Err(RpcError::Disconnected));
+        let _ = this.update(cx, |this, cx| {
+            let Some(server) = this.servers.get_mut(&key) else {
+                return;
+            };
+            match result {
+                Ok(v) => {
+                    server.capabilities = v.get("capabilities").cloned().unwrap_or(Value::Null);
+                    let enc: Option<lsp_types::PositionEncodingKind> = server
+                        .capabilities
+                        .get("positionEncoding")
+                        .and_then(|e| serde_json::from_value(e.clone()).ok());
+                    server.encoding = PositionEncoding::from_lsp(enc.as_ref());
+                    let _ = conn.notify("initialized", json!({}));
+                    if key.backend == Backend::Java {
+                        let _ = conn.notify(
+                            "workspace/didChangeConfiguration",
+                            json!({"settings": launch::jdt_settings()}),
+                        );
+                    }
+                    server.status = ServerStatus::Running;
+                    for w in server.waiters.drain(..) {
+                        let _ = w.send(Ok(conn.clone()));
+                    }
+                    let uris: Vec<DocUri> = this
+                        .docs
+                        .keys()
+                        .filter(|u| {
+                            matches!(u, DocUri::File(p) if p.starts_with(&key.build.root))
+                                && Backend::for_uri(u) == Some(key.backend)
+                        })
+                        .cloned()
+                        .collect();
+                    for u in uris {
+                        this.sync_doc(&key, &u);
+                    }
+                }
+                Err(e) => {
+                    server.status = ServerStatus::Failed(format!("initialize failed: {e}"));
+                    for w in server.waiters.drain(..) {
+                        let _ = w.send(Err(e.to_string()));
+                    }
+                }
+            }
+            cx.notify();
+        });
+        pump.await;
+    }
+
+    fn handle_incoming(
+        &mut self,
+        key: &ServerKey,
+        conn: &Arc<Connection>,
+        msg: Incoming,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(server) = self.servers.get_mut(key) else {
+            return;
+        };
+        if !server.conn.as_ref().is_some_and(|c| Arc::ptr_eq(c, conn)) {
+            return; // message from a replaced process
+        }
+        match msg {
+            Incoming::Notification { method, params } => match method.as_str() {
+                "$/progress" => {
+                    let token = params
+                        .get("token")
+                        .map(|t| t.to_string())
+                        .unwrap_or_default();
+                    let value = params.get("value").cloned().unwrap_or(Value::Null);
+                    match value.get("kind").and_then(|k| k.as_str()) {
+                        Some("begin") | Some("report") => {
+                            let title = value
+                                .get("title")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or_default();
+                            let message = value
+                                .get("message")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or_default();
+                            let pct = value
+                                .get("percentage")
+                                .and_then(|p| p.as_u64())
+                                .map(|p| format!(" {p}%"))
+                                .unwrap_or_default();
+                            let prev = server.progress.get(&token).cloned().unwrap_or_default();
+                            let text = if title.is_empty() && !prev.is_empty() {
+                                format!(
+                                    "{}{}",
+                                    prev.split(" — ").next().unwrap_or_default(),
+                                    if message.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" — {message}")
+                                    }
+                                )
+                            } else {
+                                format!(
+                                    "{title}{}{pct}",
+                                    if message.is_empty() {
+                                        String::new()
+                                    } else {
+                                        format!(" — {message}")
+                                    }
+                                )
+                            };
+                            server.progress.insert(token, text);
+                        }
+                        Some("end") => {
+                            server.progress.remove(&token);
+                        }
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+                "intellij/workspaceImportState" => {
+                    server.import_phase = params
+                        .get("phase")
+                        .and_then(|p| p.as_str())
+                        .map(str::to_string);
+                    cx.notify();
+                }
+                "language/status" => {
+                    let kind = params
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default();
+                    if kind == "ServiceReady" || kind == "Started" {
+                        server.service_ready = true;
+                    }
+                    cx.notify();
+                }
+                "window/logMessage"
+                | "window/showMessage"
+                | "textDocument/publishDiagnostics"
+                | "language/eventNotification"
+                | "intellij/importLog"
+                | "intellij/workspaceImportStatus" => {}
+                other => log::debug!("{}: ignored notification {other}", key.backend.name()),
+            },
+            Incoming::Request { id, method, params } => {
+                let reply = match method.as_str() {
+                    "workspace/configuration" => {
+                        let items = params
+                            .get("items")
+                            .and_then(|i| i.as_array())
+                            .cloned()
+                            .unwrap_or_default();
+                        let settings = launch::jdt_settings();
+                        Ok(Value::Array(
+                            items
+                                .iter()
+                                .map(|item| match item.get("section").and_then(|s| s.as_str()) {
+                                    Some("java") if key.backend == Backend::Java => {
+                                        settings["java"].clone()
+                                    }
+                                    Some(path)
+                                        if key.backend == Backend::Java
+                                            && path.starts_with("java.") =>
+                                    {
+                                        path.split('.').fold(settings.clone(), |v, part| {
+                                            v.get(part).cloned().unwrap_or(Value::Null)
+                                        })
+                                    }
+                                    _ => Value::Null,
+                                })
+                                .collect(),
+                        ))
+                    }
+                    "client/registerCapability"
+                    | "client/unregisterCapability"
+                    | "window/workDoneProgress/create" => Ok(Value::Null),
+                    "window/showMessageRequest" | "window/showDocument" => Ok(Value::Null),
+                    "workspace/workspaceFolders" => {
+                        let uri = file_uri(&key.build.root).map(|u| u.as_str().to_string());
+                        Ok(json!([{"uri": uri, "name": key.build.label()}]))
+                    }
+                    // VCR is read-only: never apply edits requested by a server.
+                    "workspace/applyEdit" => {
+                        Ok(json!({"applied": false, "failureReason": "VCR is a read-only client"}))
+                    }
+                    _ => Err((-32601, format!("method not supported by VCR: {method}"))),
+                };
+                let _ = conn.respond(id, reply);
+            }
+            Incoming::Closed => {
+                let code = server
+                    .child
+                    .as_mut()
+                    .and_then(|c| c.try_wait().ok().flatten())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "connection closed".into());
+                if server.status != ServerStatus::Failed("stopped".into()) {
+                    let hint = server
+                        .state_dir
+                        .as_deref()
+                        .and_then(|d| launch::diagnose_exit(key.backend, d))
+                        .unwrap_or_else(|| "see the language server log, then Restart".into());
+                    server.status =
+                        ServerStatus::Failed(format!("the server exited ({code}): {hint}"));
+                }
+                server.conn = None;
+                server.opened.clear();
+                for w in server.waiters.drain(..) {
+                    let _ = w.send(Err("server exited".into()));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// Waits until the server for `key` is initialized.
+    fn connection(
+        &mut self,
+        key: &ServerKey,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Arc<Connection>, String>> {
+        self.ensure_server(key, cx);
+        let Some(server) = self.servers.get_mut(key) else {
+            return Task::ready(Err(if self.env_pending {
+                "still reading your login shell environment; try again in a moment".into()
+            } else {
+                "no server".into()
+            }));
+        };
+        match (&server.status, &server.conn) {
+            (ServerStatus::Running, Some(conn)) => Task::ready(Ok(conn.clone())),
+            (ServerStatus::Failed(e), _) => Task::ready(Err(e.clone())),
+            _ => {
+                let (tx, rx) = oneshot::channel();
+                server.waiters.push(tx);
+                cx.background_spawn(async move {
+                    rx.await.unwrap_or_else(|_| Err("server stopped".into()))
+                })
+            }
+        }
+    }
+
+    fn stop_server(server: &mut Server) {
+        server.status = ServerStatus::Failed("stopped".into());
+        if let Some(conn) = server.conn.take() {
+            let (_, _shutdown) = conn.request("shutdown", Value::Null);
+            let _ = conn.notify("exit", Value::Null);
+        }
+        if let Some(mut child) = server.child.take() {
+            let pgid = server.pgid.take();
+            if let Some(p) = pgid {
+                unregister_group(p);
+            }
+            std::thread::spawn(move || {
+                for _ in 0..20 {
+                    if matches!(child.try_wait(), Ok(Some(_))) {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                // Signal only the process group created for this server.
+                if let Some(pgid) = pgid {
+                    // SAFETY: plain libc call on a process group we created.
+                    unsafe {
+                        libc::killpg(pgid, libc::SIGTERM);
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                    unsafe {
+                        libc::killpg(pgid, libc::SIGKILL);
+                    }
+                }
+                let _ = child.wait();
+            });
+        }
+        for w in server.waiters.drain(..) {
+            let _ = w.send(Err("server stopped".into()));
+        }
+    }
+
+    pub fn shutdown_all(&mut self, cx: &mut Context<Self>) {
+        for (_, mut s) in self.servers.drain() {
+            Self::stop_server(&mut s);
+        }
+        self.virtual_owner.clear();
+        cx.notify();
+    }
+
+    fn keys_for_project(&self, project: ProjectId, cx: &App) -> Vec<ServerKey> {
+        let ws = self.session.read(cx);
+        let Some(p) = ws.workspace.project(project) else {
+            return Vec::new();
+        };
+        let worktree = ws.worktree(project).map(|w| w.root.clone());
+        self.servers
+            .keys()
+            .filter(|k| {
+                k.build.root.starts_with(&p.root)
+                    || p.root.starts_with(&k.build.root)
+                    || worktree
+                        .as_ref()
+                        .is_some_and(|w| k.build.root.starts_with(w))
+            })
+            .cloned()
+            .collect()
+    }
+
+    pub fn restart_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        for key in self.keys_for_project(project, cx) {
+            if let Some(mut s) = self.servers.remove(&key) {
+                Self::stop_server(&mut s);
+            }
+            self.ensure_server(&key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Re-imports by discarding the server's cache directory and starting again.
+    pub fn reimport_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        for key in self.keys_for_project(project, cx) {
+            if let Some(mut s) = self.servers.remove(&key) {
+                Self::stop_server(&mut s);
+            }
+            let dir = self.server_cache_dir(&key);
+            let _ = std::fs::remove_dir_all(&dir);
+            self.ensure_server(&key, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops servers no other project still uses.
+    pub fn project_removed(&mut self, _project: ProjectId, cx: &mut Context<Self>) {
+        let ws = self.session.read(cx);
+        let roots: Vec<PathBuf> = ws
+            .workspace
+            .projects
+            .iter()
+            .map(|p| p.root.clone())
+            .collect();
+        let worktrees: Vec<PathBuf> = ws
+            .workspace
+            .projects
+            .iter()
+            .filter_map(|p| ws.worktree(p.id).map(|w| w.root.clone()))
+            .collect();
+        let unused: Vec<ServerKey> = self
+            .servers
+            .keys()
+            .filter(|k| {
+                !roots
+                    .iter()
+                    .any(|r| k.build.root.starts_with(r) || r.starts_with(&k.build.root))
+                    && !worktrees.iter().any(|w| k.build.root.starts_with(w))
+            })
+            .cloned()
+            .collect();
+        for key in unused {
+            if let Some(mut s) = self.servers.remove(&key) {
+                Self::stop_server(&mut s);
+            }
+        }
+        cx.notify();
+    }
+
+    // ---- navigation requests
+
+    fn position_request(
+        &mut self,
+        project: ProjectId,
+        uri: &DocUri,
+        text: Arc<str>,
+        revision: u64,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<PositionRequest, String> {
+        let key = self.key_for(Some(project), uri, cx)?;
+        let lsp = uri
+            .to_lsp()
+            .ok_or("This document cannot be sent to a language server")?;
+        if matches!(uri, DocUri::File(_)) {
+            self.docs.insert(
+                uri.clone(),
+                DocInfo {
+                    text: text.clone(),
+                    revision,
+                },
+            );
+        }
+        let conn = self.connection(&key, cx);
+        self.sync_doc(&key, uri);
+        let enc = self
+            .servers
+            .get(&key)
+            .map(|s| s.encoding)
+            .unwrap_or_default();
+        let pos = LineIndex::new(&text).lsp_position(&text, offset, enc);
+        let params = json!({"textDocument": {"uri": lsp.as_str()}, "position": pos});
+        Ok((key, conn, params))
+    }
+
+    pub fn definition(
+        &mut self,
+        project: ProjectId,
+        uri: &DocUri,
+        text: Arc<str>,
+        revision: u64,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<NavResult> {
+        self.navigation(
+            project,
+            uri,
+            text,
+            revision,
+            offset,
+            "textDocument/definition",
+            cx,
+        )
+    }
+
+    pub fn references(
+        &mut self,
+        project: ProjectId,
+        uri: &DocUri,
+        text: Arc<str>,
+        revision: u64,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<NavResult> {
+        self.navigation(
+            project,
+            uri,
+            text,
+            revision,
+            offset,
+            "textDocument/references",
+            cx,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn navigation(
+        &mut self,
+        project: ProjectId,
+        uri: &DocUri,
+        text: Arc<str>,
+        revision: u64,
+        offset: usize,
+        method: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Task<NavResult> {
+        let (key, conn, mut params) =
+            match self.position_request(project, uri, text, revision, offset, cx) {
+                Ok(v) => v,
+                Err(e) => return Task::ready(NavResult::Unavailable(e)),
+            };
+        if method == "textDocument/references" {
+            params["context"] = json!({"includeDeclaration": false});
+        }
+        let open_texts: HashMap<PathBuf, Arc<str>> = self
+            .docs
+            .iter()
+            .filter_map(|(u, d)| u.path().map(|p| (p.to_path_buf(), d.text.clone())))
+            .collect();
+        let scope = key.build.label();
+        let this = cx.entity().downgrade();
+        let is_java = key.backend == Backend::Java;
+        let build_root = key.build.root.clone();
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            let conn = match conn.await {
+                Ok(c) => c,
+                Err(e) => return NavResult::Unavailable(format!("Language service unavailable: {e}")),
+            };
+            let mixed_hint = move || {
+                if contains_kotlin_sources(&build_root) {
+                    " This build also has Kotlin sources: JDT LS cannot resolve Kotlin declarations, so Java → Kotlin navigation is not supported. Navigate from the Kotlin file instead."
+                } else {
+                    ""
+                }
+            };
+            // JDT answers references at an unresolved name with the enclosing method; only trust
+            // references when a declaration resolves at the same position.
+            if is_java && method == "textDocument/references" {
+                let mut def_params = params.clone();
+                if let Some(obj) = def_params.as_object_mut() {
+                    obj.remove("context");
+                }
+                match timed_request(&conn, "textDocument/definition", def_params, cx).await {
+                    Ok(v) if parse_locations(&v, PositionEncoding::Utf16, "").is_empty() => {
+                        let hint = mixed_hint.clone();
+                        let hint = cx.background_spawn(async move { hint() }).await;
+                        return NavResult::Unavailable(format!(
+                            "No declaration resolves at this position, so references are not shown.{hint}"
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(e) => return NavResult::Unavailable(e),
+                }
+            }
+            let value = match timed_request(&conn, method, params, cx).await {
+                Ok(v) => v,
+                Err(e) => return NavResult::Unavailable(e),
+            };
+            let encoding = this
+                .read_with(cx, |this: &Self, _| this.servers.get(&key).map(|s| s.encoding).unwrap_or_default())
+                .unwrap_or_default();
+            let mut targets = parse_locations(&value, encoding, &scope);
+            if targets.is_empty() && is_java && method == "textDocument/definition" {
+                let hint = mixed_hint.clone();
+                let hint = cx.background_spawn(async move { hint() }).await;
+                if !hint.is_empty() {
+                    return NavResult::Unavailable(format!("No definition found.{hint}"));
+                }
+            }
+            for t in &targets {
+                if let DocUri::Virtual(_) = t.uri {
+                    let _ = this.update(cx, |this, _| {
+                        this.virtual_owner.insert(t.uri.clone(), key.clone());
+                    });
+                }
+            }
+            targets = cx
+                .background_spawn(async move {
+                    add_snippets(&mut targets, &open_texts);
+                    targets
+                })
+                .await;
+            NavResult::Targets(targets)
+        })
+    }
+
+    /// Fetches the text of a server-provided virtual document (for example a `jdt://` class).
+    pub fn request_virtual_document(
+        &mut self,
+        _project: Option<ProjectId>,
+        uri: DocUri,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(key) = self.virtual_owner.get(&uri).cloned() else {
+            cx.emit(LanguageEvent::VirtualDocument {
+                uri,
+                result: Err("This dependency source is no longer attached to a running language server. Navigate to it again.".into()),
+            });
+            return;
+        };
+        let conn = self.connection(&key, cx);
+        let caps = self
+            .servers
+            .get(&key)
+            .map(|s| s.capabilities.clone())
+            .unwrap_or_default();
+        let Some(lsp) = uri.to_lsp() else { return };
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = async {
+                let conn = conn.await?;
+                let standard = caps.pointer("/workspace/textDocumentContent").is_some();
+                if standard {
+                    let (_, rx) = conn.request("workspace/textDocumentContent", json!({"uri": lsp.as_str()}));
+                    if let Ok(Ok(v)) = rx.await
+                        && let Some(text) = v.get("text").and_then(|t| t.as_str())
+                    {
+                        return Ok(text.to_string());
+                    }
+                }
+                let (_, rx) = conn.request("java/classFileContents", json!({"uri": lsp.as_str()}));
+                match rx.await.unwrap_or(Err(RpcError::Disconnected)) {
+                    Ok(Value::String(s)) if !s.is_empty() => Ok(s),
+                    Ok(_) => Err("The language server has no source for this class (no source attachment was found).".to_string()),
+                    Err(e) => Err(format!("Could not load the dependency source: {e}")),
+                }
+            }
+            .await;
+            let _ = this.update(cx, |_, cx| cx.emit(LanguageEvent::VirtualDocument { uri, result }));
+        })
+        .detach();
+    }
+}
+
+type Launched = (
+    Child,
+    Arc<Connection>,
+    smol::channel::Receiver<Incoming>,
+    launch::LaunchPlan,
+);
+
+/// Starts the server process in its own process group, with stderr in VCR's log directory.
+fn spawn_process(
+    log_dir: &Path,
+    key: &ServerKey,
+    plan: launch::LaunchPlan,
+) -> Result<Launched, String> {
+    let log_file = log_dir.join(format!(
+        "{}.log",
+        plan.state_dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let stderr = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_file)
+        .map_err(|e| format!("cannot open log {}: {e}", log_file.display()))?;
+    let mut command = plan.command();
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(stderr))
+        .process_group(0);
+    log::info!(
+        "starting {} {:?} for {}",
+        plan.program.display(),
+        plan.args,
+        key.build.root.display()
+    );
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("cannot start {}: {e}", plan.program.display()))?;
+    // Registered at once, so every quit path can stop it even if the UI side never sees it.
+    register_group(child.id() as i32);
+    let stdout = child.stdout.take().ok_or("no stdout")?;
+    let stdin = child.stdin.take().ok_or("no stdin")?;
+    let (tx, rx) = smol::channel::unbounded();
+    let conn = Connection::start(stdout, stdin, tx);
+    Ok((child, conn, rx, plan))
+}
+
+async fn timed_request(
+    conn: &Arc<Connection>,
+    method: &str,
+    params: Value,
+    cx: &mut AsyncApp,
+) -> Result<Value, String> {
+    let (id, rx) = conn.request(method, params);
+    let timer = cx.background_executor().timer(REQUEST_TIMEOUT);
+    futures::select! {
+        r = rx.fuse() => r.unwrap_or(Err(RpcError::Disconnected)).map_err(|e| format!("Request failed: {e}")),
+        _ = timer.fuse() => {
+            conn.cancel(id);
+            Err("The language service did not answer in time (it may still be importing). Try again.".into())
+        }
+    }
+}
+
+/// True when a build root has Kotlin sources (bounded search, build output skipped).
+pub fn contains_kotlin_sources(root: &Path) -> bool {
+    ignore::WalkBuilder::new(root)
+        .max_depth(Some(8))
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(e.depth() > 0
+                && crate::browse::search::DEFAULT_EXCLUDED_DIRS.contains(&name.as_ref()))
+        })
+        .build()
+        .flatten()
+        .any(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|x| x == "kt" || x == "kts")
+                && e.file_name() != "build.gradle.kts"
+                && e.file_name() != "settings.gradle.kts"
+        })
+}
+
+/// Holds an exclusive lock on a cache directory, choosing a sibling when another VCR instance owns it.
+fn lock_cache_dir(base: &Path) -> Result<PathBuf, String> {
+    use std::os::fd::AsRawFd;
+    for n in 0..8 {
+        let dir = if n == 0 {
+            base.to_path_buf()
+        } else {
+            PathBuf::from(format!("{}-{n}", base.display()))
+        };
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".vcr-lock"))
+            .map_err(|e| e.to_string())?;
+        // SAFETY: flock on a file descriptor we own.
+        let ok = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
+        if ok {
+            // Keep the lock for the life of the process.
+            std::mem::forget(lock);
+            return Ok(dir);
+        }
+    }
+    Err("all language server cache directories are in use by other VCR instances".into())
+}
+
+/// Accepts Location, Location[], LocationLink[] or null.
+pub fn parse_locations(value: &Value, encoding: PositionEncoding, scope: &str) -> Vec<NavTarget> {
+    let items: Vec<Value> = match value {
+        Value::Null => Vec::new(),
+        Value::Array(a) => a.clone(),
+        other => vec![other.clone()],
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let (uri, range) = if let Some(target) = item.get("targetUri") {
+            let range = item
+                .get("targetSelectionRange")
+                .or_else(|| item.get("targetRange"));
+            (target.clone(), range.cloned())
+        } else {
+            (
+                item.get("uri").cloned().unwrap_or(Value::Null),
+                item.get("range").cloned(),
+            )
+        };
+        let (Some(uri), Some(range)) = (
+            uri.as_str().and_then(|s| s.parse::<lsp_types::Uri>().ok()),
+            range.and_then(|r| serde_json::from_value::<lsp_types::Range>(r).ok()),
+        ) else {
+            continue;
+        };
+        out.push(NavTarget {
+            uri: DocUri::from_lsp(&uri),
+            range,
+            encoding,
+            snippet: None,
+            scope: Some(scope.to_string()),
+        });
+    }
+    out.sort_by(|a, b| {
+        a.uri
+            .cmp(&b.uri)
+            .then(a.range.start.line.cmp(&b.range.start.line))
+            .then(a.range.start.character.cmp(&b.range.start.character))
+    });
+    out.dedup_by(|a, b| a.uri == b.uri && a.range == b.range);
+    out
+}
+
+fn add_snippets(targets: &mut [NavTarget], open: &HashMap<PathBuf, Arc<str>>) {
+    let mut cache: HashMap<PathBuf, Option<Arc<str>>> = HashMap::new();
+    for t in targets.iter_mut() {
+        let Some(path) = t.uri.path().map(Path::to_path_buf) else {
+            continue;
+        };
+        let text = cache
+            .entry(path.clone())
+            .or_insert_with(|| {
+                open.get(&path)
+                    .cloned()
+                    .or_else(|| std::fs::read_to_string(&path).ok().map(Arc::from))
+            })
+            .clone();
+        if let Some(text) = text {
+            let index = LineIndex::new(&text);
+            let line = t.range.start.line as usize;
+            if line < index.line_count() {
+                let r = index.line_range(&text, line);
+                t.snippet = Some(text[r].chars().take(200).collect());
+            }
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn _unused(_: HashSet<u8>) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // `gpui_kit::*` also exports a `test` macro; use the standard one.
+    use core::prelude::v1::test;
+
+    #[test]
+    fn parses_every_definition_result_shape() {
+        let loc = json!({"uri": "file:///p/A.java", "range": {"start": {"line": 3, "character": 4}, "end": {"line": 3, "character": 9}}});
+        let link = json!({
+            "targetUri": "jdt://contents/x.jar/p/B.class?=a",
+            "targetRange": {"start": {"line": 0, "character": 0}, "end": {"line": 9, "character": 1}},
+            "targetSelectionRange": {"start": {"line": 2, "character": 13}, "end": {"line": 2, "character": 14}}
+        });
+        let single = parse_locations(&loc, PositionEncoding::Utf16, "s");
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].uri, DocUri::file("/p/A.java"));
+        assert_eq!(single[0].range.start.line, 3);
+        let many = parse_locations(
+            &json!([loc.clone(), loc.clone()]),
+            PositionEncoding::Utf16,
+            "s",
+        );
+        assert_eq!(many.len(), 1, "duplicates removed");
+        let links = parse_locations(&json!([link]), PositionEncoding::Utf16, "s");
+        assert_eq!(links[0].range.start.character, 13);
+        assert!(matches!(links[0].uri, DocUri::Virtual(_)));
+        assert!(parse_locations(&Value::Null, PositionEncoding::Utf16, "s").is_empty());
+        assert!(parse_locations(&json!([{"bogus": 1}]), PositionEncoding::Utf16, "s").is_empty());
+    }
+
+    #[test]
+    fn snippets_come_from_open_text_before_disk() {
+        let mut targets = parse_locations(
+            &json!({"uri": "file:///nonexistent/A.java", "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 1}}}),
+            PositionEncoding::Utf16,
+            "s",
+        );
+        let mut open = HashMap::new();
+        open.insert(
+            PathBuf::from("/nonexistent/A.java"),
+            Arc::from("first\r\n  second line\r\n"),
+        );
+        add_snippets(&mut targets, &open);
+        assert_eq!(targets[0].snippet.as_deref(), Some("  second line"));
+    }
+
+    #[test]
+    fn cache_dirs_are_locked_per_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = lock_cache_dir(&dir.path().join("x")).unwrap();
+        // The same process already holds the lock, so flock grants it again on a new fd? No:
+        // flock locks are per open file description, so a second open in this process is refused.
+        let b = lock_cache_dir(&dir.path().join("x")).unwrap();
+        assert_ne!(a, b);
+    }
+}
