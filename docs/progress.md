@@ -8,16 +8,16 @@ Plan: `VCR_DEVELOPMENT_PLAN.md`. Machine: Apple M4 Max, macOS 27.2.1, arm64.
 | --- | --- | --- |
 | M0 Repository and environment | Done | `cargo build` and launch on the Mac; prerequisites below |
 | M1 Technical proof | Done | `docs/compatibility.md`, `docs/lsp-track-b.md`; terminal, Editor and Diff in one window |
-| M2 Workspace foundation | Implemented; GUI checks partly done | Sidebar, three persistent views, add/remove/select, save/reopen, worktree vs build-root discovery |
-| M3 Code browsing | Implemented; LSP verified headless; GUI checks pending | Live LSP tests pass; outline/search/tree/history unit tests |
-| M4 Terminal sessions | Implemented; GUI checks pending | Session manager, launch configs, exit status, termination dialogs |
-| M5 Git Review | Implemented; GUI checks partly done | Fixture matrix test against real Git; UI showed both comparisons of a partially staged file |
-| M6 Integrated workflow | Not started (needs interactive session) | |
-| M7 Local release handoff | Not started | |
+| M2 Workspace foundation | Done | Sidebar, three persistent views, add/remove/select, save/reopen (GUI checks #13, #17, #22) |
+| M3 Code browsing | Done | Live LSP tests; GUI checks #18–#21 (Java and Kotlin) |
+| M4 Terminal sessions | Done, with a terminal input limit | GUI checks #7–#17; Option/dead keys/IME unsupported by the terminal component (#24) |
+| M5 Git Review | Done | Fixture matrix test against real Git; GUI checks #2–#6, #25 |
+| M6 Integrated workflow | Done | Walkthrough with Claude Code in `docs/manual-checks.md`; JDT LS crash and restart (#21); Finder-like launch (#1) |
+| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/Vibe Control Room.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
 
 ## Rule for GUI testing
 
-Interactive GUI checks (clicks, keystrokes) run only when the owner says they are away from the Mac. On 2026-11-26 a test keystroke went to another app. All other work uses headless tests.
+Interactive GUI checks (clicks, keystrokes) run only when the owner says they are away from the Mac. On 2026-11-26 a test keystroke went to another app. Since then a guarded helper sends keys only to VCR's process and refuses clicks unless VCR is frontmost and owns the window under the pointer (it waits out notification banners).
 
 ## Decisions
 
@@ -38,7 +38,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 63 passed, 3 ignored (live) (2026-11-26, after review fixes) |
+| `cargo test --locked` | 64 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the GUI fix pass) |
 | `./scripts/package-app.sh` | `dist/Vibe Control Room.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin vcr live_ -- --ignored --test-threads=1` | 3 passed (JDT, Kotlin, mixed) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -93,7 +93,25 @@ Deferred minors: notifications can sit under the native terminal surface while T
 
 Rulings on "declined to judge": Ghostty's own kill and job-control behaviour, IME/dead keys, and dialog animations over the terminal surface are verified in the interactive checks (`docs/manual-checks.md` #15, #24, #16).
 
+## GUI run (2026-11-26) and fix pass
+
+All 26 checks in `docs/manual-checks.md` ran on the packaged app with a Finder-like launch. 25 passed (#6, #14, #21 and #23 after a fix below) and 1 failed because of the terminal component (#24). In #18, scroll restore was not exercised.
+
+| Finding | Fix | Evidence |
+| --- | --- | --- |
+| Every saved command (for example Claude) failed at once: `shell:` reached bash | One program invocation through `/usr/bin/env … /bin/sh -c '…; printf status'` | `program_command_survives_ghosttys_macos_login_wrapper` (runs Ghostty's `bash -c "exec -l …"`; RED→GREEN); GUI #14 |
+| Open in Browse ignored the picked line: pressing the button cleared the diff selection | Button row marked `keep_text_selection` | GUI #6 before/after |
+| Go to File (Cmd-P) did not focus its field; New/Rename Workspace the same | Focus the field after the dialog opens (opening moves focus to the dialog) | GUI before/after for Go to File; name dialogs share the change, not re-checked in the GUI |
+| Restart on one project also restarted servers of other projects in the same Git worktree | Match only servers whose build root contains or is inside the project | `restart_reaches_only_the_projects_own_servers` (RED→GREEN) |
+| Light/dark change while running was ignored | Observe window appearance and resync the theme | GUI #23 before/after |
+
+Found and documented, not changed:
+
+- Option acts as Alt in the terminal; no dead keys or IME (`gpui-libghostty` limit).
+- Claude Code's own Java LSP plugin writes Eclipse metadata into the project (its JDT LS, not VCR's).
+- Pick a diff line by clicking its line number (the button tooltip says so).
+
 ## Next
 
-1. Interactive checks in `docs/manual-checks.md` when the owner is away.
-2. M6 walkthrough with the AI CLI; Finder launch; screenshots.
+1. Owner review of this pass, then a commit.
+2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, scroll-restore check for Back/Forward on long files.

@@ -730,9 +730,11 @@ impl BrowseView {
         let view = cx.entity().downgrade();
         let qo = cx.new(|cx| QuickOpen::new(root, id, view, window, cx));
         self.quick_open = Some(qo.clone());
+        let field = qo.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title("Go to File").w(px(640.)).child(qo.clone())
         });
+        field.update(cx, |q, cx| q.focus(window, cx));
     }
 
     pub fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {

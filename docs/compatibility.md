@@ -29,7 +29,8 @@ Tested on: MacBook Pro, Apple M4 Max, macOS 27.2.1 (build 26B131), arm64. Date: 
 Known limits of the selected terminal (see also `docs/support-matrix.md`):
 
 - The surface is a native view above GPUI content. VCR hides it while a dialog or sheet is open and while another view is shown.
-- Ghostty cannot report exit codes on macOS (its `login(1)` wrapper). VCR runs saved CLI commands through a `/bin/sh` wrapper that writes the status to a private file. A plain login shell shows "Exited" without a code.
+- Ghostty cannot report exit codes on macOS (its `login(1)` wrapper). On macOS it runs the embedder's command as `login -flp <user> /bin/bash --noprofile --norc -c "exec -l <command>"`; the `shell:`/`direct:` prefixes of Ghostty's config file are not parsed there. VCR therefore passes one program invocation: `/usr/bin/env [overrides] /bin/sh -c '<program> <args>; printf %s "$?" > <status file>'`. `env` takes the login `-` of `exec -l`, so neither the program nor `sh` starts as a login shell. A plain login shell shows "Exited" without a code. The unit test runs the command through the same `bash -c "exec -l …"` form.
+- Keys reach Ghostty from GPUI key events without an input method handler. Option acts as Alt, so Option-composed characters (`™`, `€`) and dead keys (Option-e, e → é) do not work, and there is no IME composition. Letters that a keyboard layout produces directly (for example Serbian Latin č ć š ž đ) arrive as text. A fix needs IME support in `gpui-libghostty` (an input handler for marked text and committed text).
 - Multi-line paste into a program without bracketed paste would be refused by Ghostty's paste protection with no prompt. VCR approves user-initiated pastes and denies OSC 52 clipboard reads.
 - `ghostty` terminfo is not bundled; Ghostty uses `TERM=xterm-256color`. Shell integration is off.
 

@@ -886,16 +886,9 @@ impl LanguageManager {
         let Some(p) = ws.workspace.project(project) else {
             return Vec::new();
         };
-        let worktree = ws.worktree(project).map(|w| w.root.clone());
         self.servers
             .keys()
-            .filter(|k| {
-                k.build.root.starts_with(&p.root)
-                    || p.root.starts_with(&k.build.root)
-                    || worktree
-                        .as_ref()
-                        .is_some_and(|w| k.build.root.starts_with(w))
-            })
+            .filter(|k| serves_project(&k.build.root, &p.root))
             .cloned()
             .collect()
     }
@@ -1341,11 +1334,34 @@ fn add_snippets(targets: &mut [NavTarget], open: &HashMap<PathBuf, Arc<str>>) {
     }
 }
 
+/// Whether a server for `build_root` serves documents of the project at `project_root`.
+/// Other projects in the same Git worktree keep their servers.
+fn serves_project(build_root: &Path, project_root: &Path) -> bool {
+    build_root.starts_with(project_root) || project_root.starts_with(build_root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     // `gpui_kit::*` also exports a `test` macro; use the standard one.
     use core::prelude::v1::test;
+
+    #[test]
+    fn restart_reaches_only_the_projects_own_servers() {
+        let java = Path::new("/r/fixtures/java-maven");
+        // A server below the project, and one for a build root above it (Gradle settings root).
+        assert!(serves_project(
+            Path::new("/r/fixtures/java-maven/core"),
+            java
+        ));
+        assert!(serves_project(Path::new("/r/fixtures"), java));
+        // Another project in the same Git worktree (/r) keeps its server.
+        assert!(!serves_project(
+            Path::new("/r/fixtures/kotlin-gradle"),
+            java
+        ));
+        assert!(!serves_project(Path::new("/r/fixtures/java-maven-2"), java));
+    }
 
     #[test]
     fn parses_every_definition_result_shape() {

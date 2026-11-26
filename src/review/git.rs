@@ -46,7 +46,10 @@ pub fn set_git_executable(path: PathBuf) {
 }
 
 pub fn git_command(cwd: &Path) -> Command {
-    let exe = GIT_EXECUTABLE.get().map(PathBuf::as_path).unwrap_or(Path::new("git"));
+    let exe = GIT_EXECUTABLE
+        .get()
+        .map(PathBuf::as_path)
+        .unwrap_or(Path::new("git"));
     let mut cmd = Command::new(exe);
     cmd.current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")

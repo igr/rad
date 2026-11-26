@@ -5,37 +5,62 @@ These checks need real clicks and keystrokes in VCR. Run them only when the owne
 Setup for a run:
 
 ```sh
-F=$(mktemp -d) && tests/fixtures/make-git-fixture.sh "$F/fx"
-# Workspace JSON with projects: fx/repo, fx/repo-linked, fx/unborn, fx/conflict, a non-Git folder,
-# fx/repo/src (subdirectory), tests/fixtures/java-maven, tests/fixtures/kotlin-gradle, tests/fixtures/mixed-java-kotlin
-VCR_DATA_DIR="$F/data" ./target/release/vcr
+F=$(mktemp -d) && tests/fixtures/make-test-workspace.sh "$F"
+# Finder-like launch: LaunchServices, launchd's minimal environment
+env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL="$SHELL" TMPDIR="$TMPDIR" \
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  open --env VCR_DATA_DIR="$F/data" "dist/Vibe Control Room.app"
 ```
+
+`open` passes its own environment to the app, so a plain `open` from a terminal is not a Finder launch. The `env -i` form gives the same environment that Finder gives.
+
+## Results (run of 2026-11-26)
+
+Driver: a guarded helper that sends keys only to VCR's process and refuses any click unless VCR is frontmost and the window under the pointer belongs to VCR. A Gradle test worker of another project took focus once during the run; the guard refused the input and nothing reached another app.
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 1 | Launch from `cargo run` and from Finder (`open dist/…app`) | Window opens; Finder launch finds `claude` and the language servers | Partly: `cargo run` passed; Finder-PATH resolution verified headless |
-| 2 | Review shows all fixture states | Staged/unstaged/untracked/conflicts, rename, mode, binary, submodule, linked worktree, unborn | Passed 2026-11-26 |
-| 3 | Partially staged file | Staged = HEAD→Index only; Unstaged = Index→Working only | Passed 2026-11-26 |
-| 4 | Select changes rapidly in Review | Diff never shows under the wrong file or worktree | Pending |
-| 5 | Binary, mode-only, submodule, conflict rows | Metadata or binary notice; conflict shows explanation | Pending |
-| 6 | Open in Browse from staged/HEAD side | Read-only snapshot opens at the picked line, not the working file | Pending |
-| 7 | Terminal: start shell, type, colours, Unicode | Correct output | Passed 2026-11-26 |
-| 8 | Ctrl-C to a foreground job; resize | Job stops (status 130); `$COLUMNS` changes | Passed in spike 2026-11-26 |
-| 9 | Tab completion and Shift-Tab reach the terminal | Shell completes; Claude Code switches mode | Pending (keymap test passes) |
-| 10 | Cmd-C copies a selection; Cmd-V pastes multi-line text | Text copied; paste inserts text without an extra Enter | Pending |
-| 11 | Scrollback with mouse wheel after 300 lines | Earlier lines visible | Pending |
-| 12 | Switch Browse/Terminal/Review while output streams | Same process (same PID), all lines arrive | Pending |
-| 13 | Two sessions in two projects | Independent; selecting a project never moves a session | Pending |
-| 14 | Run `claude` from a saved command, send one short prompt | CLI works; exit shows status | Pending |
-| 15 | Terminate a session with a foreground child, and with a background job | Confirmation; no leftover processes (`ps -o pid,pgid,stat,command`) | Pending |
-| 16 | Close window / Cmd-Q with running sessions | Confirmation with Cancel; Cancel keeps sessions | Pending |
-| 17 | Remove a project with sessions | Cancel or Terminate and Remove; files untouched | Pending |
-| 18 | Browse: open Java file, outline, F12, Shift-F12, Back/Forward | Correct targets; history restores selection and scroll | Pending (servers verified headless) |
-| 19 | Definition into `jdt://` source | Read-only dependency source opens | Pending (verified headless) |
-| 20 | Edit an open file outside VCR | Editor reloads, keeps position; outline and Review refresh | Pending |
-| 21 | Kill the JDT LS process | Failed state with Restart; browsing still works; Restart recovers | Pending |
-| 22 | Quit and reopen | Workspace, view, open files, panel sizes restored; no sessions restarted | Pending |
-| 23 | Light and dark appearance | Readable in both | Pending |
-| 24 | IME and dead keys in the terminal (e.g. `´` + `e`, Japanese input) | Composed text arrives | Pending |
-| 25 | Long diff: scroll, then let the CLI touch other files | Diff keeps its position | Pending |
-| 26 | Cmd-3 from the terminal, then Cmd-1/Cmd-Q | Shortcuts and menus keep working | Pending |
+| 1 | Launch from `cargo run` and from Finder | Window opens; Finder launch finds `claude` and the language servers | **Passed.** Finder-like launch (`PATH=/usr/bin:/bin:/usr/sbin:/sbin`): the terminal found `claude`, `jdtls`, `git`, `java`; JDT LS and the Kotlin LSP started |
+| 2 | Review shows all fixture states | Staged/unstaged/untracked/conflicts, rename, mode, binary, submodule, linked worktree, unborn | **Passed** |
+| 3 | Partially staged file | Staged = HEAD→Index only; Unstaged = Index→Working only | **Passed** |
+| 4 | Select changes rapidly in Review | Diff never shows under the wrong file or worktree | **Passed.** 18 clicks with no wait, ending on the same path in the linked worktree: the linked worktree's diff is shown |
+| 5 | Binary, mode-only, submodule, conflict rows | Metadata or binary notice; conflict shows explanation | **Passed** |
+| 6 | Open in Browse from staged/HEAD side | Read-only snapshot opens at the picked line, not the working file | **Passed after fix.** The index snapshot opened, but always at line 1: pressing the button cleared the line picked in the diff. Fixed; a line is picked by clicking its number |
+| 7 | Terminal: start shell, type, colours, Unicode | Correct output | **Passed** (ANSI, truecolor, CJK, emoji with ZWJ and flags, combining marks, box drawing) |
+| 8 | Ctrl-C to a foreground job; resize | Job stops (status 130); `$COLUMNS` changes | **Passed** (resize 119 → 105 columns, `stty size` follows) |
+| 9 | Tab completion and Shift-Tab reach the terminal | Shell completes; Claude Code switches mode | **Passed** (fish completion and pager; Claude Code cycles auto → manual → accept edits → plan) |
+| 10 | Cmd-C copies a selection; Cmd-V pastes multi-line text | Text copied; paste inserts text without an extra Enter | **Passed** |
+| 11 | Scrollback with mouse wheel after 300 lines | Earlier lines visible | **Passed** (400 lines) |
+| 12 | Switch Browse/Terminal/Review while output streams | Same process (same PID), all lines arrive | **Passed** (8 switches and a window resize during 80 streamed lines) |
+| 13 | Two sessions in two projects | Independent; selecting a project never moves a session | **Passed** |
+| 14 | Run `claude` from a saved command, send one short prompt | CLI works; exit shows status | **Passed after fix.** Every saved command failed at once (`shell:` prefix reached bash). Fixed; Claude Code ran one prompt that edited two files; `/exit` showed "Exited with status 0" |
+| 15 | Terminate a session with a foreground child, and with a background job | Confirmation; no leftover processes | **Passed** (foreground `sleep`; two background jobs in their own process groups) |
+| 16 | Close window / Cmd-Q with running sessions | Confirmation with Cancel; Cancel keeps sessions | **Passed** (Cancel keeps both shells; Terminate and Quit leaves no shells or language servers) |
+| 17 | Remove a project with sessions | Cancel or Terminate and Remove; files untouched | **Passed** (its language server stops too) |
+| 18 | Browse: open Java file, outline, F12, Shift-F12, Back/Forward | Correct targets; history restores selection and scroll | **Passed** (cross-module target in a folder with a space). Back/Forward restored the file and caret; scroll restore was not exercised (short files) |
+| 19 | Definition into `jdt://` source | Read-only dependency source opens | **Passed** (`StringUtils.leftPad`, line 5091) |
+| 20 | Edit an open file outside VCR | Editor reloads, keeps position; outline and Review refresh | **Passed** (edits by Claude Code and by a shell) |
+| 21 | Kill the JDT LS process | Failed state with Restart; browsing still works; Restart recovers | **Passed after fix.** Restart also restarted the Kotlin server of another project in the same Git worktree. Fixed: Restart and Reimport now reach only the project's own servers |
+| 22 | Quit and reopen | Workspace, view, open files, panel sizes restored; no sessions restarted | **Passed** (window size comes from the window manager) |
+| 23 | Light and dark appearance | Readable in both | **Passed after fix.** VCR read the appearance only at launch. Now it follows a change while running |
+| 24 | IME and dead keys in the terminal | Composed text arrives | **Failed (component limit).** Option acts as Alt: Option-e reaches the shell as Alt-e, Option-2 types nothing. No IME composition. Japanese input not tested (no input method installed) |
+| 25 | Long diff: scroll, then let the CLI touch other files | Diff keeps its position | **Passed** |
+| 26 | Cmd-3 from the terminal, then Cmd-1/Cmd-Q | Shortcuts and menus keep working | **Passed** (Browse-only menu items are disabled outside Browse, as intended) |
+
+## End-to-end walkthrough (M6)
+
+On a disposable Git copy of the Java fixture (`java-demo`):
+
+1. Browse: Go to Definition on `new Greeter(…)` opened `Greeter.java` at the constructor.
+2. Terminal: the saved "Claude" command started Claude Code; one prompt added `farewell()` to `Greeter.java` and a call in `App.java`. Views were switched while it worked.
+3. Review: the two files appeared as unstaged changes without a refresh; the diff showed the new method.
+4. Open in Browse from the picked line opened `Greeter.java` at line 20; the editor and outline already showed the new method.
+5. Go to Definition on the new `farewell` call in `App.java` resolved to the new method (the language server saw the external edit).
+6. Terminal: the same Claude process was still running with its output; `/exit` showed "Exited with status 0".
+
+Screenshots: `docs/screenshots/`.
+
+## Not verified
+
+- Typing with a non-US keyboard layout (for example Serbian Latin č ć š ž đ). Synthetic events cannot stand in for a real layout. Expected to work: these letters arrive as text, not as key codes.
+- Japanese or other IME input (see #24).

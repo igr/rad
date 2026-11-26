@@ -212,7 +212,11 @@ mod tests {
         for tool in ["claude", "jdtls", "git"] {
             let found = find_executable(tool, &dirs, Path::new("/"));
             println!("{tool}: {found:?}");
-            assert!(found.is_some(), "{tool} not found through {} PATH", shell.display());
+            assert!(
+                found.is_some(),
+                "{tool} not found through {} PATH",
+                shell.display()
+            );
         }
         println!("process PATH: {:?}", std::env::var("PATH"));
     }

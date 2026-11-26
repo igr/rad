@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -895,18 +896,24 @@ impl ReviewView {
             .child(div().flex_1())
             .when_some(picked, |h, p| h.child(Label::new(p).text_xs().text_color(cx.theme().muted_foreground)))
             .child(
-                Button::new("open-in-browse")
-                    .xsmall()
-                    .label("Open in Browse")
-                    .tooltip("Open the picked line (or file) in Browse. HEAD and index sides open read-only snapshots.")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_in_browse(window, cx))),
-            )
-            .child(
-                Button::new("toggle-split")
-                    .xsmall()
-                    .ghost()
-                    .label(if split { "Unified" } else { "Split" })
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(&ToggleDiffLayout, window, cx))),
+                // A press here must not clear the line picked in the diff before the click reads it.
+                h_flex()
+                    .gap_2()
+                    .keep_text_selection("review-actions")
+                    .child(
+                        Button::new("open-in-browse")
+                            .xsmall()
+                            .label("Open in Browse")
+                            .tooltip("Open the picked line (or file) in Browse. Click a line number in the diff to pick a line. HEAD and index sides open read-only snapshots.")
+                            .on_click(cx.listener(|this, _, window, cx| this.open_in_browse(window, cx))),
+                    )
+                    .child(
+                        Button::new("toggle-split")
+                            .xsmall()
+                            .ghost()
+                            .label(if split { "Unified" } else { "Split" })
+                            .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(&ToggleDiffLayout, window, cx))),
+                    ),
             );
         let body: AnyElement = match &self.preview {
             Preview::None => div().into_any_element(),

@@ -41,7 +41,6 @@ impl QuickOpen {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("File name"));
-        input.update(cx, |i, cx| i.focus(window, cx));
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -75,6 +74,11 @@ impl QuickOpen {
             _task: task,
             _sub: sub,
         }
+    }
+
+    /// Opening a dialog moves focus to the dialog, so focus the field after it opens.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.focus(window, cx));
     }
 
     fn rank(&mut self, cx: &mut Context<Self>) {

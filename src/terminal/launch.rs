@@ -109,11 +109,12 @@ pub enum LaunchSpec {
     },
 }
 
-/// Command string for Ghostty's `command` setting.
+/// Command string for the terminal component.
 ///
-/// A login shell is passed as a bare absolute path so the terminal starts it as a login shell.
-/// Programs are wrapped with `shell:` so arguments are passed exactly and the exit status can be
-/// recorded; environment overrides go through `/usr/bin/env`.
+/// On macOS Ghostty runs it as `bash -c "exec -l <command>"`, so it must be one program
+/// invocation in shell syntax. A login shell is passed as a bare absolute path and becomes a
+/// login shell. A program starts through `/usr/bin/env` (which takes the login `-` and the
+/// environment overrides) and, to record its exit status, through a non-login `/bin/sh`.
 pub fn terminal_command(spec: &LaunchSpec) -> String {
     match spec {
         LaunchSpec::LoginShell { shell } => shell.display().to_string(),
@@ -123,23 +124,22 @@ pub fn terminal_command(spec: &LaunchSpec) -> String {
             env,
             status_file,
         } => {
-            let mut words: Vec<String> = Vec::new();
-            if !env.is_empty() {
-                words.push("/usr/bin/env".into());
-                for (k, v) in env {
-                    words.push(shell_quote(&format!("{k}={v}")));
+            let mut program = vec![shell_quote(&executable.display().to_string())];
+            program.extend(args.iter().map(|a| shell_quote(a)));
+            let mut words = vec!["/usr/bin/env".to_string()];
+            words.extend(env.iter().map(|(k, v)| shell_quote(&format!("{k}={v}"))));
+            match status_file {
+                Some(status) => {
+                    let script = format!(
+                        "{}; printf '%s' \"$?\" > {}",
+                        program.join(" "),
+                        shell_quote(&status.display().to_string())
+                    );
+                    words.extend(["/bin/sh".into(), "-c".into(), shell_quote(&script)]);
                 }
+                None => words.extend(program),
             }
-            words.push(shell_quote(&executable.display().to_string()));
-            words.extend(args.iter().map(|a| shell_quote(a)));
-            let mut command = format!("shell:{}", words.join(" "));
-            if let Some(status) = status_file {
-                command.push_str(&format!(
-                    "; printf '%s' \"$?\" > {}",
-                    shell_quote(&status.display().to_string())
-                ));
-            }
-            command
+            words.join(" ")
         }
     }
 }
@@ -191,9 +191,10 @@ mod tests {
         assert_eq!(terminal_command(&spec), "/opt/homebrew/bin/fish");
     }
 
-    /// Runs the generated string through /bin/sh to prove the program sees exact arguments.
+    /// Runs the generated string the way Ghostty does on macOS (`bash -c "exec -l <command>"`)
+    /// to prove the program sees exact arguments and the exit status is recorded.
     #[test]
-    fn program_arguments_survive_the_shell_exactly() {
+    fn program_command_survives_ghosttys_macos_login_wrapper() {
         let dir = tempfile::tempdir().unwrap();
         let status = dir.path().join("status file");
         let mut env = BTreeMap::new();
@@ -215,10 +216,9 @@ mod tests {
             status_file: Some(status.clone()),
         };
         let command = terminal_command(&spec);
-        let script = command.strip_prefix("shell:").unwrap();
-        let out = Command::new("/bin/sh")
-            .arg("-c")
-            .arg(script)
+        let out = Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-c"])
+            .arg(format!("exec -l {command}"))
             .output()
             .unwrap();
         assert_eq!(

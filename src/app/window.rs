@@ -60,6 +60,10 @@ impl VcrWindow {
                     this.session.update(cx, |s, cx| s.request_refresh(cx));
                 }
             }),
+            // Follow light/dark changes of the system while running, not only at launch.
+            cx.observe_window_appearance(window, |_, window, cx| {
+                gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+            }),
         ];
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -291,7 +295,7 @@ impl VcrWindow {
         cx: &mut Context<Self>,
     ) {
         let weak = cx.entity().downgrade();
-        input.update(cx, |i, cx| i.focus(window, cx));
+        let field = input.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             let weak = weak.clone();
             let input2 = input.clone();
@@ -319,6 +323,8 @@ impl VcrWindow {
                     true
                 })
         });
+        // Opening a dialog moves focus to the dialog; focus the field afterwards.
+        field.update(cx, |i, cx| i.focus(window, cx));
         self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
     }
 

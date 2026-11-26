@@ -11,16 +11,16 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | macOS 27.2.1, Apple silicon | Verified |
 | Other macOS versions, Intel Macs | Unverified |
 | Linux, Windows | Unsupported (first release) |
-| Light and dark appearance | Unverified (follows the system theme) |
-| Launch from Finder (`.app`) | Unverified |
+| Light and dark appearance | Verified (follows a system change while running) |
+| Launch from Finder (`.app`) | Verified (launchd's minimal PATH; tools found through the login shell) |
 
 ## Projects and builds
 
 | Combination | Outline | Definition / References | Notes |
 | --- | --- | --- | --- |
-| Java, Maven reactor (multi-module, module dir with a space) | Verified headless | Verified headless | JDT LS 1.63.0 on Java 25 |
-| Java, dependency sources (`jdt://`) | n/a | Verified headless | Needs the sources jar locally (download not verified) |
-| Kotlin/JVM, Gradle (Kotlin DSL), multi-module | Verified headless | Verified headless | Kotlin LSP 271.2085.0 (Alpha) |
+| Java, Maven reactor (multi-module, module dir with a space) | Verified | Verified | JDT LS 1.63.0 on Java 25 |
+| Java, dependency sources (`jdt://`) | n/a | Verified | Needs the sources jar locally (download not verified) |
+| Kotlin/JVM, Gradle (Kotlin DSL), multi-module | Verified | Verified | Kotlin LSP 271.2085.0 (Alpha) |
 | Kotlin stdlib sources (`jar:` URIs) | n/a | Verified by Track B probe | Opening in VCR unverified |
 | Mixed Java/Kotlin Gradle: Kotlin → Java | n/a | Verified headless | Kotlin LSP |
 | Mixed Java/Kotlin Gradle: Java → Kotlin | n/a | **Unsupported** | JDT LS cannot resolve Kotlin. VCR says so instead of guessing. |
@@ -37,11 +37,13 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | --- | --- |
 | Staged, unstaged, untracked (incl. files inside untracked dirs) | Verified (UI and tests) |
 | File changed before and after staging | Verified (UI and tests) |
-| Added, deleted, renamed with edits, mode-only, binary | Verified (tests); UI unverified |
-| Unborn branch | Verified (tests and UI list) |
-| Conflicts (unmerged) | Verified (tests and UI list); shown as an explanation, no merge editor |
-| Submodule pointer change | Verified (tests and UI list) |
-| Linked worktrees, project in a repository subdirectory, two projects on one worktree | Verified (UI list) |
+| Added, deleted, renamed with edits, mode-only, binary | Verified (UI and tests) |
+| Unborn branch | Verified (UI and tests) |
+| Conflicts (unmerged) | Verified (UI and tests); shown as an explanation, no merge editor |
+| Submodule pointer change | Verified (UI and tests) |
+| Linked worktrees, project in a repository subdirectory, two projects on one worktree | Verified (UI) |
+| Open in Browse from HEAD/index side at the picked line | Verified (pick a line by clicking its number) |
+| External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Git writes (stage, commit, …) | Unsupported by design |
 
@@ -50,12 +52,19 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Item | Status |
 | --- | --- |
 | Login shell in the project folder, typing, colours, Unicode output | Verified |
-| Ctrl-C to the foreground job, resize | Verified (spike) |
-| Tab / Shift-Tab / Cmd-C reach the terminal | Verified by keymap test; interactive unverified |
-| Paste (incl. multi-line), copy, scrollback | Unverified |
-| AI CLI (`claude`) in a session | Unverified |
-| Sessions survive view switches | Partly verified (process kept; streaming check pending) |
-| Exit status of saved commands | Verified (wrapper test); shell sessions show "Exited" only |
+| Ctrl-C to the foreground job, resize | Verified |
+| Tab / Shift-Tab / Cmd-C reach the terminal | Verified (fish completion; Claude Code mode switch) |
+| Paste (incl. multi-line, no extra Enter), copy, scrollback | Verified |
+| Full-screen programs (vim, less) | Verified |
+| Option key as Alt (Meta) | Verified; Option never types special characters (`™`, `€`) |
+| Dead keys (Option-e, e → é) and IME composition | **Unsupported** by `gpui-libghostty` 0.4.1-rc.1 (keys go to Ghostty without an input method handler) |
+| Non-US keyboard layouts (for example Serbian Latin letters) | Unverified (expected to work: letters arrive as text) |
+| AI CLI (`claude`) in a session | Verified (Claude Code 2.1.332: trust prompt, mode switch, one prompt editing two files, `/exit`) |
+| Sessions survive view switches and project selection | Verified (same PID; no lost output while streaming) |
+| Two sessions in two projects | Verified |
+| Terminate with a foreground child or background jobs | Verified (no leftover processes) |
+| Quit, window close, project removal with running sessions | Verified (Cancel keeps them; confirm stops them and the language servers) |
+| Exit status of saved commands | Verified ("Exited with status 0"); shell sessions show "Exited" only |
 | Reattaching processes after VCR quits | Unsupported by design |
 
 ## Known limitations
@@ -64,4 +73,6 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 - Ghostty terminfo and shell integration are not bundled (`TERM=xterm-256color`).
 - Quitting from the Dock or at logout cannot be cancelled; running sessions stop without a prompt.
 - Both language servers create `<project>/.gradle/` when importing a never-built Gradle project.
+- Claude Code's own Java LSP plugin (if enabled) runs a second JDT LS that writes `.project`, `.classpath` and `.settings/` into the project. VCR's JDT LS keeps this metadata out of the project.
+- Option acts as Alt in the terminal; dead keys and IME input are not supported (see Terminal).
 - The Kotlin LSP is Alpha and the tested build is EAP. Re-run the live tests before upgrading.
