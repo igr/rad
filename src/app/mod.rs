@@ -35,6 +35,8 @@ actions!(
         ShowLanguageLog,
         EditLaunchConfigs,
         OpenLanguageSettings,
+        SetBuildRoot,
+        ClearBuildRoot,
         About
     ]
 );
@@ -54,9 +56,10 @@ pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
-pub fn init(cx: &mut App) {
-    cx.bind_keys(terminal_passthrough_bindings());
-    cx.bind_keys([
+/// VCR's own shortcuts. Registered after GPUI Kit's, so they win at equal context depth.
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let mut bindings = terminal_passthrough_bindings();
+    bindings.extend([
         KeyBinding::new("cmd-1", ShowBrowse, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("cmd-2", ShowTerminal, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("cmd-3", ShowReview, Some(WORKSPACE_CONTEXT)),
@@ -69,6 +72,8 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-p", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
+        // The read-only editor's "Input" context binds cmd-shift-f to Replace; project search wins in Browse.
+        KeyBinding::new("cmd-shift-f", FindInProject, Some("VcrBrowse > Input")),
         KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
         KeyBinding::new("ctrl--", GoBack, Some(BROWSE_CONTEXT)),
@@ -79,6 +84,11 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("alt-f7", FindReferences, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-b", ToggleOutline, Some(BROWSE_CONTEXT)),
     ]);
+    bindings
+}
+
+pub fn init(cx: &mut App) {
+    cx.bind_keys(key_bindings());
     cx.set_menus([
         Menu::new("VCR").items([
             MenuItem::action("About Vibe Control Room", About),
@@ -136,6 +146,8 @@ pub fn init(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Restart Language Server", RestartLanguageServer),
             MenuItem::action("Reimport Project", ReimportProject),
+            MenuItem::action("Set Build Root…", SetBuildRoot),
+            MenuItem::action("Clear Build Root", ClearBuildRoot),
             MenuItem::action("Show Language Server Log", ShowLanguageLog),
         ]),
     ]);
@@ -161,6 +173,26 @@ pub fn open_main_window(cx: &mut App) {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn project_search_works_while_the_editor_has_focus() {
+        // GPUI Kit binds cmd-shift-f to Replace in the editor's "Input" context (registered first).
+        let mut bindings = vec![KeyBinding::new("cmd-shift-f", ShowReview, Some("Input"))];
+        bindings.extend(key_bindings());
+        let keymap = Keymap::new(bindings);
+        let stack: Vec<KeyContext> = ["Root", WORKSPACE_CONTEXT, BROWSE_CONTEXT, "Input"]
+            .iter()
+            .map(|n| KeyContext::parse(n).unwrap())
+            .collect();
+        let (found, _) =
+            keymap.bindings_for_input(&[Keystroke::parse("cmd-shift-f").unwrap()], &stack);
+        assert!(
+            found
+                .first()
+                .is_some_and(|b| b.action().partial_eq(&FindInProject)),
+            "cmd-shift-f must open project search from the editor"
+        );
+    }
 
     #[test]
     fn terminal_context_receives_tab_shift_tab_and_copy() {

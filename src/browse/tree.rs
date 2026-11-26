@@ -1,6 +1,6 @@
 //! Lazy file tree: directories are listed only when expanded.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -31,6 +31,10 @@ pub struct FileTree {
     pub dirs: HashMap<PathBuf, DirState>,
     pub expanded: BTreeSet<PathBuf>,
     pub selected: Option<PathBuf>,
+    /// Listed folders that must be read again; their old entries stay visible meanwhile.
+    stale: HashSet<PathBuf>,
+    /// Folders being read now.
+    loading: HashSet<PathBuf>,
 }
 
 const HIDDEN_NAMES: &[&str] = &[".git", ".DS_Store"];
@@ -68,6 +72,8 @@ impl FileTree {
             dirs: HashMap::new(),
             selected: None,
             root: root.clone(),
+            stale: HashSet::new(),
+            loading: HashSet::new(),
         };
         tree.expanded.insert(root.clone());
         for rel in expanded {
@@ -76,13 +82,36 @@ impl FileTree {
         tree
     }
 
-    /// Directories that are expanded (or the root) but not yet listed.
+    /// Visible expanded directories (or the root) that are not listed yet or are stale.
     pub fn dirs_to_load(&self) -> Vec<PathBuf> {
         self.expanded
             .iter()
-            .filter(|d| !self.dirs.contains_key(*d) && self.is_visible_dir(d))
+            .filter(|d| {
+                (!self.dirs.contains_key(*d) || self.stale.contains(*d))
+                    && !self.loading.contains(*d)
+                    && self.is_visible_dir(d)
+            })
             .cloned()
             .collect()
+    }
+
+    pub fn start_loading(&mut self, dir: &Path) {
+        self.loading.insert(dir.to_path_buf());
+        self.dirs
+            .entry(dir.to_path_buf())
+            .or_insert(DirState::Loading);
+    }
+
+    pub fn finish_loading(&mut self, dir: PathBuf, result: Result<Vec<Entry>, String>) {
+        self.loading.remove(&dir);
+        self.stale.remove(&dir);
+        self.dirs.insert(
+            dir,
+            match result {
+                Ok(e) => DirState::Loaded(e),
+                Err(e) => DirState::Failed(e),
+            },
+        );
     }
 
     fn is_visible_dir(&self, dir: &Path) -> bool {
@@ -124,19 +153,20 @@ impl FileTree {
         self.selected = Some(path.to_path_buf());
     }
 
-    /// Marks listed directories under changed paths stale so they reload.
+    /// Marks listed directories that contain changed paths as stale so they reload.
+    /// Returns true when something needs reloading.
     pub fn invalidate(&mut self, changed: &[PathBuf], all: bool) -> bool {
-        let before = self.dirs.len();
-        if all {
-            self.dirs.clear();
-        } else {
-            self.dirs.retain(|dir, _| {
-                !changed
+        let before = self.stale.len();
+        for dir in self.dirs.keys() {
+            if all
+                || changed
                     .iter()
                     .any(|c| c.parent() == Some(dir.as_path()) || c == dir)
-            });
+            {
+                self.stale.insert(dir.clone());
+            }
         }
-        self.dirs.len() != before
+        self.stale.len() != before
     }
 
     pub fn expanded_relative(&self) -> Vec<PathBuf> {
@@ -231,7 +261,23 @@ mod tests {
             tree.expanded_relative(),
             vec![PathBuf::from("src"), PathBuf::from("src/main")]
         );
+        let before = tree.rows().len();
         assert!(tree.invalidate(&[root.join("src/main/New.java")], false));
+        // The stale folder reloads, but its old entries stay visible meanwhile (no flash).
         assert_eq!(tree.dirs_to_load(), vec![root.join("src/main")]);
+        assert_eq!(tree.rows().len(), before);
+        tree.start_loading(&root.join("src/main"));
+        assert!(
+            tree.dirs_to_load().is_empty(),
+            "a folder is not loaded twice at once"
+        );
+        tree.finish_loading(
+            root.join("src/main"),
+            Ok(list_dir(&root.join("src/main")).unwrap()),
+        );
+        assert!(tree.dirs_to_load().is_empty());
+        tree.invalidate(&[], true);
+        assert_eq!(tree.rows().len(), before);
+        assert_eq!(tree.dirs_to_load().len(), 3);
     }
 }

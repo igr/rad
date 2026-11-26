@@ -44,12 +44,16 @@ impl VcrWindow {
             cx.subscribe_in(
                 &session,
                 window,
-                |this, _, ev: &SessionEvent, window, cx| {
-                    if let SessionEvent::WorkspaceRenamed = ev {
-                        this.update_title(window, cx);
-                    }
+                |this, _, ev: &SessionEvent, window, cx| match ev {
+                    SessionEvent::WorkspaceRenamed => this.update_title(window, cx),
+                    SessionEvent::Notice(msg) => window.push_notification(msg.clone(), cx),
+                    _ => {}
                 },
             ),
+            // If the focused element disappears (for example a closed tab), refocus the view.
+            cx.on_focus_lost(window, |this, window, cx| {
+                this.focus_current_view(window, cx)
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 // Refresh on focus recovers from missed or coalesced file events.
                 if window.is_window_active() {
@@ -97,12 +101,20 @@ impl VcrWindow {
         let shown = view == ViewKind::Terminal;
         self.terminal
             .update(cx, |t, cx| t.set_shown(shown, window, cx));
-        match view {
-            ViewKind::Browse => self.browse.update(cx, |b, cx| b.focus_main(window, cx)),
-            ViewKind::Review => self.review.update(cx, |r, cx| r.on_shown(window, cx)),
-            ViewKind::Terminal => {}
+        if view == ViewKind::Review {
+            self.review.update(cx, |r, cx| r.on_shown(window, cx));
         }
+        self.focus_current_view(window, cx);
         cx.notify();
+    }
+
+    /// Puts keyboard focus on something the current view draws, so shortcuts and menus work.
+    fn focus_current_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session.read(cx).workspace.ui.active_view {
+            ViewKind::Browse => self.browse.update(cx, |b, cx| b.focus_main(window, cx)),
+            ViewKind::Review => self.review.update(cx, |r, cx| r.focus(window, cx)),
+            ViewKind::Terminal => self.terminal.update(cx, |t, cx| t.focus_active(window, cx)),
+        }
     }
 
     fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -119,6 +131,8 @@ impl VcrWindow {
     }
 
     fn shutdown(&mut self, cx: &mut Context<Self>) {
+        // UI state first, then one synchronous save (a delayed save would not run at quit).
+        self.browse.update(cx, |b, cx| b.save_ui(cx));
         self.session.update(cx, |s, _| s.save_now());
         self.terminal.update(cx, |t, cx| t.terminate_all(cx));
         self.browse.update(cx, |b, cx| b.shutdown(cx));
@@ -367,11 +381,49 @@ impl VcrWindow {
             return;
         }
         self.terminal.update(cx, |t, cx| t.terminate_all(cx));
-        self.browse.update(cx, |b, cx| b.shutdown(cx));
+        self.browse.update(cx, |b, cx| {
+            b.save_ui(cx);
+            b.shutdown(cx);
+        });
         self.session.update(cx, |s, cx| s.switch_to(ws, cx));
         self.update_title(window, cx);
         let view = self.session.read(cx).workspace.ui.active_view;
         self.apply_view(view, window, cx);
+    }
+
+    fn set_build_root(&mut self, _: &SetBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.session.read(cx).selected_project() else {
+            return;
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Use as Build Root".into()),
+        });
+        let session = self.session.clone();
+        let language = self.browse.read(cx).language.clone();
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(root) = paths.into_iter().next()
+            {
+                session.update(cx, |s, cx| {
+                    s.set_build_root_override(project, Some(root), cx)
+                });
+                language.update(cx, |l, cx| l.reconfigure_project(project, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn clear_build_root(&mut self, _: &ClearBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.session.read(cx).selected_project() else {
+            return;
+        };
+        self.session
+            .update(cx, |s, cx| s.set_build_root_override(project, None, cx));
+        let language = self.browse.read(cx).language.clone();
+        language.update(cx, |l, cx| l.reconfigure_project(project, cx));
     }
 
     fn open_language_settings(
@@ -686,6 +738,8 @@ impl Render for VcrWindow {
             .on_action(cx.listener(Self::new_workspace))
             .on_action(cx.listener(Self::open_workspace))
             .on_action(cx.listener(Self::open_language_settings))
+            .on_action(cx.listener(Self::set_build_root))
+            .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(Self::open_launch_settings))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.session.update(cx, |s, cx| s.request_refresh(cx))))
             .on_action(cx.listener(|this, _: &NewShell, window, cx| {

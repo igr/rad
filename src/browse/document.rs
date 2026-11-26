@@ -24,6 +24,8 @@ pub enum DocUri {
         worktree: PathBuf,
         rev: GitRev,
         path: GitPath,
+        /// Object id of the exact content. Part of the identity, so a snapshot never changes.
+        blob: String,
     },
     /// A language-server virtual document (for example `jdt://...`), kept verbatim.
     Virtual(String),

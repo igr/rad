@@ -13,7 +13,7 @@ VCR_DATA_DIR="$F/data" ./target/release/vcr
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 1 | Launch from `cargo run` and from Finder (`open dist/…app`) | Window opens; Finder launch finds `claude` and the language servers | Partly: `cargo run` passed |
+| 1 | Launch from `cargo run` and from Finder (`open dist/…app`) | Window opens; Finder launch finds `claude` and the language servers | Partly: `cargo run` passed; Finder-PATH resolution verified headless |
 | 2 | Review shows all fixture states | Staged/unstaged/untracked/conflicts, rename, mode, binary, submodule, linked worktree, unborn | Passed 2026-11-26 |
 | 3 | Partially staged file | Staged = HEAD→Index only; Unstaged = Index→Working only | Passed 2026-11-26 |
 | 4 | Select changes rapidly in Review | Diff never shows under the wrong file or worktree | Pending |
@@ -36,3 +36,6 @@ VCR_DATA_DIR="$F/data" ./target/release/vcr
 | 21 | Kill the JDT LS process | Failed state with Restart; browsing still works; Restart recovers | Pending |
 | 22 | Quit and reopen | Workspace, view, open files, panel sizes restored; no sessions restarted | Pending |
 | 23 | Light and dark appearance | Readable in both | Pending |
+| 24 | IME and dead keys in the terminal (e.g. `´` + `e`, Japanese input) | Composed text arrives | Pending |
+| 25 | Long diff: scroll, then let the CLI touch other files | Diff keeps its position | Pending |
+| 26 | Cmd-3 from the terminal, then Cmd-1/Cmd-Q | Shortcuts and menus keep working | Pending |

@@ -52,7 +52,14 @@ pub enum Incoming {
     Closed,
 }
 
-type Pending = Arc<Mutex<HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>>>;
+#[derive(Default)]
+struct PendingState {
+    waiters: HashMap<i64, oneshot::Sender<Result<Value, RpcError>>>,
+    /// Set when the stream ended; later requests fail at once instead of waiting forever.
+    closed: bool,
+}
+
+type Pending = Arc<Mutex<PendingState>>;
 
 pub struct Connection {
     /// Serialized messages for the writer thread; sending never blocks the caller.
@@ -142,9 +149,12 @@ impl Connection {
                         }
                     }
                 }
-                for (_, tx) in pending.lock().drain() {
+                let mut state = pending.lock();
+                state.closed = true;
+                for (_, tx) in state.waiters.drain() {
                     let _ = tx.send(Err(RpcError::Disconnected));
                 }
+                drop(state);
                 let _ = incoming.send_blocking(Incoming::Closed);
             })
             .expect("spawn lsp reader");
@@ -167,10 +177,17 @@ impl Connection {
     ) -> (i64, oneshot::Receiver<Result<Value, RpcError>>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
-        self.pending.lock().insert(id, tx);
+        {
+            let mut state = self.pending.lock();
+            if state.closed {
+                let _ = tx.send(Err(RpcError::Disconnected));
+                return (id, rx);
+            }
+            state.waiters.insert(id, tx);
+        }
         let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         if let Err(e) = self.send(&msg)
-            && let Some(tx) = self.pending.lock().remove(&id)
+            && let Some(tx) = self.pending.lock().waiters.remove(&id)
         {
             let _ = tx.send(Err(e));
         }
@@ -193,7 +210,7 @@ impl Connection {
 
     /// Sends `$/cancelRequest` and resolves the waiter locally; a late reply is then ignored.
     pub fn cancel(&self, id: i64) {
-        if let Some(tx) = self.pending.lock().remove(&id) {
+        if let Some(tx) = self.pending.lock().waiters.remove(&id) {
             let _ = tx.send(Err(RpcError::Cancelled));
             let _ = self.notify("$/cancelRequest", json!({"id": id}));
         }
@@ -201,7 +218,7 @@ impl Connection {
 
     #[cfg(test)]
     pub fn pending_count(&self) -> usize {
-        self.pending.lock().len()
+        self.pending.lock().waiters.len()
     }
 }
 
@@ -214,7 +231,7 @@ fn dispatch(msg: Value, pending: &Pending, incoming: &smol::channel::Sender<Inco
     match (id, method) {
         (Some(id), None) => {
             let Some(n) = id.as_i64() else { return };
-            let Some(tx) = pending.lock().remove(&n) else {
+            let Some(tx) = pending.lock().waiters.remove(&n) else {
                 // Late reply for a cancelled or unknown request.
                 return;
             };
@@ -362,5 +379,31 @@ mod tests {
             }
         });
         assert_eq!(conn.pending_count(), 0);
+    }
+
+    #[test]
+    fn requests_after_the_server_exited_fail_at_once() {
+        let (conn, rx) = fake_server(|_reader, _writer| {
+            // Exit immediately without reading anything.
+        });
+        smol::block_on(async {
+            loop {
+                if let Incoming::Closed = rx.recv().await.unwrap() {
+                    break;
+                }
+            }
+        });
+        let (_, late) = conn.request("textDocument/definition", json!({}));
+        let result = smol::block_on(async {
+            futures::select! {
+                r = futures::FutureExt::fuse(late) => Some(r),
+                _ = futures::FutureExt::fuse(smol::Timer::after(std::time::Duration::from_secs(2))) => None,
+            }
+        });
+        assert_eq!(
+            result,
+            Some(Ok(Err(RpcError::Disconnected))),
+            "a late request must not hang"
+        );
     }
 }

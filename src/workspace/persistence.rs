@@ -182,9 +182,20 @@ pub fn load_app_state(base: &Path) -> AppState {
         })
 }
 
+/// Saves app state unless the existing file was written by a newer VCR (then it is left alone).
 pub fn save_app_state(base: &Path, state: &AppState) -> io::Result<()> {
+    let path = app_state_path(base);
+    if let Ok(bytes) = fs::read(&path)
+        && let Ok(existing) = serde_json::from_slice::<serde_json::Value>(&bytes)
+        && existing
+            .get("schema_version")
+            .and_then(|v| v.as_u64())
+            .is_some_and(|v| v > APP_STATE_SCHEMA_VERSION as u64)
+    {
+        return Ok(());
+    }
     let json = serde_json::to_vec_pretty(state).map_err(io::Error::other)?;
-    write_atomic(&app_state_path(base), &json)
+    write_atomic(&path, &json)
 }
 
 #[cfg(test)]
@@ -277,6 +288,19 @@ mod tests {
         fs::write(&blocker, b"file").unwrap();
         assert!(write_atomic(&blocker.join("x.json"), b"{}").is_err());
         assert_eq!(load_workspace(&path).unwrap(), ws);
+    }
+
+    #[test]
+    fn newer_app_state_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let future = br#"{"schema_version": 99, "last_workspace": null, "new_field": 1}"#;
+        write_atomic(&app_state_path(dir.path()), future).unwrap();
+        let state = AppState {
+            schema_version: APP_STATE_SCHEMA_VERSION,
+            last_workspace: Some(WorkspaceId::new()),
+        };
+        save_app_state(dir.path(), &state).unwrap();
+        assert_eq!(fs::read(app_state_path(dir.path())).unwrap(), future);
     }
 
     #[test]

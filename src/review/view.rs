@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
     h_flex,
@@ -50,6 +50,58 @@ pub struct ReviewSelection {
     pub path: GitPath,
 }
 
+/// Rows shown per category before a "more" note (keeps huge untracked trees usable).
+const MAX_ROWS_PER_CATEGORY: usize = 2000;
+
+#[derive(Clone, Copy)]
+enum Tone {
+    Muted,
+    Danger,
+    Warning,
+}
+
+#[derive(Clone)]
+enum Row {
+    Worktree {
+        name: String,
+        linked: bool,
+        branch: String,
+        refreshing: bool,
+    },
+    Note {
+        text: String,
+        tone: Tone,
+        retry: Option<usize>,
+    },
+    Category {
+        category: Category,
+        count: usize,
+    },
+    Change {
+        worktree: PathBuf,
+        change: Change,
+        selected: bool,
+    },
+}
+
+enum Loaded {
+    Failed(String),
+    TooLarge,
+    Patch {
+        text: String,
+        files: Result<Vec<DiffFile>, String>,
+    },
+}
+
+/// True when `text` is the patch already shown for `sel`.
+fn same_patch(
+    shown: Option<&(ReviewSelection, String)>,
+    sel: &ReviewSelection,
+    text: &str,
+) -> bool {
+    shown.is_some_and(|(s, t)| s == sel && t == text)
+}
+
 enum Preview {
     None,
     Loading,
@@ -68,10 +120,13 @@ pub struct ReviewView {
     preview: Preview,
     preview_generation: u64,
     diff: Entity<DiffState>,
+    /// Selection and raw patch currently shown, to avoid resetting the view on refresh.
+    shown_patch: Option<(ReviewSelection, String)>,
     /// Last line the user picked in the diff (side, 1-based line).
     picked: Option<DiffLineRange>,
     shown: bool,
     stale: bool,
+    focus: FocusHandle,
     _preview_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -118,13 +173,19 @@ impl ReviewView {
             preview_generation: 0,
             diff,
             picked: None,
+            shown_patch: None,
             shown: false,
             stale: true,
+            focus: cx.focus_handle(),
             _preview_task: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
         this
+    }
+
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
     }
 
     pub fn on_shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
@@ -159,7 +220,7 @@ impl ReviewView {
             }
             SessionEvent::RefreshRequested => self.refresh_all(cx),
             SessionEvent::SelectionChanged => cx.notify(),
-            SessionEvent::WorkspaceRenamed => {}
+            SessionEvent::WorkspaceRenamed | SessionEvent::Notice(_) => {}
         }
     }
 
@@ -318,10 +379,21 @@ impl ReviewView {
             path: change.path.clone(),
         };
         if self.selection.as_ref() != Some(&sel) {
+            // Never show the previous file's diff (or its picked line) under the new header.
             self.picked = None;
+            self.shown_patch = None;
+            self.preview = Preview::Loading;
+            self.diff
+                .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
         }
         self.selection = Some(sel.clone());
         self.load_preview(sel, change, cx);
+    }
+
+    fn clear_diff(&mut self, cx: &mut Context<Self>) {
+        self.shown_patch = None;
+        self.diff
+            .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
     }
 
     fn load_preview(&mut self, sel: ReviewSelection, change: Change, cx: &mut Context<Self>) {
@@ -334,8 +406,7 @@ impl ReviewView {
                 "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then stage the result.".into(),
                 "VCR shows conflicts read-only and has no merge editor.".into(),
             ]);
-            self.diff
-                .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+            self.clear_diff(cx);
             cx.notify();
             return;
         }
@@ -349,15 +420,26 @@ impl ReviewView {
         self._preview_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let c = change.clone();
-                let result = cx
+                // Git and parsing both run off the UI thread.
+                let loaded = cx
                     .background_spawn(async move {
-                        git::patch(
+                        match git::patch(
                             &worktree,
                             c.category,
                             &c.path,
                             c.orig_path.as_ref(),
                             PATCH_LIMIT,
-                        )
+                        ) {
+                            Err(e) => Loaded::Failed(format!("{e:#}")),
+                            Ok(p) if p.too_large => Loaded::TooLarge,
+                            Ok(p) => {
+                                let files = DiffFile::parse(&p.text).map_err(|e| format!("{e:?}"));
+                                Loaded::Patch {
+                                    text: p.text,
+                                    files,
+                                }
+                            }
+                        }
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -367,42 +449,47 @@ impl ReviewView {
                     {
                         return;
                     }
-                    match result {
-                        Err(e) => {
-                            this.preview = Preview::Failed(format!("{e:#}"));
-                            this.diff
-                                .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+                    match loaded {
+                        Loaded::Failed(e) => {
+                            this.preview = Preview::Failed(e);
+                            this.clear_diff(cx);
                         }
-                        Ok(p) if p.too_large => {
+                        Loaded::TooLarge => {
                             this.preview = Preview::TooLarge;
-                            this.diff
-                                .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+                            this.clear_diff(cx);
                         }
-                        Ok(p) => match DiffFile::parse(&p.text) {
-                            Ok(files) if !files.is_empty() => {
-                                this.preview = Preview::Diff;
+                        Loaded::Patch {
+                            text,
+                            files: Ok(files),
+                        } if !files.is_empty() => {
+                            // A refresh with the same patch keeps the scroll position and selection.
+                            if !same_patch(this.shown_patch.as_ref(), &sel, &text)
+                                || !matches!(this.preview, Preview::Diff)
+                            {
                                 this.diff.update(cx, |d, cx| d.set_files(files, cx));
+                                this.shown_patch = Some((sel.clone(), text));
                             }
-                            Ok(_) => {
-                                this.preview = Preview::Metadata(vec![
-                                    "Git reports this path as changed but produced no patch."
-                                        .into(),
-                                    format!("Change: {}", change.kind.describe()),
-                                ]);
-                                this.diff
-                                    .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
-                            }
-                            Err(e) => {
-                                let mut lines = vec![
-                                    format!("This change cannot be shown as a diff ({e:?})."),
-                                    format!("Change: {}", change.kind.describe()),
-                                ];
-                                lines.extend(p.text.lines().take(40).map(str::to_string));
-                                this.preview = Preview::Metadata(lines);
-                                this.diff
-                                    .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
-                            }
-                        },
+                            this.preview = Preview::Diff;
+                        }
+                        Loaded::Patch { files: Ok(_), .. } => {
+                            this.preview = Preview::Metadata(vec![
+                                "Git reports this path as changed but produced no patch.".into(),
+                                format!("Change: {}", change.kind.describe()),
+                            ]);
+                            this.clear_diff(cx);
+                        }
+                        Loaded::Patch {
+                            text,
+                            files: Err(e),
+                        } => {
+                            let mut lines = vec![
+                                format!("This change cannot be shown as a diff ({e})."),
+                                format!("Change: {}", change.kind.describe()),
+                            ];
+                            lines.extend(text.lines().take(40).map(str::to_string));
+                            this.preview = Preview::Metadata(lines);
+                            this.clear_diff(cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -459,26 +546,36 @@ impl ReviewView {
             .orig_path
             .clone()
             .unwrap_or_else(|| change.path.clone());
+        // Snapshot sides open the exact blob the diff compared, never today's file.
+        let snapshot = |rev: GitRev, path: GitPath, blob: Option<String>| {
+            blob.map(|blob| DocUri::Git {
+                worktree: sel.worktree.clone(),
+                rev,
+                path,
+                blob,
+            })
+        };
         let uri = match (change.category, side) {
             (
                 Category::Unstaged | Category::Untracked | Category::Conflicted,
                 DiffSide::Modified,
-            ) => DocUri::File(sel.worktree.join(change.path.as_path())),
-            (Category::Staged, DiffSide::Modified) => DocUri::Git {
-                worktree: sel.worktree.clone(),
-                rev: GitRev::Index,
-                path: change.path.clone(),
-            },
-            (Category::Staged, DiffSide::Original) => DocUri::Git {
-                worktree: sel.worktree.clone(),
-                rev: GitRev::Head,
-                path: original_path,
-            },
-            (_, DiffSide::Original) => DocUri::Git {
-                worktree: sel.worktree.clone(),
-                rev: GitRev::Index,
-                path: original_path,
-            },
+            ) => Some(DocUri::File(sel.worktree.join(change.path.as_path()))),
+            (Category::Staged, DiffSide::Modified) => {
+                snapshot(GitRev::Index, change.path.clone(), change.new_blob.clone())
+            }
+            (Category::Staged, DiffSide::Original) => {
+                snapshot(GitRev::Head, original_path, change.old_blob.clone())
+            }
+            (_, DiffSide::Original) => {
+                snapshot(GitRev::Index, original_path, change.old_blob.clone())
+            }
+        };
+        let Some(uri) = uri else {
+            window.push_notification(
+                "This side of the comparison has no file content (the file was added or deleted).",
+                cx,
+            );
+            return;
         };
         let reveal = line.map(Reveal::Line);
         self.browse.update(cx, |b, cx| {
@@ -488,41 +585,32 @@ impl ReviewView {
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
     }
 
-    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Flattens worktrees and changes into fixed-height rows for a virtualized list.
+    fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
         let only_selected = ws.workspace.ui.review_selected_project_only;
         let selected_project = ws.selected_project();
-        let mut col = v_flex().gap_1().p_1();
-        let not_git: Vec<String> = ws
-            .workspace
-            .projects
-            .iter()
-            .filter(|p| {
-                matches!(
-                    ws.runtime.get(&p.id).map(|r| &r.discovery),
-                    Some(Discovery::NotGit)
-                )
-            })
-            .map(|p| p.name.clone())
-            .collect();
-        let visible: Vec<&WorktreeReview> = self
+        let mut rows = Vec::new();
+        let visible: Vec<(usize, &WorktreeReview)> = self
             .worktrees
             .iter()
-            .filter(|w| !only_selected || selected_project.is_some_and(|p| w.projects.contains(&p)))
+            .enumerate()
+            .filter(|(_, w)| {
+                !only_selected || selected_project.is_some_and(|p| w.projects.contains(&p))
+            })
             .collect();
         if visible.is_empty() {
-            col = col.child(
-                Label::new(if self.worktrees.is_empty() {
-                    "No Git worktrees in this workspace."
+            rows.push(Row::Note {
+                text: if self.worktrees.is_empty() {
+                    "No Git worktrees in this workspace.".into()
                 } else {
-                    "The selected project is not in a Git worktree."
-                })
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .p_2(),
-            );
+                    "The selected project is not in a Git worktree.".into()
+                },
+                tone: Tone::Muted,
+                retry: None,
+            });
         }
-        for w in visible {
+        for (ix, w) in visible {
             let names: Vec<String> = w
                 .projects
                 .iter()
@@ -536,81 +624,37 @@ impl ReviewView {
                 },
                 _ => String::new(),
             };
-            col = col.child(
-                v_flex()
-                    .px_2()
-                    .pt_2()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(Icon::new(gpui_kit::assets::IconName::FolderGit2).small())
-                            .child(Label::new(w.info.name()).font_semibold().text_sm())
-                            .when(w.info.is_linked(), |h| {
-                                h.child(
-                                    Label::new("linked worktree")
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                            })
-                            .child(
-                                Label::new(branch)
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .when(w.refreshing, |h| {
-                                h.child(
-                                    Label::new("refreshing…")
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground),
-                                )
-                            }),
-                    )
-                    .child(
-                        Label::new(format!(
-                            "{}  ·  projects: {}",
-                            w.info.root.display(),
-                            names.join(", ")
-                        ))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .truncate(),
-                    ),
-            );
+            rows.push(Row::Worktree {
+                name: w.info.name(),
+                linked: w.info.is_linked(),
+                branch,
+                refreshing: w.refreshing,
+            });
+            rows.push(Row::Note {
+                text: format!(
+                    "{}  ·  projects: {}",
+                    w.info.root.display(),
+                    names.join(", ")
+                ),
+                tone: Tone::Muted,
+                retry: None,
+            });
             match &w.status {
-                Load::Loading => {
-                    col = col.child(Label::new("Reading Git status…").text_xs().px_3())
-                }
-                Load::Failed(e) => {
-                    let ix = self
-                        .worktrees
-                        .iter()
-                        .position(|x| x.info.root == w.info.root)
-                        .unwrap_or(0);
-                    col = col.child(
-                        h_flex()
-                            .gap_2()
-                            .px_3()
-                            .child(
-                                Label::new(format!("Git status failed: {e}"))
-                                    .text_xs()
-                                    .text_color(cx.theme().danger)
-                                    .flex_1(),
-                            )
-                            .child(
-                                Button::new(("retry", ix)).xsmall().label("Retry").on_click(
-                                    cx.listener(move |this, _, _, cx| this.refresh(ix, cx)),
-                                ),
-                            ),
-                    );
-                }
-                Load::Ready((_, list)) if list.is_empty() => {
-                    col = col.child(
-                        Label::new("No local changes.")
-                            .text_xs()
-                            .px_3()
-                            .text_color(cx.theme().muted_foreground),
-                    );
-                }
+                Load::Loading => rows.push(Row::Note {
+                    text: "Reading Git status…".into(),
+                    tone: Tone::Muted,
+                    retry: None,
+                }),
+                Load::Failed(e) => rows.push(Row::Note {
+                    text: format!("Git status failed: {e}"),
+                    tone: Tone::Danger,
+                    retry: Some(ix),
+                }),
+                Load::Ready((_, list)) if list.is_empty() => rows.push(Row::Note {
+                    text: "No local changes.".into(),
+                    tone: Tone::Muted,
+                    retry: None,
+                }),
                 Load::Ready((_, list)) => {
                     for category in [
                         Category::Conflicted,
@@ -623,99 +667,191 @@ impl ReviewView {
                         if items.is_empty() {
                             continue;
                         }
-                        let (left, right) = category.sides();
-                        col = col.child(
-                            h_flex()
-                                .px_3()
-                                .pt_1()
-                                .gap_1()
+                        rows.push(Row::Category {
+                            category,
+                            count: items.len(),
+                        });
+                        for change in items.iter().take(MAX_ROWS_PER_CATEGORY) {
+                            let selected = self.selection.as_ref().is_some_and(|s| {
+                                s.worktree == w.info.root
+                                    && s.category == category
+                                    && s.path == change.path
+                            });
+                            rows.push(Row::Change {
+                                worktree: w.info.root.clone(),
+                                change: (*change).clone(),
+                                selected,
+                            });
+                        }
+                        if items.len() > MAX_ROWS_PER_CATEGORY {
+                            rows.push(Row::Note {
+                                text: format!(
+                                    "{} more {} changes are not listed. Use git status in the Terminal.",
+                                    items.len() - MAX_ROWS_PER_CATEGORY,
+                                    category.label().to_lowercase()
+                                ),
+                                tone: Tone::Warning,
+                                retry: None,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        let not_git: Vec<String> = ws
+            .workspace
+            .projects
+            .iter()
+            .filter(|p| {
+                matches!(
+                    ws.runtime.get(&p.id).map(|r| &r.discovery),
+                    Some(Discovery::NotGit)
+                )
+            })
+            .map(|p| p.name.clone())
+            .collect();
+        if !not_git.is_empty() && !only_selected {
+            rows.push(Row::Note {
+                text: format!(
+                    "Not in Git (Browse and Terminal still work): {}",
+                    not_git.join(", ")
+                ),
+                tone: Tone::Muted,
+                retry: None,
+            });
+        }
+        rows
+    }
+
+    fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.list_rows(cx);
+        let view = cx.entity().downgrade();
+        let theme = cx.theme().clone();
+        uniform_list("review-list", rows.len(), move |range, _, _| {
+            range
+                .map(|ix| {
+                    let row = rows[ix].clone();
+                    let view = view.clone();
+                    let base = h_flex()
+                        .id(("review-row", ix))
+                        .h(px(24.))
+                        .gap_2()
+                        .px_2()
+                        .w_full();
+                    match row {
+                        Row::Worktree {
+                            name,
+                            linked,
+                            branch,
+                            refreshing,
+                        } => base
+                            .pt_1()
+                            .child(Icon::new(gpui_kit::assets::IconName::FolderGit2).small())
+                            .child(Label::new(name).font_semibold().text_sm())
+                            .when(linked, |h| {
+                                h.child(
+                                    Label::new("linked worktree")
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground),
+                                )
+                            })
+                            .child(
+                                Label::new(branch)
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .when(refreshing, |h| {
+                                h.child(
+                                    Label::new("refreshing…")
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground),
+                                )
+                            })
+                            .into_any_element(),
+                        Row::Note { text, tone, retry } => base
+                            .child(Label::new(text).text_xs().truncate().flex_1().text_color(
+                                match tone {
+                                    Tone::Muted => theme.muted_foreground,
+                                    Tone::Danger => theme.danger,
+                                    Tone::Warning => theme.warning,
+                                },
+                            ))
+                            .when_some(retry, |h, wix| {
+                                h.child(
+                                    Button::new(("retry", wix))
+                                        .xsmall()
+                                        .label("Retry")
+                                        .on_click(move |_, _, cx| {
+                                            let _ =
+                                                view.update(cx, |this, cx| this.refresh(wix, cx));
+                                        }),
+                                )
+                            })
+                            .into_any_element(),
+                        Row::Category { category, count } => {
+                            let (left, right) = category.sides();
+                            base.pl_3()
                                 .child(
-                                    Label::new(format!("{} ({})", category.label(), items.len()))
+                                    Label::new(format!("{} ({count})", category.label()))
                                         .text_xs()
                                         .font_semibold(),
                                 )
                                 .child(
                                     Label::new(format!("{left} → {right}"))
                                         .text_xs()
-                                        .text_color(cx.theme().muted_foreground),
-                                ),
-                        );
-                        for change in items {
-                            let sel = ReviewSelection {
-                                worktree: w.info.root.clone(),
-                                category,
-                                path: change.path.clone(),
-                            };
-                            let is_selected = self.selection.as_ref() == Some(&sel);
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .into_any_element()
+                        }
+                        Row::Change {
+                            worktree,
+                            change,
+                            selected,
+                        } => {
                             let label = match &change.orig_path {
                                 Some(o) => format!("{} → {}", o.display(), change.path.display()),
                                 None => change.path.display(),
                             };
-                            let root = w.info.root.clone();
-                            let c = change.clone();
-                            let row_id = SharedString::from(format!(
-                                "{}|{:?}|{}",
-                                w.info.root.display(),
-                                category,
-                                change.path.display()
-                            ));
-                            col = col.child(
-                                h_flex()
-                                    .id(row_id)
-                                    .gap_2()
-                                    .px_3()
-                                    .py_0p5()
-                                    .rounded(cx.theme().radius)
-                                    .when(is_selected, |d| d.bg(cx.theme().accent))
-                                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select(root.clone(), c.clone(), cx)
-                                    }))
-                                    .child(
-                                        Label::new(change.kind.letter())
+                            let color = match change.kind {
+                                ChangeKind::Added | ChangeKind::Untracked => theme.success,
+                                ChangeKind::Deleted => theme.danger,
+                                ChangeKind::Unmerged { .. } => theme.warning,
+                                _ => theme.info,
+                            };
+                            let mode = change.mode_change.clone();
+                            let letter = change.kind.letter();
+                            base.pl_4()
+                                .rounded(theme.radius)
+                                .when(selected, |d| d.bg(theme.accent))
+                                .hover(|d| d.bg(theme.accent.opacity(0.6)))
+                                .cursor_pointer()
+                                .child(
+                                    Label::new(letter)
+                                        .text_xs()
+                                        .font_family("Menlo")
+                                        .text_color(color),
+                                )
+                                .child(Label::new(label).text_sm().truncate().flex_1())
+                                .when_some(mode, |h, (a, b)| {
+                                    h.child(
+                                        Label::new(format!("{a}→{b}"))
                                             .text_xs()
-                                            .font_family("Menlo")
-                                            .text_color(match change.kind {
-                                                ChangeKind::Added | ChangeKind::Untracked => {
-                                                    cx.theme().success
-                                                }
-                                                ChangeKind::Deleted => cx.theme().danger,
-                                                ChangeKind::Unmerged { .. } => cx.theme().warning,
-                                                _ => cx.theme().info,
-                                            }),
+                                            .text_color(theme.muted_foreground),
                                     )
-                                    .child(Label::new(label).text_sm().truncate().flex_1())
-                                    .when_some(change.mode_change.clone(), |h, (a, b)| {
-                                        h.child(
-                                            Label::new(format!("{a}→{b}"))
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground),
-                                        )
-                                    }),
-                            );
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let (worktree, change) = (worktree.clone(), change.clone());
+                                    let _ = view
+                                        .update(cx, |this, cx| this.select(worktree, change, cx));
+                                })
+                                .into_any_element()
                         }
                     }
-                }
-            }
-        }
-        if !not_git.is_empty() && !only_selected {
-            col = col.child(
-                Label::new(format!(
-                    "Not in Git (Browse and Terminal still work): {}",
-                    not_git.join(", ")
-                ))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .p_2(),
-            );
-        }
-        div()
-            .id("review-list")
-            .size_full()
-            .overflow_y_scroll()
-            .child(col)
-            .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        })
+        .size_full()
+        .into_any_element()
     }
 
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -821,6 +957,7 @@ impl Render for ReviewView {
         let only = ui.review_selected_project_only;
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_layout))
             .child(
                 h_flex()
@@ -893,5 +1030,39 @@ impl Render for ReviewView {
                         .child(resizable_panel().child(self.render_preview(cx))),
                 ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    fn sel(worktree: &str, category: Category, path: &str) -> ReviewSelection {
+        ReviewSelection {
+            worktree: PathBuf::from(worktree),
+            category,
+            path: GitPath(path.as_bytes().to_vec()),
+        }
+    }
+
+    #[test]
+    fn refresh_keeps_the_view_only_for_the_identical_patch() {
+        let a = sel("/w1", Category::Unstaged, "src/A.java");
+        let shown = (a.clone(), "patch-1".to_string());
+        assert!(same_patch(Some(&shown), &a, "patch-1"));
+        assert!(!same_patch(Some(&shown), &a, "patch-2"));
+        assert!(!same_patch(None, &a, "patch-1"));
+        // Same path in another worktree or category is a different identity.
+        assert!(!same_patch(
+            Some(&shown),
+            &sel("/w2", Category::Unstaged, "src/A.java"),
+            "patch-1"
+        ));
+        assert!(!same_patch(
+            Some(&shown),
+            &sel("/w1", Category::Staged, "src/A.java"),
+            "patch-1"
+        ));
     }
 }

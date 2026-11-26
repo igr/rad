@@ -167,7 +167,7 @@ impl TerminalPanel {
         }
     }
 
-    fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self
             .active
             .and_then(|id| self.sessions.iter().find(|s| s.id == id))

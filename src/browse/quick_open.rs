@@ -25,6 +25,9 @@ pub struct QuickOpen {
     files: Option<Arc<FileList>>,
     results: Vec<PathBuf>,
     selected: usize,
+    /// Ranking runs in the background; only the newest query's result is shown.
+    rank_generation: u64,
+    _rank_task: Option<Task<()>>,
     _task: Task<()>,
     _sub: Subscription,
 }
@@ -67,6 +70,8 @@ impl QuickOpen {
             files: None,
             results: Vec::new(),
             selected: 0,
+            rank_generation: 0,
+            _rank_task: None,
             _task: task,
             _sub: sub,
         }
@@ -74,11 +79,26 @@ impl QuickOpen {
 
     fn rank(&mut self, cx: &mut Context<Self>) {
         let query = self.input.read(cx).value().to_string();
-        if let Some(files) = &self.files {
-            self.results = search::rank_files(&files.files, &query, 50);
-            self.selected = 0;
-        }
-        cx.notify();
+        let Some(files) = self.files.clone() else {
+            cx.notify();
+            return;
+        };
+        self.rank_generation += 1;
+        let generation = self.rank_generation;
+        self._rank_task = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let results = cx
+                    .background_spawn(async move { search::rank_files(&files.files, &query, 50) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.rank_generation == generation {
+                        this.results = results;
+                        this.selected = 0;
+                        cx.notify();
+                    }
+                });
+            }),
+        );
     }
 
     fn open(&mut self, rel: PathBuf, window: &mut Window, cx: &mut Context<Self>) {

@@ -37,8 +37,17 @@ impl WorktreeInfo {
     }
 }
 
+/// The `git` found through the login shell's PATH (same as in the terminal). Until it is known,
+/// `git` is looked up in VCR's own PATH.
+static GIT_EXECUTABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_git_executable(path: PathBuf) {
+    let _ = GIT_EXECUTABLE.set(path);
+}
+
 pub fn git_command(cwd: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let exe = GIT_EXECUTABLE.get().map(PathBuf::as_path).unwrap_or(Path::new("git"));
+    let mut cmd = Command::new(exe);
     cmd.current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
@@ -459,6 +468,34 @@ pub(crate) mod tests {
         assert_eq!(
             String::from_utf8(index).unwrap(),
             "line 1 staged\nline 2\nline 3\nline 4\nline 5\n"
+        );
+
+        // Each side carries the blob id of the exact content it compares.
+        let staged = find(&list, Category::Staged, "src/partial.txt");
+        let unstaged = find(&list, Category::Unstaged, "src/partial.txt");
+        let blob = |id: &Option<String>| {
+            String::from_utf8(show_blob(&repo, id.as_ref().unwrap().as_bytes(), 1 << 20).unwrap())
+                .unwrap()
+        };
+        assert_eq!(
+            blob(&staged.old_blob),
+            "line 1\nline 2\nline 3\nline 4\nline 5\n"
+        );
+        assert_eq!(
+            blob(&staged.new_blob),
+            "line 1 staged\nline 2\nline 3\nline 4\nline 5\n"
+        );
+        assert_eq!(unstaged.old_blob, staged.new_blob);
+        assert_eq!(
+            unstaged.new_blob, None,
+            "the working side is the file on disk"
+        );
+        let added = find(&list, Category::Staged, "src/added.txt");
+        assert_eq!(added.old_blob, None, "an added file has no old content");
+        assert_eq!(
+            find(&list, Category::Unstaged, "libs/sub").old_blob,
+            None,
+            "submodule ids are commits"
         );
     }
 

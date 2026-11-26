@@ -111,6 +111,13 @@ pub fn launch_plan(
                 None => return Err(format!("{} is not a JDK home.", java_home.display())),
             }
             env.push(("JAVA_HOME".into(), java_home.into_os_string()));
+            // Also through the JVM itself, in case the chosen launcher ignores --jvm-arg.
+            let mut opts = std::env::var("JDK_JAVA_OPTIONS").unwrap_or_default();
+            if !opts.is_empty() {
+                opts.push(' ');
+            }
+            opts.push_str("-Djava.import.generatesMetadataFilesAtProjectRoot=false");
+            env.push(("JDK_JAVA_OPTIONS".into(), opts.into()));
             // Keep .project/.classpath/.settings out of the user's project (JVM property only).
             args.push("--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false".into());
             args.extend(cmd.args.iter().map(OsString::from));
@@ -322,6 +329,12 @@ mod tests {
                 .iter()
                 .any(|(k, v)| k == "JAVA_HOME" && Path::new(v) == new)
         );
+        // Backstop for launchers that ignore --jvm-arg: the JVM reads JDK_JAVA_OPTIONS itself.
+        assert!(plan.env.iter().any(|(k, v)| {
+            k == "JDK_JAVA_OPTIONS"
+                && v.to_string_lossy()
+                    .contains("-Djava.import.generatesMetadataFilesAtProjectRoot=false")
+        }));
         assert_eq!(
             plan.init_options["settings"]["java"]["autobuild"]["enabled"],
             false

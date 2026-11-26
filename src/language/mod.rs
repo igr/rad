@@ -3,13 +3,14 @@ pub mod launch;
 #[cfg(test)]
 mod live_tests;
 pub mod position;
+pub mod process;
 pub mod settings;
 pub mod transport;
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -110,8 +111,7 @@ struct Server {
     capabilities: Value,
     progress: HashMap<String, String>,
     service_ready: bool,
-    child: Option<Child>,
-    pgid: Option<i32>,
+    process: Option<process::ServerProcess>,
     state_dir: Option<PathBuf>,
     /// Kotlin LSP import phase from `intellij/workspaceImportState`.
     import_phase: Option<String>,
@@ -160,6 +160,8 @@ pub struct LanguageManager {
     cache_dir: PathBuf,
     /// A server start waits for the login shell environment (PATH) to be known.
     env_pending: bool,
+    /// Build roots whose server state is discarded on the next launch (Reimport).
+    pending_wipe: HashSet<ServerKey>,
     _env_watch: Subscription,
 }
 
@@ -167,41 +169,9 @@ impl EventEmitter<LanguageEvent> for LanguageManager {}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Process groups of running servers, so they can be stopped on any app exit path.
-static SERVER_GROUPS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
-
-fn register_group(pgid: i32) {
-    if let Ok(mut g) = SERVER_GROUPS.lock() {
-        g.push(pgid);
-    }
-}
-
-fn unregister_group(pgid: i32) {
-    if let Ok(mut g) = SERVER_GROUPS.lock() {
-        g.retain(|p| *p != pgid);
-    }
-}
-
 /// Stops every language server VCR started (only their own process groups).
 pub fn kill_all_server_groups() {
-    let groups: Vec<i32> = SERVER_GROUPS
-        .lock()
-        .map(|mut g| std::mem::take(&mut *g))
-        .unwrap_or_default();
-    for pgid in &groups {
-        // SAFETY: plain libc call on process groups VCR created.
-        unsafe {
-            libc::killpg(*pgid, libc::SIGTERM);
-        }
-    }
-    if !groups.is_empty() {
-        std::thread::sleep(Duration::from_millis(300));
-        for pgid in &groups {
-            unsafe {
-                libc::killpg(*pgid, libc::SIGKILL);
-            }
-        }
-    }
+    process::kill_all_registered();
 }
 
 impl LanguageManager {
@@ -226,6 +196,7 @@ impl LanguageManager {
             log_dir,
             cache_dir: data_dir.join("cache"),
             env_pending: false,
+            pending_wipe: HashSet::new(),
             _env_watch: env_watch,
         }
     }
@@ -269,7 +240,7 @@ impl LanguageManager {
         let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
         for key in keys {
             if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s);
+                Self::stop_server(&mut s, false);
             }
             self.ensure_server(&key, cx);
         }
@@ -324,7 +295,7 @@ impl LanguageManager {
             .unwrap_or_else(|| project.root.clone());
         let dir = path.parent().unwrap_or(path);
         let build = build_root_for(dir, &limit, project.build_root_override.as_deref())
-            .ok_or("No Maven or Gradle build was found for this file, so semantic navigation is unavailable. Set a build root override if needed.")?;
+            .ok_or("No Maven or Gradle build was found for this file, so semantic navigation is unavailable. If the project belongs to a larger build, use Language → Set Build Root…")?;
         Ok(ServerKey { backend, build })
     }
 
@@ -470,8 +441,16 @@ impl LanguageManager {
                 .filter(|p| !server.opened.contains_key(&DocUri::File((*p).clone())))
                 .filter_map(|p| {
                     let uri = file_uri(p)?;
-                    // 1 = Created, 2 = Changed, 3 = Deleted.
-                    let kind = if p.exists() { 2 } else { 3 };
+                    // 1 = Created, 2 = Changed, 3 = Deleted (from the watcher's event kinds).
+                    let kind = if change.removed.contains(p) && !p.exists() {
+                        3
+                    } else if change.created.contains(p) {
+                        1
+                    } else if p.exists() {
+                        2
+                    } else {
+                        3
+                    };
                     Some(json!({"uri": uri.as_str(), "type": kind}))
                 })
                 .collect();
@@ -505,8 +484,7 @@ impl LanguageManager {
             capabilities: Value::Null,
             progress: HashMap::new(),
             service_ready: false,
-            child: None,
-            pgid: None,
+            process: None,
             state_dir: None,
             import_phase: None,
             waiters: Vec::new(),
@@ -517,6 +495,7 @@ impl LanguageManager {
         let cache = self.server_cache_dir(key);
         let settings = self.settings.clone();
         let log_dir = self.log_dir.clone();
+        let wipe = self.pending_wipe.remove(key);
         let path_var = login
             .as_deref()
             .and_then(|e| e.path_var())
@@ -527,15 +506,20 @@ impl LanguageManager {
                 let k2 = k.clone();
                 let launched = cx
                     .background_spawn(async move {
-                        let state = lock_cache_dir(&cache)?;
+                        // Waits briefly for a restarting server to release the same state.
+                        let lock = process::StateLock::acquire(&cache, Duration::from_secs(5))?;
+                        if wipe {
+                            lock.wipe()
+                                .map_err(|e| format!("cannot reset the server state: {e}"))?;
+                        }
                         let plan = launch::launch_plan(
                             &k2,
                             &settings,
-                            &state,
+                            &lock.dir.clone(),
                             &dirs,
                             path_var.as_deref(),
                         )?;
-                        spawn_process(&log_dir, &k2, plan)
+                        spawn_process(&log_dir, &k2, plan, lock)
                     })
                     .await;
                 let started = this.update(cx, |this, cx| {
@@ -546,9 +530,8 @@ impl LanguageManager {
                         return Err(launched.ok().map(Box::new));
                     }
                     match launched {
-                        Ok((child, conn, rx, plan)) => {
-                            server.pgid = Some(child.id() as i32);
-                            server.child = Some(child);
+                        Ok((proc_, conn, rx, plan)) => {
+                            server.process = Some(proc_);
                             server.conn = Some(conn.clone());
                             server.state_dir = Some(plan.state_dir.clone());
                             let init = launch::initialize_params(&k, &plan.init_options);
@@ -569,14 +552,8 @@ impl LanguageManager {
                     Ok(Ok((conn, rx, init))) => Self::run_server(this, k, conn, rx, init, cx).await,
                     // The server was stopped or replaced while it launched: stop the orphan.
                     Ok(Err(Some(orphan))) => {
-                        let (child, _, _, _) = *orphan;
-                        // SAFETY: signals only the process group created for this launch.
-                        unsafe {
-                            libc::killpg(child.id() as i32, libc::SIGKILL);
-                        }
-                        unregister_group(child.id() as i32);
-                        let mut child = child;
-                        let _ = child.wait();
+                        let (proc_, _, _, _) = *orphan;
+                        std::thread::spawn(move || proc_.terminate(Duration::from_millis(500)));
                     }
                     _ => {}
                 }
@@ -820,11 +797,11 @@ impl LanguageManager {
                 let _ = conn.respond(id, reply);
             }
             Incoming::Closed => {
+                // Peek only: the leader stays unreaped until the group is stopped.
                 let code = server
-                    .child
-                    .as_mut()
-                    .and_then(|c| c.try_wait().ok().flatten())
-                    .map(|s| s.to_string())
+                    .process
+                    .as_ref()
+                    .and_then(|p| process::peek_exit(p.pgid))
                     .unwrap_or_else(|| "connection closed".into());
                 if server.status != ServerStatus::Failed("stopped".into()) {
                     let hint = server
@@ -865,44 +842,31 @@ impl LanguageManager {
             _ => {
                 let (tx, rx) = oneshot::channel();
                 server.waiters.push(tx);
+                let timer = cx.background_executor().timer(REQUEST_TIMEOUT);
                 cx.background_spawn(async move {
-                    rx.await.unwrap_or_else(|_| Err("server stopped".into()))
+                    futures::select! {
+                        r = rx.fuse() => r.unwrap_or_else(|_| Err("server stopped".into())),
+                        _ = timer.fuse() => Err("the language service did not start in time; see its log".into()),
+                    }
                 })
             }
         }
     }
 
-    fn stop_server(server: &mut Server) {
+    /// Stops a server. `wait` blocks until its process group is gone (app quit); otherwise the
+    /// group is stopped on a helper thread and its state lock is released afterwards.
+    fn stop_server(server: &mut Server, wait: bool) {
         server.status = ServerStatus::Failed("stopped".into());
         if let Some(conn) = server.conn.take() {
             let (_, _shutdown) = conn.request("shutdown", Value::Null);
             let _ = conn.notify("exit", Value::Null);
         }
-        if let Some(mut child) = server.child.take() {
-            let pgid = server.pgid.take();
-            if let Some(p) = pgid {
-                unregister_group(p);
+        if let Some(p) = server.process.take() {
+            if wait {
+                p.terminate(Duration::from_millis(300));
+            } else {
+                std::thread::spawn(move || p.terminate(Duration::from_secs(1)));
             }
-            std::thread::spawn(move || {
-                for _ in 0..20 {
-                    if matches!(child.try_wait(), Ok(Some(_))) {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                // Signal only the process group created for this server.
-                if let Some(pgid) = pgid {
-                    // SAFETY: plain libc call on a process group we created.
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGTERM);
-                    }
-                    std::thread::sleep(Duration::from_millis(300));
-                    unsafe {
-                        libc::killpg(pgid, libc::SIGKILL);
-                    }
-                }
-                let _ = child.wait();
-            });
         }
         for w in server.waiters.drain(..) {
             let _ = w.send(Err("server stopped".into()));
@@ -911,7 +875,7 @@ impl LanguageManager {
 
     pub fn shutdown_all(&mut self, cx: &mut Context<Self>) {
         for (_, mut s) in self.servers.drain() {
-            Self::stop_server(&mut s);
+            Self::stop_server(&mut s, true);
         }
         self.virtual_owner.clear();
         cx.notify();
@@ -939,21 +903,32 @@ impl LanguageManager {
     pub fn restart_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         for key in self.keys_for_project(project, cx) {
             if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s);
+                Self::stop_server(&mut s, false);
             }
             self.ensure_server(&key, cx);
         }
         cx.notify();
     }
 
+    /// Applies a changed build root: stops the project's servers and starts servers for the
+    /// new import boundaries of the open documents.
+    pub fn reconfigure_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        for key in self.keys_for_project(project, cx) {
+            if let Some(mut s) = self.servers.remove(&key) {
+                Self::stop_server(&mut s, false);
+            }
+        }
+        self.start_pending(cx);
+    }
+
     /// Re-imports by discarding the server's cache directory and starting again.
     pub fn reimport_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         for key in self.keys_for_project(project, cx) {
             if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s);
+                Self::stop_server(&mut s, false);
             }
-            let dir = self.server_cache_dir(&key);
-            let _ = std::fs::remove_dir_all(&dir);
+            // The next launch wipes the state after it holds the lock (old server gone).
+            self.pending_wipe.insert(key.clone());
             self.ensure_server(&key, cx);
         }
         cx.notify();
@@ -987,7 +962,7 @@ impl LanguageManager {
             .collect();
         for key in unused {
             if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s);
+                Self::stop_server(&mut s, false);
             }
         }
         cx.notify();
@@ -1185,16 +1160,14 @@ impl LanguageManager {
             let result = async {
                 let conn = conn.await?;
                 let standard = caps.pointer("/workspace/textDocumentContent").is_some();
-                if standard {
-                    let (_, rx) = conn.request("workspace/textDocumentContent", json!({"uri": lsp.as_str()}));
-                    if let Ok(Ok(v)) = rx.await
-                        && let Some(text) = v.get("text").and_then(|t| t.as_str())
-                    {
-                        return Ok(text.to_string());
-                    }
+                if standard
+                    && let Ok(v) =
+                        timed_request(&conn, "workspace/textDocumentContent", json!({"uri": lsp.as_str()}), cx).await
+                    && let Some(text) = v.get("text").and_then(|t| t.as_str())
+                {
+                    return Ok(text.to_string());
                 }
-                let (_, rx) = conn.request("java/classFileContents", json!({"uri": lsp.as_str()}));
-                match rx.await.unwrap_or(Err(RpcError::Disconnected)) {
+                match timed_request(&conn, "java/classFileContents", json!({"uri": lsp.as_str()}), cx).await {
                     Ok(Value::String(s)) if !s.is_empty() => Ok(s),
                     Ok(_) => Err("The language server has no source for this class (no source attachment was found).".to_string()),
                     Err(e) => Err(format!("Could not load the dependency source: {e}")),
@@ -1208,7 +1181,7 @@ impl LanguageManager {
 }
 
 type Launched = (
-    Child,
+    process::ServerProcess,
     Arc<Connection>,
     smol::channel::Receiver<Incoming>,
     launch::LaunchPlan,
@@ -1219,9 +1192,15 @@ fn spawn_process(
     log_dir: &Path,
     key: &ServerKey,
     plan: launch::LaunchPlan,
+    lock: process::StateLock,
 ) -> Result<Launched, String> {
+    // One log per backend and build root: <backend>-<root>.log
+    let backend = match key.backend {
+        Backend::Java => "jdtls",
+        Backend::Kotlin => "kotlin-lsp",
+    };
     let log_file = log_dir.join(format!(
-        "{}.log",
+        "{backend}-{}.log",
         plan.state_dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1247,13 +1226,13 @@ fn spawn_process(
     let mut child = command
         .spawn()
         .map_err(|e| format!("cannot start {}: {e}", plan.program.display()))?;
-    // Registered at once, so every quit path can stop it even if the UI side never sees it.
-    register_group(child.id() as i32);
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
+    // Registered at once, so every quit path can stop it even if the UI side never sees it.
+    let proc_ = process::ServerProcess::new(child, lock);
     let (tx, rx) = smol::channel::unbounded();
     let conn = Connection::start(stdout, stdin, tx);
-    Ok((child, conn, rx, plan))
+    Ok((proc_, conn, rx, plan))
 }
 
 async fn timed_request(
@@ -1291,34 +1270,6 @@ pub fn contains_kotlin_sources(root: &Path) -> bool {
                 && e.file_name() != "build.gradle.kts"
                 && e.file_name() != "settings.gradle.kts"
         })
-}
-
-/// Holds an exclusive lock on a cache directory, choosing a sibling when another VCR instance owns it.
-fn lock_cache_dir(base: &Path) -> Result<PathBuf, String> {
-    use std::os::fd::AsRawFd;
-    for n in 0..8 {
-        let dir = if n == 0 {
-            base.to_path_buf()
-        } else {
-            PathBuf::from(format!("{}-{n}", base.display()))
-        };
-        std::fs::create_dir_all(&dir)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-        let lock = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(dir.join(".vcr-lock"))
-            .map_err(|e| e.to_string())?;
-        // SAFETY: flock on a file descriptor we own.
-        let ok = unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
-        if ok {
-            // Keep the lock for the life of the process.
-            std::mem::forget(lock);
-            return Ok(dir);
-        }
-    }
-    Err("all language server cache directories are in use by other VCR instances".into())
 }
 
 /// Accepts Location, Location[], LocationLink[] or null.
@@ -1390,9 +1341,6 @@ fn add_snippets(targets: &mut [NavTarget], open: &HashMap<PathBuf, Arc<str>>) {
     }
 }
 
-#[allow(dead_code)]
-fn _unused(_: HashSet<u8>) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1438,15 +1386,5 @@ mod tests {
         );
         add_snippets(&mut targets, &open);
         assert_eq!(targets[0].snippet.as_deref(), Some("  second line"));
-    }
-
-    #[test]
-    fn cache_dirs_are_locked_per_instance() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = lock_cache_dir(&dir.path().join("x")).unwrap();
-        // The same process already holds the lock, so flock grants it again on a new fd? No:
-        // flock locks are per open file description, so a second open in this process is refused.
-        let b = lock_cache_dir(&dir.path().join("x")).unwrap();
-        assert_ne!(a, b);
     }
 }

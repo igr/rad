@@ -30,14 +30,14 @@ use crate::app::{
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
-use crate::workspace::model::{ProjectId, ProjectUi, SavedDocument};
+use crate::workspace::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::workspace::session::{SessionEvent, WorkspaceSession};
 use document::{Content, DocUri};
 use history::{History, NavEntry};
 use outline::OutlineItem;
 use quick_open::QuickOpen;
 use search::TextMatch;
-use tree::{DirState, FileTree};
+use tree::FileTree;
 
 /// Where to put the selection after a document opens.
 #[derive(Clone, Debug)]
@@ -110,6 +110,8 @@ pub struct BrowseView {
     loading: HashMap<DocUri, Task<()>>,
     focus: FocusHandle,
     quick_open: Option<Entity<QuickOpen>>,
+    /// True while saved tabs are being reopened.
+    restoring: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,12 +145,12 @@ impl BrowseView {
             loading: HashMap::new(),
             focus: cx.focus_handle(),
             quick_open: None,
+            restoring: false,
             _subscriptions: subs,
         }
     }
 
     pub fn shutdown(&mut self, cx: &mut Context<Self>) {
-        self.save_ui(cx);
         self.language.update(cx, |l, cx| l.shutdown_all(cx));
         self.projects.clear();
         self.docs.clear();
@@ -213,7 +215,7 @@ impl BrowseView {
             | SessionEvent::DiscoveryChanged => {
                 self.ensure_project(window, cx);
             }
-            SessionEvent::WorkspaceRenamed => {}
+            SessionEvent::WorkspaceRenamed | SessionEvent::Notice(_) => {}
         }
         cx.notify();
     }
@@ -265,6 +267,8 @@ impl BrowseView {
         let needs_restore = !self.projects[&id].restored;
         if needs_restore {
             self.projects.get_mut(&id).unwrap().restored = true;
+            // Restoring must not save: tabs are not loaded yet and would store offset 0.
+            self.restoring = true;
             for doc in &saved.open_documents {
                 if let Some(uri) = DocUri::from_persisted(&doc.uri) {
                     self.open_tab(
@@ -283,6 +287,7 @@ impl BrowseView {
             {
                 p.active = Some(active);
             }
+            self.restoring = false;
         }
         self.load_tree_dirs(cx);
     }
@@ -290,20 +295,14 @@ impl BrowseView {
     fn load_tree_dirs(&mut self, cx: &mut Context<Self>) {
         for (id, p) in self.projects.iter_mut() {
             for dir in p.tree.dirs_to_load() {
-                p.tree.dirs.insert(dir.clone(), DirState::Loading);
+                p.tree.start_loading(&dir);
                 let id = *id;
                 cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                     let d = dir.clone();
                     let result = cx.background_spawn(async move { tree::list_dir(&d) }).await;
                     let _ = this.update(cx, |this, cx| {
                         if let Some(p) = this.projects.get_mut(&id) {
-                            p.tree.dirs.insert(
-                                dir,
-                                match result {
-                                    Ok(e) => DirState::Loaded(e),
-                                    Err(e) => DirState::Failed(e),
-                                },
-                            );
+                            p.tree.finish_loading(dir, result);
                             this.load_tree_dirs(cx);
                             cx.notify();
                         }
@@ -322,6 +321,18 @@ impl BrowseView {
                 .iter()
                 .filter_map(|t| {
                     let uri = t.uri.to_persisted()?;
+                    // A tab whose text is not loaded yet keeps the position it is waiting to reveal.
+                    if t.shown_revision == 0 {
+                        let cursor_offset = match &t.pending {
+                            Some(Reveal::Bytes(r)) => r.start,
+                            _ => 0,
+                        };
+                        return Some(SavedDocument {
+                            uri,
+                            cursor_offset,
+                            scroll_y: 0.0,
+                        });
+                    }
                     let editor = t.editor.read(cx);
                     Some(SavedDocument {
                         uri,
@@ -458,7 +469,9 @@ impl BrowseView {
             editor.update(cx, |e, cx| e.focus(window, cx));
         }
         self.load_tree_dirs(cx);
-        self.save_ui(cx);
+        if !self.restoring {
+            self.save_ui(cx);
+        }
         cx.notify();
     }
 
@@ -481,15 +494,8 @@ impl BrowseView {
                 );
                 self.loading.insert(uri, task);
             }
-            DocUri::Git {
-                worktree,
-                rev,
-                path,
-            } => {
-                let spec = match rev {
-                    document::GitRev::Head => [b"HEAD:".as_slice(), &path.0].concat(),
-                    document::GitRev::Index => [b":".as_slice(), &path.0].concat(),
-                };
+            DocUri::Git { worktree, blob, .. } => {
+                let spec = blob.as_bytes().to_vec();
                 let worktree = worktree.clone();
                 let u = uri.clone();
                 let task = cx.spawn_in(
@@ -918,8 +924,17 @@ impl BrowseView {
                     let Some(p) = this.projects.get_mut(&project) else {
                         return;
                     };
-                    if p.nav_generation != generation {
-                        // The user navigated meanwhile; this reply is obsolete.
+                    let ws = this.session.read(cx);
+                    let same_project = ws.selected_project() == Some(project);
+                    let browse_visible = ws.workspace.ui.active_view == ViewKind::Browse;
+                    let action = nav_reply_action(
+                        generation,
+                        p.nav_generation,
+                        same_project,
+                        browse_visible,
+                    );
+                    if action == NavReplyAction::Drop {
+                        // The user navigated in this project meanwhile; this reply is obsolete.
                         log::info!(
                             "dropping stale {title} reply (generation {generation} != {})",
                             p.nav_generation
@@ -928,7 +943,9 @@ impl BrowseView {
                     }
                     match result {
                         NavResult::Targets(targets)
-                            if title == "Definitions" && targets.len() == 1 =>
+                            if title == "Definitions"
+                                && targets.len() == 1
+                                && action == NavReplyAction::Navigate =>
                         {
                             p.results = None;
                             let t = targets.into_iter().next().unwrap();
@@ -1004,6 +1021,32 @@ impl BrowseView {
             window,
             cx,
         );
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavReplyAction {
+    /// Jump to the single target.
+    Navigate,
+    /// Keep the result in the project's results panel; do not move focus or switch project.
+    ShowInPanel,
+    /// The user navigated in the project after asking; discard the reply.
+    Drop,
+}
+
+/// Decides what a late definition/references reply may do.
+pub fn nav_reply_action(
+    request_generation: u64,
+    current_generation: u64,
+    same_project: bool,
+    browse_visible: bool,
+) -> NavReplyAction {
+    if request_generation != current_generation {
+        NavReplyAction::Drop
+    } else if same_project && browse_visible {
+        NavReplyAction::Navigate
+    } else {
+        NavReplyAction::ShowInPanel
     }
 }
 
@@ -1399,13 +1442,15 @@ impl BrowseView {
                 rev,
                 path,
                 worktree,
+                blob,
             } => format!(
-                "{} — read-only {} snapshot from {}",
+                "{} — read-only {} snapshot {} from {}",
                 path.display(),
                 match rev {
                     document::GitRev::Head => "HEAD",
                     document::GitRev::Index => "index (staged)",
                 },
+                &blob[..blob.len().min(10)],
                 worktree.display()
             ),
             DocUri::Virtual(s) => format!(
@@ -1909,3 +1954,25 @@ impl Render for BrowseView {
 
 #[allow(dead_code)]
 fn _unused(_: PathBuf) {}
+
+#[cfg(test)]
+mod tests {
+    use super::{NavReplyAction, nav_reply_action};
+
+    #[test]
+    fn late_navigation_replies_never_take_over_another_context() {
+        assert_eq!(nav_reply_action(3, 3, true, true), NavReplyAction::Navigate);
+        // Another project was selected, or Browse is hidden: keep the result, do not jump.
+        assert_eq!(
+            nav_reply_action(3, 3, false, true),
+            NavReplyAction::ShowInPanel
+        );
+        assert_eq!(
+            nav_reply_action(3, 3, true, false),
+            NavReplyAction::ShowInPanel
+        );
+        // The user navigated inside the project after asking.
+        assert_eq!(nav_reply_action(3, 4, true, true), NavReplyAction::Drop);
+        assert_eq!(nav_reply_action(3, 4, false, false), NavReplyAction::Drop);
+    }
+}

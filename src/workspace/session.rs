@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gpui_kit::*;
@@ -25,6 +26,8 @@ pub enum Discovery {
 pub struct ProjectRuntime {
     pub exists: bool,
     pub discovery: Discovery,
+    /// Increments per discovery run; older results are ignored.
+    generation: u64,
 }
 
 impl Default for ProjectRuntime {
@@ -32,6 +35,7 @@ impl Default for ProjectRuntime {
         Self {
             exists: true,
             discovery: Discovery::Pending,
+            generation: 0,
         }
     }
 }
@@ -40,8 +44,38 @@ impl Default for ProjectRuntime {
 #[derive(Clone, Debug, Default)]
 pub struct FsChange {
     pub paths: Vec<PathBuf>,
+    /// Paths reported as created or removed (others are modified or unknown).
+    pub created: Vec<PathBuf>,
+    pub removed: Vec<PathBuf>,
     /// Some events were dropped; consumers should re-read everything they show.
     pub overflow: bool,
+}
+
+type FsEvent = notify::Result<notify::Event>;
+
+/// Adds one watcher event to a pending change.
+fn absorb(ev: FsEvent, change: &mut FsChange) {
+    match ev {
+        Ok(ev) => {
+            if ev.need_rescan() {
+                change.overflow = true;
+            }
+            match ev.kind {
+                notify::EventKind::Create(_) => change.created.extend(ev.paths.iter().cloned()),
+                notify::EventKind::Remove(_) => change.removed.extend(ev.paths.iter().cloned()),
+                _ => {}
+            }
+            change.paths.extend(ev.paths);
+        }
+        Err(_) => change.overflow = true,
+    }
+}
+
+/// Watcher callback side: never blocks; a dropped event raises the overflow flag.
+fn forward_event(tx: &smol::channel::Sender<FsEvent>, overflowed: &AtomicBool, ev: FsEvent) {
+    if tx.try_send(ev).is_err() {
+        overflowed.store(true, Ordering::SeqCst);
+    }
 }
 
 impl FsChange {
@@ -60,6 +94,8 @@ pub enum SessionEvent {
     /// Manual or focus refresh: re-read disk and Git state.
     RefreshRequested,
     WorkspaceRenamed,
+    /// A problem the user should see now (for example a failed save).
+    Notice(String),
 }
 
 static SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -98,6 +134,7 @@ pub struct WorkspaceSession {
     watcher: Option<notify::RecommendedWatcher>,
     watched: HashSet<PathBuf>,
     fs_tx: smol::channel::Sender<notify::Result<notify::Event>>,
+    fs_overflow: Arc<AtomicBool>,
     _fs_task: Task<()>,
     _env_task: Task<()>,
 }
@@ -139,8 +176,10 @@ impl WorkspaceSession {
         cx: &mut Context<Self>,
     ) -> Self {
         let (fs_tx, fs_rx) = smol::channel::bounded(4096);
+        let fs_overflow = Arc::new(AtomicBool::new(false));
+        let overflowed = fs_overflow.clone();
         let fs_task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            Self::run_fs_events(this, fs_rx, cx).await;
+            Self::run_fs_events(this, fs_rx, overflowed, cx).await;
         });
         let login_shell = platform::user_login_shell();
         let shell = login_shell.clone();
@@ -152,6 +191,10 @@ impl WorkspaceSession {
                 .await;
             if let Some(err) = &env.error {
                 log::warn!("login environment: {err}");
+            }
+            if let Some(git) = platform::find_executable("git", &env.path_dirs(), Path::new("/")) {
+                log::info!("using {}", git.display());
+                git::set_git_executable(git);
             }
             let _ = this.update(cx, |this, cx| {
                 this.login_env = Some(Arc::new(env));
@@ -169,6 +212,7 @@ impl WorkspaceSession {
             watcher: None,
             watched: HashSet::new(),
             fs_tx,
+            fs_overflow,
             _fs_task: fs_task,
             _env_task: env_task,
         };
@@ -184,19 +228,11 @@ impl WorkspaceSession {
     async fn run_fs_events(
         this: WeakEntity<Self>,
         rx: smol::channel::Receiver<notify::Result<notify::Event>>,
+        overflowed: Arc<AtomicBool>,
         cx: &mut AsyncApp,
     ) {
         while let Ok(first) = rx.recv().await {
             let mut change = FsChange::default();
-            let absorb = |ev: notify::Result<notify::Event>, change: &mut FsChange| match ev {
-                Ok(ev) => {
-                    if ev.need_rescan() {
-                        change.overflow = true;
-                    }
-                    change.paths.extend(ev.paths);
-                }
-                Err(_) => change.overflow = true,
-            };
             absorb(first, &mut change);
             // Coalesce bursts from atomic saves, builds and Git operations.
             cx.background_executor()
@@ -204,6 +240,9 @@ impl WorkspaceSession {
                 .await;
             while let Ok(ev) = rx.try_recv() {
                 absorb(ev, &mut change);
+            }
+            if overflowed.swap(false, Ordering::SeqCst) {
+                change.overflow = true;
             }
             change.paths.sort();
             change.paths.dedup();
@@ -239,12 +278,9 @@ impl WorkspaceSession {
             return;
         }
         let tx = self.fs_tx.clone();
-        match notify::recommended_watcher(move |ev| {
-            // Dropping events is acceptable only if the receiver is told to rescan.
-            if tx.try_send(ev).is_err() {
-                let _ = tx.try_send(Err(notify::Error::generic("event queue full")));
-            }
-        }) {
+        let overflowed = self.fs_overflow.clone();
+        // Dropping events is acceptable only because the consumer is told to rescan.
+        match notify::recommended_watcher(move |ev| forward_event(&tx, &overflowed, ev)) {
             Ok(w) => self.watcher = Some(w),
             Err(e) => self.notices.push(format!(
                 "File change notifications are unavailable: {e}. Use Refresh."
@@ -311,6 +347,8 @@ impl WorkspaceSession {
         if matches!(rt.discovery, Discovery::Failed(_)) {
             rt.discovery = Discovery::Pending;
         }
+        rt.generation += 1;
+        let generation = rt.generation;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = cx
                 .background_spawn(async move { git::discover(&root) })
@@ -319,6 +357,9 @@ impl WorkspaceSession {
                 let Some(rt) = this.runtime.get_mut(&id) else {
                     return;
                 };
+                if rt.generation != generation {
+                    return; // a newer discovery run owns the result
+                }
                 let discovery = match result {
                     Ok(Some(info)) => Discovery::Git(info),
                     Ok(None) => Discovery::NotGit,
@@ -396,6 +437,20 @@ impl WorkspaceSession {
         }
     }
 
+    /// Sets or clears the Maven/Gradle import root used for a project's language services.
+    pub fn set_build_root_override(
+        &mut self,
+        id: ProjectId,
+        root: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = self.workspace.projects.iter_mut().find(|p| p.id == id) {
+            p.build_root_override = root;
+            self.mark_dirty(cx);
+            cx.notify();
+        }
+    }
+
     pub fn rename_workspace(&mut self, name: String, cx: &mut Context<Self>) {
         let name = name.trim().to_string();
         if !name.is_empty() && name != self.workspace.name {
@@ -435,10 +490,10 @@ impl WorkspaceSession {
                     .background_spawn(async move { write_snapshot(&data_dir, &workspace, seq) })
                     .await;
                 if let Err(e) = result {
-                    let _ = this.update(cx, |this, cx| {
-                        this.notices
-                            .push(format!("Saving the workspace failed: {e}"));
-                        cx.notify();
+                    let _ = this.update(cx, |_, cx| {
+                        cx.emit(SessionEvent::Notice(format!(
+                            "Saving the workspace failed: {e}"
+                        )));
                     });
                 }
             }),
@@ -474,5 +529,46 @@ impl WorkspaceSession {
         cx.emit(SessionEvent::SelectionChanged);
         cx.emit(SessionEvent::WorkspaceRenamed);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+    use notify::event::{CreateKind, EventKind, RemoveKind};
+
+    #[test]
+    fn absorb_keeps_kinds_and_flags_overflow() {
+        let mut change = FsChange::default();
+        absorb(
+            Ok(notify::Event::new(EventKind::Create(CreateKind::File))
+                .add_path("/p/New.kt".into())),
+            &mut change,
+        );
+        absorb(
+            Ok(notify::Event::new(EventKind::Remove(RemoveKind::File))
+                .add_path("/p/Old.kt".into())),
+            &mut change,
+        );
+        assert_eq!(change.created, vec![PathBuf::from("/p/New.kt")]);
+        assert_eq!(change.removed, vec![PathBuf::from("/p/Old.kt")]);
+        assert_eq!(change.paths.len(), 2);
+        assert!(!change.overflow);
+        absorb(Err(notify::Error::generic("x")), &mut change);
+        assert!(change.overflow);
+    }
+
+    #[test]
+    fn a_full_queue_is_reported_as_overflow() {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let (tx, rx) = smol::channel::bounded(1);
+        forward_event(&tx, &flag, Ok(notify::Event::new(EventKind::Any)));
+        forward_event(&tx, &flag, Ok(notify::Event::new(EventKind::Any)));
+        assert!(
+            flag.load(std::sync::atomic::Ordering::SeqCst),
+            "dropped events must be flagged"
+        );
+        assert_eq!(rx.len(), 1);
     }
 }

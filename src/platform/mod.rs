@@ -105,10 +105,15 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
 
 pub fn parse_env0(bytes: &[u8]) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::new();
-    for item in bytes.split(|b| *b == 0) {
+    for (ix, item) in bytes.split(|b| *b == 0).enumerate() {
         let item = String::from_utf8_lossy(item);
-        // Shell startup output can precede the first entry; keep only the last line of each item.
-        let item = item.rsplit('\n').next().unwrap_or_default();
+        // Shell startup output can only precede the first entry; later entries are taken whole,
+        // so a multi-line value cannot smuggle in another variable.
+        let item = if ix == 0 {
+            item.rsplit('\n').next().unwrap_or_default().to_string()
+        } else {
+            item.into_owned()
+        };
         if let Some((k, v)) = item.split_once('=')
             && !k.is_empty()
             && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -154,8 +159,16 @@ mod tests {
         assert_eq!(vars.get("PATH").map(String::as_str), Some("/a:/b"));
         assert_eq!(vars.get("EMPTY").map(String::as_str), Some(""));
         assert!(!vars.contains_key(""));
-        // Multi-line values keep only their last line under this rule; PATH never contains newlines.
-        assert_eq!(vars.get("line2"), None);
+        assert_eq!(vars.get("MULTI").map(String::as_str), Some("line1\nline2"));
+    }
+
+    #[test]
+    fn multi_line_values_cannot_inject_variables() {
+        let bytes = b"motd line\nPATH=/good\0FOO=a\nPATH=/evil\0LAST=1\0";
+        let vars = parse_env0(bytes);
+        assert_eq!(vars.get("PATH").map(String::as_str), Some("/good"));
+        assert_eq!(vars.get("FOO").map(String::as_str), Some("a\nPATH=/evil"));
+        assert_eq!(vars.get("LAST").map(String::as_str), Some("1"));
     }
 
     #[test]
@@ -186,5 +199,21 @@ mod tests {
         let env = resolve_login_environment(Path::new("/bin/sh"), Duration::from_secs(10));
         assert!(env.error.is_none(), "{:?}", env.error);
         assert!(env.path_var().is_some());
+    }
+
+    /// Simulates a Finder launch: run with `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+    #[test]
+    #[ignore = "depends on the user's login shell and installed tools"]
+    fn live_finder_environment_finds_user_tools() {
+        let shell = user_login_shell();
+        let env = resolve_login_environment(&shell, Duration::from_secs(20));
+        assert!(env.error.is_none(), "{:?}", env.error);
+        let dirs = env.path_dirs();
+        for tool in ["claude", "jdtls", "git"] {
+            let found = find_executable(tool, &dirs, Path::new("/"));
+            println!("{tool}: {found:?}");
+            assert!(found.is_some(), "{tool} not found through {} PATH", shell.display());
+        }
+        println!("process PATH: {:?}", std::env::var("PATH"));
     }
 }

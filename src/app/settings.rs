@@ -7,7 +7,7 @@ use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     label::Label,
     v_flex,
 };
@@ -64,6 +64,12 @@ pub struct LanguageSettingsView {
     kotlin_cmd: Entity<InputState>,
     kotlin_home: Entity<InputState>,
     error: Option<String>,
+    /// Newest Java 25+ found in the background (`None` while looking).
+    auto_java: Option<Option<PathBuf>>,
+    java_status: (String, bool),
+    java_runtime: (String, bool),
+    kotlin_status: (String, bool),
+    _probe: Task<()>,
     _subs: Vec<Subscription>,
 }
 
@@ -94,11 +100,29 @@ impl LanguageSettingsView {
             &home(&s.kotlin.java_home),
             "optional: JDK for Gradle import",
         );
+        // Status is recomputed on edits only; never by running processes during render.
         let subs = [&java_cmd, &java_home, &kotlin_cmd, &kotlin_home]
             .into_iter()
-            .map(|i| cx.observe(i, |_, _, cx| cx.notify()))
+            .map(|i| {
+                cx.subscribe(i, |this: &mut Self, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        this.recompute(cx);
+                    }
+                })
+            })
             .collect();
-        Self {
+        let probe = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let found = cx
+                .background_spawn(
+                    async move { crate::language::launch::find_java_home(JDT_MIN_JAVA) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.auto_java = Some(found);
+                this.recompute(cx);
+            });
+        });
+        let mut this = Self {
             language,
             session,
             java_cmd,
@@ -106,8 +130,51 @@ impl LanguageSettingsView {
             kotlin_cmd,
             kotlin_home,
             error: None,
+            auto_java: None,
+            java_status: (String::new(), true),
+            java_runtime: (String::new(), true),
+            kotlin_status: (String::new(), true),
+            _probe: probe,
             _subs: subs,
-        }
+        };
+        this.recompute(cx);
+        this
+    }
+
+    fn recompute(&mut self, cx: &mut Context<Self>) {
+        let s = self.read(cx);
+        let dirs = self
+            .session
+            .read(cx)
+            .login_env
+            .as_deref()
+            .map(|e| e.path_dirs())
+            .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());
+        let status = |cmd: &ServerCommand| match resolve(cmd, &dirs) {
+            Ok(p) => (format!("Found: {}", p.display()), true),
+            Err(e) => (e, false),
+        };
+        self.java_status = status(&s.java);
+        self.kotlin_status = status(&s.kotlin);
+        self.java_runtime = match &s.java.java_home {
+            None => match &self.auto_java {
+                None => ("Looking for Java 25 or newer…".into(), true),
+                Some(Some(h)) => (format!("Automatic: {}", h.display()), true),
+                Some(None) => (
+                    format!("No Java {JDT_MIN_JAVA}+ found. Install one or enter its home."),
+                    false,
+                ),
+            },
+            Some(h) => match java_major(h) {
+                Some(m) if m >= JDT_MIN_JAVA => (format!("Java {m}"), true),
+                Some(m) => (
+                    format!("Java {m}: JDT LS needs {JDT_MIN_JAVA} or newer"),
+                    false,
+                ),
+                None => ("Not a JDK home (no release file)".into(), false),
+            },
+        };
+        cx.notify();
     }
 
     fn read(&self, cx: &App) -> LanguageSettings {
@@ -148,37 +215,9 @@ impl LanguageSettingsView {
 
 impl Render for LanguageSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let s = self.read(cx);
-        let dirs = self
-            .session
-            .read(cx)
-            .login_env
-            .as_deref()
-            .map(|e| e.path_dirs())
-            .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());
-        let status = |cmd: &ServerCommand| match resolve(cmd, &dirs) {
-            Ok(p) => (format!("Found: {}", p.display()), true),
-            Err(e) => (e, false),
-        };
-        let (java_status, java_ok) = status(&s.java);
-        let (kotlin_status, kotlin_ok) = status(&s.kotlin);
-        let java_runtime = match &s.java.java_home {
-            None => match crate::language::launch::find_java_home(JDT_MIN_JAVA) {
-                Some(h) => (format!("Automatic: {}", h.display()), true),
-                None => (
-                    format!("No Java {JDT_MIN_JAVA}+ found. Install one or enter its home."),
-                    false,
-                ),
-            },
-            Some(h) => match java_major(h) {
-                Some(m) if m >= JDT_MIN_JAVA => (format!("Java {m}"), true),
-                Some(m) => (
-                    format!("Java {m}: JDT LS needs {JDT_MIN_JAVA} or newer"),
-                    false,
-                ),
-                None => ("Not a JDK home (no release file)".into(), false),
-            },
-        };
+        let (java_status, java_ok) = self.java_status.clone();
+        let (kotlin_status, kotlin_ok) = self.kotlin_status.clone();
+        let java_runtime = self.java_runtime.clone();
         let row = |label: &'static str,
                    field: &Entity<InputState>,
                    note: (String, bool),

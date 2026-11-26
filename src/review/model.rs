@@ -66,6 +66,16 @@ pub struct Change {
     /// Old and new octal modes when they differ for this comparison.
     pub mode_change: Option<(String, String)>,
     pub submodule_note: Option<String>,
+    /// Blob id of the left side (HEAD for staged, index for unstaged), when it is a file blob.
+    pub old_blob: Option<String>,
+    /// Blob id of the right side when it is not the working file (index for staged).
+    pub new_blob: Option<String>,
+}
+
+/// A blob id usable for a snapshot: not all zeros and not a submodule commit.
+fn blob(hash: &str, mode: &str) -> Option<String> {
+    let usable = !hash.is_empty() && !hash.bytes().all(|b| b == b'0') && mode != "160000";
+    usable.then(|| hash.to_string())
 }
 
 fn kind_for(code: char, entry: &StatusEntry, staged: bool) -> ChangeKind {
@@ -125,6 +135,8 @@ pub fn changes(status: &Status) -> Vec<Change> {
                 kind: ChangeKind::Untracked,
                 mode_change: None,
                 submodule_note: None,
+                old_blob: None,
+                new_blob: None,
             }),
             EntryKind::Unmerged => out.push(Change {
                 category: Category::Conflicted,
@@ -135,6 +147,8 @@ pub fn changes(status: &Status) -> Vec<Change> {
                 },
                 mode_change: None,
                 submodule_note: None,
+                old_blob: None,
+                new_blob: None,
             }),
             EntryKind::Ordinary | EntryKind::Renamed { .. } => {
                 if entry.index != '.' {
@@ -152,6 +166,8 @@ pub fn changes(status: &Status) -> Vec<Change> {
                             && entry.mode_index != "000000")
                             .then(|| (entry.mode_head.clone(), entry.mode_index.clone())),
                         submodule_note: None,
+                        old_blob: blob(&entry.hash_head, &entry.mode_head),
+                        new_blob: blob(&entry.hash_index, &entry.mode_index),
                     });
                 }
                 if entry.worktree != '.' {
@@ -165,6 +181,8 @@ pub fn changes(status: &Status) -> Vec<Change> {
                             && entry.mode_worktree != "000000")
                             .then(|| (entry.mode_index.clone(), entry.mode_worktree.clone())),
                         submodule_note: submodule_note(entry),
+                        old_blob: blob(&entry.hash_index, &entry.mode_index),
+                        new_blob: None,
                     });
                 }
             }
