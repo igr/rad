@@ -1,6 +1,6 @@
 //! The Projects bar: open projects at the top, then all groups and projects.
 
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 
 use super::*;
 use crate::projects::model::{Group, GroupId, Project, ProjectId};
@@ -58,47 +58,17 @@ impl RadWindow {
         for project in store.projects_in(None) {
             full = full.child(self.render_list_row(project, 0, ws, cx));
         }
-        let weak = cx.entity().downgrade();
         v_flex()
             .size_full()
             .bg(colors.projects_background)
             .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .gap_1()
-                    .child(
-                        Label::new("PROJECTS")
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .flex_1(),
-                    )
-                    .child(
-                        Button::new("projects-add")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Plus)
-                            .tooltip("Add Project or Group")
-                            .dropdown_menu(move |menu, _, _| {
-                                let (add, group) = (weak.clone(), weak.clone());
-                                menu.item(PopupMenuItem::new("Add Project…").on_click(
-                                    move |_, _, cx| {
-                                        let _ = add
-                                            .update(cx, |this, cx| this.add_projects_to(None, cx));
-                                    },
-                                ))
-                                .item(
-                                    PopupMenuItem::new("New Group…").on_click(
-                                        move |_, window, cx| {
-                                            let _ = group.update(cx, |this, cx| {
-                                                this.new_group(&NewGroup, window, cx)
-                                            });
-                                        },
-                                    ),
-                                )
-                            }),
-                    ),
+                h_flex().px_2().py_1().gap_1().child(
+                    Label::new("PROJECTS")
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1(),
+                ),
             )
             .child(
                 div()
@@ -107,6 +77,34 @@ impl RadWindow {
                     .overflow_y_scroll()
                     .child(list)
                     .child(full),
+            )
+            .child(
+                h_flex()
+                    .px_1()
+                    .py_1()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Button::new("projects-add-project")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .label("Project")
+                            .tooltip("Add Project Folder…")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_projects_to(None, cx))),
+                    )
+                    .child(
+                        Button::new("projects-add-group")
+                            .small()
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .label("Group")
+                            .tooltip("New Group…")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_group(&NewGroup, window, cx)
+                            })),
+                    ),
             )
     }
 
@@ -235,7 +233,7 @@ impl RadWindow {
                 .xsmall()
                 .text_color(cx.theme().muted_foreground),
             )
-            .child(Icon::new(gpui_kit::assets::IconName::Folder).xsmall())
+            .child(Icon::new(gpui_kit::assets::IconName::Archive).xsmall())
             .child(
                 Label::new(group.name.clone())
                     .text_sm()
@@ -267,13 +265,12 @@ impl RadWindow {
             .cursor_pointer()
             .hover(|d| d.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| this.open_project(id, window, cx)))
-            // A drop on a row moves the project into that row's group (onto itself: no change).
+            // A drop on a row puts the project in that row's place (onto itself: no change).
+            .drag_over::<DraggedProject>(move |s, _, _, _| s.bg(hover))
             .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| {
                 cx.stop_propagation();
-                this.session.update(cx, |s, cx| {
-                    let group = s.store.group_of(id);
-                    s.move_to_group(d.id, group, cx)
-                });
+                this.session
+                    .update(cx, |s, cx| s.move_to_place_of(d.id, id, cx));
             }))
             .on_drag(
                 DraggedProject {

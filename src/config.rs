@@ -376,6 +376,39 @@ pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> Row
     }
 }
 
+/// Hover colors that RAD gives the kit's theme, per appearance: `[accent, hover]`. Ghost buttons
+/// and menu items hover in the accent (at half strength in dark mode); default buttons hover in
+/// `hover`. The kit's own colors hardly differ from RAD's backgrounds.
+fn hover_colors(dark: bool) -> [&'static str; 2] {
+    if dark {
+        ["#404040", "#404040"]
+    } else {
+        ["#e5e5e5", "#d4d4d4"]
+    }
+}
+
+/// Puts the hover colors into the kit's light and dark themes, so every button and menu item shows
+/// a hover background, also after an appearance change.
+pub fn tune_kit_theme(cx: &mut gpui_kit::App) {
+    use gpui_kit::component::{Theme, ThemeConfig};
+    use std::rc::Rc;
+    let tuned = |config: &Rc<ThemeConfig>, dark: bool| {
+        let [accent, hover] = hover_colors(dark);
+        let mut config = (**config).clone();
+        config.colors.accent = Some(accent.into());
+        config.colors.secondary_hover = Some(hover.into());
+        config.colors.button_hover = Some(hover.into());
+        config.colors.button_secondary_hover = Some(hover.into());
+        Rc::new(config)
+    };
+    let theme = Theme::global_mut(cx);
+    theme.light_theme = tuned(&theme.light_theme, false);
+    theme.dark_theme = tuned(&theme.dark_theme, true);
+    let mode = theme.mode;
+    // Applies the tuned config of the current appearance; later changes use them too.
+    Theme::change(mode, None, cx);
+}
+
 /// Follows the system, or fixes light or dark.
 pub fn apply_appearance(
     appearance: Appearance,
@@ -542,6 +575,33 @@ mod tests {
         assert_eq!(notes, Notes::default());
         let (light, _) = resolve(&config.theme.light, false);
         assert_eq!(light.projects_open_mark, parse_color("#ff0000").unwrap());
+    }
+
+    #[test]
+    fn buttons_and_menus_get_a_visible_hover() {
+        let bg = |s: &str| gpui_kit::Rgba::from(parse_color(s).unwrap());
+        let [accent, hover] = hover_colors(false);
+        // Light: the window, and the Projects bar.
+        for base in ["#ffffff", "#f3f4f6"] {
+            assert!(
+                visible_on(parse_color(accent).unwrap(), bg(base)),
+                "light ghost on {base}"
+            );
+        }
+        // A default button's own color (the kit's neutral-200).
+        assert!(
+            visible_on(parse_color(hover).unwrap(), bg("#e5e5e5")),
+            "light default"
+        );
+        let [accent, hover] = hover_colors(true);
+        for base in ["#0a0a0a", "#18181b"] {
+            let ghost = parse_color(accent).unwrap().opacity(0.5);
+            assert!(visible_on(ghost, bg(base)), "dark ghost on {base}");
+        }
+        assert!(
+            visible_on(parse_color(hover).unwrap(), bg("#262626")),
+            "dark default"
+        );
     }
 
     #[test]

@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 108 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the green open mark) |
+| `cargo test --locked` | 113 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the Projects bar polish and button hover) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -257,7 +257,26 @@ The ● of an open project in the Projects bar is green. Its color is the theme 
 
 The app icon is the owner's artwork, `assets/rad-icon.png`. `scripts/make-icon.swift` builds the icon set from it: it keeps only the rounded square (the specks in the see-through margin go away), makes the square fully opaque, and scales it to 824 of 1024 px, the macOS app icon grid. `iconutil` turns the set into `assets/AppIcon.icns`; `./scripts/package-app.sh` copies it into the bundle (`codesign --verify --strict` passes).
 
+## Projects bar polish (2026-11-27)
+
+- The header + button is replaced by two buttons at the bottom of the bar: + Project and + Group.
+- Group rows show a storage box icon (Lucide `archive`).
+- Projects inside a group can be reordered with the mouse: a project dropped on another takes its place (before it when it moves up, after it when it moves down); a project from another group joins at that place. A group keeps its dragged order in `projects.json` (`order`); members the order does not list (for example a project added later) follow, by name, so a group that was never reordered stays sorted by name. Groups and projects in no group stay sorted by name. This changes the design's "manual ordering is a non-goal" for projects inside groups, at the owner's request.
+
+| Test | Proves |
+| --- | --- |
+| `dragging_a_project_onto_another_in_its_group_takes_that_place` | Up: before the target; down: after it; onto itself: no change (RED→GREEN) |
+| `a_project_dropped_on_a_row_of_another_group_joins_it_there` | Cross-group drop; a target in no group takes the project out (RED→GREEN) |
+| `a_project_that_joins_a_reordered_group_goes_to_the_end_and_the_order_is_saved` | New members follow the dragged order; the order survives JSON (RED→GREEN) |
+| `sanitize_drops_stale_ids_from_a_group_order` | Stale or duplicate ids leave the order on load (RED→GREEN) |
+
+Manual checks #54 and #55 are not run yet.
+
+### Button hover
+
+In the kit's default theme a ghost button hovers in the accent color (`#f5f5f5` light, half of `#262626` dark), which is almost the Projects bar's background, and a default button hovers in its own color. At start, `config::tune_kit_theme` puts stronger hover colors into the kit's light and dark themes (accent `#e5e5e5` / `#404040`, button hover `#d4d4d4` / `#404040`), so every button and menu item shows a hover background, also after an appearance change. Test: `buttons_and_menus_get_a_visible_hover` (RED→GREEN: with the kit's colors the ghost hover is not visible on the Projects bar). Manual check #56 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#53.
+1. Run the manual checks #27–#56.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

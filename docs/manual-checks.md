@@ -107,6 +107,9 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 51 | With the Terminal view showing a running session, use the + menu, a right-click menu and its Move to Group submenu | Every menu and submenu is fully visible above the terminal surface | Not run yet |
 | 52 | + → New Group… and Rename Group… with an empty name, then only spaces, then a real name | With a blank name the Create/Rename button is disabled, Enter does nothing and the note "The name cannot be empty." shows; with a real name both work | Not run yet |
 | 53 | Open two projects, light and dark; then set `projects_open_mark` in `config.json` and click back into RAD | The ● of open projects in the full list is green and clear on the bar; the new color applies without a restart | Not run yet |
+| 54 | The bottom of the Projects bar: + Project, then + Group | + Project opens the folder picker; + Group opens the name dialog; the header has no + button any more; group rows show a box icon | Not run yet |
+| 55 | In a group, drag a project onto another one above it, then onto one below it, then drag a project from another group onto a row; add a project to the group; quit and reopen | It takes the target's place (before it when moving up, after it when moving down); the project from another group joins at that place; the added project goes to the end; the order is the same after the restart | Not run yet |
+| 56 | Light and dark: hover the title-bar buttons and view tabs, the Browse header buttons (Back, Forward, Definition, References, Settings…), + Project and + Group, a right-click menu and dialog buttons | Every button and menu item gets a clear hover background, also on the Projects bar; it stays after switching the appearance | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

@@ -25,6 +25,7 @@ fn main() {
             let appearance = theme.appearance;
             cx.set_global(theme);
             config::apply_appearance(appearance, None, cx);
+            config::tune_kit_theme(cx);
             app::init(cx);
             app::open_main_window(cx);
             cx.on_app_quit(|_| {

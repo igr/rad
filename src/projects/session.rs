@@ -499,6 +499,18 @@ impl Session {
         }
     }
 
+    /// Drag and drop on a project row (see `ProjectStore::move_to_place_of`).
+    pub fn move_to_place_of(
+        &mut self,
+        dragged: ProjectId,
+        target: ProjectId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.move_to_place_of(dragged, target) {
+            self.changed(cx);
+        }
+    }
+
     pub fn set_folded(&mut self, id: GroupId, folded: bool, cx: &mut Context<Self>) {
         self.store.set_folded(id, folded);
         self.mark_dirty(cx);

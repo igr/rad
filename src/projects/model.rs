@@ -58,6 +58,9 @@ pub struct Group {
     pub name: String,
     #[serde(default)]
     pub folded: bool,
+    /// The projects in the order set by dragging. Members that are not listed follow, by name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<ProjectId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -280,9 +283,19 @@ impl ProjectStore {
 
     /// The projects of `group` (`None`: the projects in no group), sorted by name.
     pub fn projects_in(&self, group: Option<GroupId>) -> Vec<&Project> {
+        let order: &[ProjectId] = group
+            .and_then(|g| self.group(g))
+            .map_or(&[], |g| g.order.as_slice());
+        let place = |p: &Project| order.iter().position(|id| *id == p.id);
         let mut projects: Vec<&Project> =
             self.projects.iter().filter(|p| p.group == group).collect();
-        projects.sort_by(|a, b| by_name(&a.name, &b.name));
+        // The dragged order first, then the members it does not list, by name.
+        projects.sort_by(|a, b| match (place(a), place(b)) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => by_name(&a.name, &b.name),
+        });
         projects
     }
 
@@ -307,7 +320,17 @@ impl ProjectStore {
         self.close_project(id);
         let ix = self.projects.iter().position(|p| p.id == id)?;
         self.ui.projects.remove(&id);
+        self.drop_from_order(id);
         Some(self.projects.remove(ix))
+    }
+
+    /// Takes the project out of its group's dragged order.
+    fn drop_from_order(&mut self, id: ProjectId) {
+        if let Some(group) = self.group_of(id)
+            && let Some(g) = self.groups.iter_mut().find(|g| g.id == group)
+        {
+            g.order.retain(|o| *o != id);
+        }
     }
 
     /// Opens the project (at the end of the open list) and selects it.
@@ -368,6 +391,7 @@ impl ProjectStore {
             id,
             name: name.to_string(),
             folded: false,
+            order: Vec::new(),
         });
         Some(id)
     }
@@ -400,16 +424,44 @@ impl ProjectStore {
     }
 
     pub fn move_to_group(&mut self, project: ProjectId, group: Option<GroupId>) -> bool {
-        if group.is_some_and(|g| self.group(g).is_none()) {
+        if group.is_some_and(|g| self.group(g).is_none()) || self.project(project).is_none() {
             return false;
         }
-        match self.project_mut(project) {
-            Some(p) => {
-                p.group = group;
-                true
-            }
-            None => false,
+        if self.group_of(project) != group {
+            self.drop_from_order(project);
         }
+        if let Some(p) = self.project_mut(project) {
+            p.group = group;
+        }
+        true
+    }
+
+    /// Moves `dragged` to the place of `target`: into the target's group, before the target (or
+    /// after it, when it moves down inside the same group). A target in no group takes `dragged`
+    /// out of its group.
+    pub fn move_to_place_of(&mut self, dragged: ProjectId, target: ProjectId) -> bool {
+        if dragged == target || self.project(dragged).is_none() {
+            return false;
+        }
+        let Some(group) = self.project(target).map(|p| p.group) else {
+            return false;
+        };
+        let Some(group) = group else {
+            return self.move_to_group(dragged, None);
+        };
+        let mut order = ids_of(self.projects_in(Some(group)));
+        let Some(to) = order.iter().position(|id| *id == target) else {
+            return false;
+        };
+        // Inserting at the target's index puts `dragged` before a target it came from below,
+        // and after a target it came from above.
+        order.retain(|id| *id != dragged);
+        order.insert(to, dragged);
+        self.move_to_group(dragged, Some(group));
+        if let Some(g) = self.groups.iter_mut().find(|g| g.id == group) {
+            g.order = order;
+        }
+        true
     }
 
     pub fn set_folded(&mut self, id: GroupId, folded: bool) {
@@ -430,6 +482,13 @@ impl ProjectStore {
             if p.group.is_some_and(|g| !groups.contains(&g)) {
                 p.group = None;
             }
+        }
+        let member_of: std::collections::HashMap<ProjectId, Option<GroupId>> =
+            self.projects.iter().map(|p| (p.id, p.group)).collect();
+        for g in &mut self.groups {
+            let mut seen = HashSet::new();
+            g.order
+                .retain(|id| member_of.get(id) == Some(&Some(g.id)) && seen.insert(*id));
         }
         if !self
             .ui
@@ -623,6 +682,78 @@ mod tests {
         assert_eq!(s.group_of(n), Some(g));
         assert!(s.move_to_group(a, s.group_of(a)));
         assert_eq!(s.group_of(a), Some(g), "a drop on itself changes nothing");
+    }
+
+    #[test]
+    fn dragging_a_project_onto_another_in_its_group_takes_that_place() {
+        let mut s = ProjectStore::default();
+        let g = s.new_group("G").unwrap();
+        let a = s.add_project("/p/Alpha".into(), Some(g));
+        let b = s.add_project("/p/beta".into(), Some(g));
+        let c = s.add_project("/p/gamma".into(), Some(g));
+        assert_eq!(
+            ids(s.projects_in(Some(g))),
+            vec![a, b, c],
+            "by name until reordered"
+        );
+        assert!(s.move_to_place_of(c, a));
+        assert_eq!(
+            ids(s.projects_in(Some(g))),
+            vec![c, a, b],
+            "up: before the target"
+        );
+        assert!(s.move_to_place_of(c, b));
+        assert_eq!(
+            ids(s.projects_in(Some(g))),
+            vec![a, b, c],
+            "down: after the target"
+        );
+        assert!(!s.move_to_place_of(b, b));
+        assert_eq!(ids(s.projects_in(Some(g))), vec![a, b, c]);
+    }
+
+    #[test]
+    fn a_project_dropped_on_a_row_of_another_group_joins_it_there() {
+        let mut s = ProjectStore::default();
+        let g = s.new_group("G").unwrap();
+        let a = s.add_project("/p/a".into(), Some(g));
+        let b = s.add_project("/p/b".into(), Some(g));
+        let x = s.add_project("/p/x".into(), None);
+        assert!(s.move_to_place_of(x, b));
+        assert_eq!(ids(s.projects_in(Some(g))), vec![a, x, b]);
+        assert_eq!(s.group_of(x), Some(g));
+        let n = s.add_project("/p/n".into(), None);
+        assert!(
+            s.move_to_place_of(x, n),
+            "a target in no group takes it out"
+        );
+        assert_eq!(s.group_of(x), None);
+        assert_eq!(ids(s.projects_in(Some(g))), vec![a, b]);
+    }
+
+    #[test]
+    fn a_project_that_joins_a_reordered_group_goes_to_the_end_and_the_order_is_saved() {
+        let mut s = ProjectStore::default();
+        let g = s.new_group("G").unwrap();
+        let b = s.add_project("/p/b".into(), Some(g));
+        let c = s.add_project("/p/c".into(), Some(g));
+        assert!(s.move_to_place_of(c, b));
+        let a = s.add_project("/p/a".into(), None);
+        assert!(s.move_to_group(a, Some(g)));
+        assert_eq!(ids(s.projects_in(Some(g))), vec![c, b, a]);
+        let back: ProjectStore = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(ids(back.projects_in(Some(g))), vec![c, b, a]);
+    }
+
+    #[test]
+    fn sanitize_drops_stale_ids_from_a_group_order() {
+        let mut s = ProjectStore::default();
+        let g = s.new_group("G").unwrap();
+        let a = s.add_project("/p/a".into(), Some(g));
+        let b = s.add_project("/p/b".into(), None);
+        s.groups[0].order = vec![ProjectId::new(), b, a, a];
+        s.sanitize();
+        assert_eq!(s.groups[0].order, vec![a]);
     }
 
     #[test]
