@@ -113,6 +113,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 57 | Open a GitHub workflow (YAML), `package.json`, `Cargo.toml`, `README.md`, a Rust file and a shell script; click outline items | Each outline shows the file's structure (YAML/JSON keys with values, TOML tables, Markdown headings by level, Rust items with members, shell functions); a click selects the item in the editor | Not run yet |
 | 58 | In a Git project: edit a file, create a file, stage a new file, make a merge conflict, then commit | In the Browse tree a changed file is blue, a new file (untracked or staged) green, a conflicted file red; the colors follow each step within a second and go away after the commit; light and dark | Not run yet |
 | 59 | View → Appearance: Light, Dark, System; quit and reopen; open a Java file in Dark | The checkmark follows the choice; Dark is Darcula (gray panels, `#2B2B2B` editor, orange keywords, green strings); `config.json` has the new `theme.appearance`; the choice survives the restart | Not run yet |
+| 60 | In Browse, look at the file tree header; press ⌘⇧F, then click × in the header; click the loupe | The header has only the loupe (no Files or Search buttons); ⌘⇧F (or Edit → Find in Project…) shows the text search with "Find in Project" and × in the header; × goes back to the tree; the loupe opens Go to File | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

@@ -306,7 +306,11 @@ Manual check #57 is not run yet.
 
 Manual checks #58 and #59 are not run yet.
 
+## Browse tree header (2026-11-27)
+
+- The Files and Search buttons above the file tree are gone; the header has only the loupe (Go to File, ⌘P). Find in Project stays on ⌘⇧F and Edit → Find in Project…; while it shows, the header has "Find in Project" and × (back to the tree). UI only, no new test. Manual check #60 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#59.
+1. Run the manual checks #27–#60.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

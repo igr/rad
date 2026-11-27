@@ -1423,21 +1423,7 @@ impl BrowseView {
             .get(&id)
             .map(|p| p.left)
             .unwrap_or(LeftMode::Files);
-        let switch = |label: &'static str, m: LeftMode, cx: &mut Context<Self>| {
-            Button::new(label)
-                .xsmall()
-                .label(label)
-                .when(mode == m, |b| b.primary())
-                .when(mode != m, |b| b.ghost())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    if m == LeftMode::Search {
-                        this.find_in_project(window, cx);
-                    } else if let Some(p) = this.projects.get_mut(&id) {
-                        p.left = m;
-                        cx.notify();
-                    }
-                }))
-        };
+        let searching = mode == LeftMode::Search;
         v_flex()
             .size_full()
             .border_r_1()
@@ -1446,8 +1432,13 @@ impl BrowseView {
                 h_flex()
                     .gap_1()
                     .p_1()
-                    .child(switch("Files", LeftMode::Files, cx))
-                    .child(switch("Search", LeftMode::Search, cx))
+                    .when(searching, |h| {
+                        h.child(
+                            Label::new("Find in Project")
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         Button::new("go-to-file")
@@ -1458,7 +1449,22 @@ impl BrowseView {
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.quick_open(window, cx)),
                             ),
-                    ),
+                    )
+                    .when(searching, |h| {
+                        h.child(
+                            Button::new("close-search")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .tooltip("Back to Files")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(p) = this.projects.get_mut(&id) {
+                                        p.left = LeftMode::Files;
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    }),
             )
             .child(div().flex_1().min_h_0().child(match mode {
                 LeftMode::Files => self.render_tree(id, cx),
