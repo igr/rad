@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 89 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the rename to RAD) |
+| `cargo test --locked` | 92 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after showing the home folder as ~) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -178,7 +178,46 @@ The app is now **RAD** (`dist/RAD.app`, bundle identifier `dev.oblac.rad`). It w
 
 After the merge, the owner's `~/Library/Application Support/VCR` is renamed to `~/Library/Application Support/RAD`. On the first start, RAD copies the workspaces, the last open workspace and the language settings from there into `~/.config/rad`. The repo folder becomes `~/prj/igr/rad`.
 
+## Browse tree chevrons (2026-11-27)
+
+A folder in the Browse file tree always has the same folder icon. A muted chevron before the icon shows the state: `>` when the folder is closed, `V` when it is open. Files and notes have an empty space where the chevron would be, so the icons line up. The unused `FolderOpen` icon is removed from the app assets.
+
+| Test | Proves |
+| --- | --- |
+| `folders_show_their_state_with_a_chevron_and_keep_one_icon` | Closed and open folders get `ChevronRight` and `ChevronDown` with the same `Folder` icon; files and notes get no chevron (RED→GREEN) |
+
+Manual check #38 is not run yet.
+
+## No file-tree stripes (2026-11-27)
+
+The Browse file tree has no stripes now. The `file_list_stripe` theme key is removed. RAD ignores it in an old `config.json` and gives no note.
+
+| Test | Proves |
+| --- | --- |
+| `old_file_list_stripe_entries_are_ignored` | An old `file_list_stripe` entry gives no note, even with a wrong type (RED→GREEN) |
+| `selection_and_hover_stay_visible_on_file_rows_and_the_projects_bar` | Renamed from `selection_and_hover_stay_visible_on_stripes_and_the_projects_bar`; it checks rows without stripes only |
+
+Manual check #34 now expects no stripes.
+
+## Full-width file tree rows (2026-11-27)
+
+A list row is laid out as a root element, and a flex row without a width is only as wide as its content. The stripe wrapper used to stretch each file tree row, so removing it left the hover and the click only on the icon and the name. The row now has the full width (`w_full`), so hover, click and selection cover the whole line. There is no UI test seam: manual check #34.
+
+## Home folder shown as ~ (2026-11-27)
+
+The UI shows a path under the home folder with `~`, for example `~/prj/igr/rad`. This applies to the terminal session line, the Review worktree line, Browse tab tooltips and headers, the Language Settings status lines, notices and error messages. Input fields, saved settings, process arguments and `file://` URLs keep the full path. The helper is `platform::tilde`.
+
+| Test | Proves |
+| --- | --- |
+| `home_folder_is_shown_as_tilde` | The home folder and the paths in it get `~`. A path that only starts with the same letters (`/Users/mel` for the home `/Users/me`) does not change. A home of `/` or an empty home changes nothing (RED→GREEN) |
+
+Manual check #39 is not run yet.
+
+## Outline button (2026-11-27)
+
+In Browse, a button at the right end of the title bar hides and shows the outline, as the Projects button does at the left end. It does the same as ⌘⇧B and View → Toggle Outline. The icon and the tooltip show what a click does. The state is kept per project while RAD runs, as before. There is no UI test seam: manual check #40, not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#37.
+1. Run the manual checks #27–#40.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

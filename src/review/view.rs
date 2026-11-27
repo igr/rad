@@ -906,7 +906,7 @@ impl ReviewView {
             rows.push(Row::Note {
                 text: format!(
                     "{}  ·  projects: {}",
-                    w.info.root.display(),
+                    crate::platform::tilde(&w.info.root),
                     names.join(", ")
                 ),
                 tone: Tone::Muted,

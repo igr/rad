@@ -30,6 +30,7 @@ use crate::app::{
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
+use crate::platform::tilde;
 use crate::workspace::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::workspace::session::{SessionEvent, WorkspaceSession};
 use document::{Content, DocUri};
@@ -159,6 +160,21 @@ impl BrowseView {
 
     pub fn status_summary(&self, cx: &App) -> Option<String> {
         self.language.read(cx).status_summary()
+    }
+
+    /// Whether the selected project shows the outline panel.
+    pub fn outline_shown(&self, cx: &App) -> bool {
+        self.selected(cx)
+            .and_then(|id| self.projects.get(&id))
+            .is_none_or(|p| p.show_outline)
+    }
+
+    pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(p) = self.projects.get_mut(&id) {
+            p.show_outline = !p.show_outline;
+        }
+        cx.notify();
     }
 
     fn selected(&self, cx: &App) -> Option<ProjectId> {
@@ -1089,6 +1105,33 @@ fn apply_reveal(
     });
 }
 
+/// `path` relative to `root`; another path in full, with `~` for the home folder.
+fn path_label(path: &Path, root: &Path) -> String {
+    match path.strip_prefix(root) {
+        Ok(rel) => rel.display().to_string(),
+        Err(_) => tilde(path),
+    }
+}
+
+/// The chevron and the icon at the start of a file tree row.
+fn tree_row_icons(
+    row: &tree::Row,
+) -> (
+    Option<gpui_kit::assets::IconName>,
+    Option<gpui_kit::assets::IconName>,
+) {
+    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
+    if row.note.is_some() {
+        (None, None)
+    } else if !row.entry.is_dir {
+        (None, Some(File))
+    } else if row.expanded {
+        (Some(ChevronDown), Some(Folder))
+    } else {
+        (Some(ChevronRight), Some(Folder))
+    }
+}
+
 impl BrowseView {
     fn render_tree(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = self.projects.get(&id) else {
@@ -1100,7 +1143,6 @@ impl BrowseView {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let colors = crate::config::colors(cx);
-        let stripe = colors.file_list_stripe;
         let row_colors = crate::config::row_colors(cx.theme(), &colors);
         uniform_list("file-tree", rows.len(), move |range, _, _| {
             range
@@ -1110,20 +1152,10 @@ impl BrowseView {
                     let path = row.entry.path.clone();
                     let is_dir = row.entry.is_dir;
                     let is_selected = selected.as_ref() == Some(&path);
-                    let icon = if row.note.is_some() {
-                        None
-                    } else if is_dir {
-                        Some(if row.expanded {
-                            gpui_kit::assets::IconName::FolderOpen
-                        } else {
-                            gpui_kit::assets::IconName::Folder
-                        })
-                    } else {
-                        Some(gpui_kit::assets::IconName::File)
-                    };
-                    // The stripe sits on a wrapper so hover and selection draw over it.
-                    let line = h_flex()
+                    let (chevron, icon) = tree_row_icons(&row);
+                    h_flex()
                         .id(("tree-row", ix))
+                        .w_full()
                         .h(px(22.))
                         .pl(px(8. + row.depth as f32 * 14.))
                         .gap_1()
@@ -1135,6 +1167,10 @@ impl BrowseView {
                         })
                         .when(is_selected, |d| d.bg(row_colors.selected))
                         .when(!is_selected, |d| d.hover(|d| d.bg(row_colors.hover)))
+                        // Rows without a chevron keep its space, so icons and names line up.
+                        .child(div().flex_none().size_3().when_some(chevron, |d, c| {
+                            d.child(Icon::new(c).xsmall().text_color(muted))
+                        }))
                         .when_some(icon, |d, i| d.child(Icon::new(i).xsmall()))
                         .child(match &row.note {
                             Some(n) => Label::new(n.clone())
@@ -1174,10 +1210,7 @@ impl BrowseView {
                                     }
                                 });
                             })
-                        });
-                    div()
-                        .when_some(stripe.filter(|_| ix % 2 == 1), |d, s| d.bg(s))
-                        .child(line)
+                        })
                 })
                 .collect::<Vec<_>>()
         })
@@ -1254,12 +1287,7 @@ impl BrowseView {
                         range
                             .map(|ix| {
                                 let m = results[ix].clone();
-                                let rel = m
-                                    .path
-                                    .strip_prefix(&root)
-                                    .unwrap_or(&m.path)
-                                    .display()
-                                    .to_string();
+                                let rel = path_label(&m.path, &root);
                                 let view = view.clone();
                                 v_flex()
                                     .id(("search-row", ix))
@@ -1368,9 +1396,9 @@ impl BrowseView {
             );
             let title = tab.uri.file_name();
             let tooltip = match &tab.uri {
-                DocUri::File(path) => path.display().to_string(),
+                DocUri::File(path) => tilde(path),
                 DocUri::Git { worktree, path, .. } => {
-                    format!("{} in {}", path.display(), worktree.display())
+                    format!("{} in {}", path.display(), tilde(worktree))
                 }
                 DocUri::Virtual(s) => s.clone(),
             };
@@ -1440,18 +1468,10 @@ impl BrowseView {
         let message = entry.and_then(|e| e.content.describe());
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
         let header = match &tab.uri {
-            DocUri::File(path) => {
-                let root = self
-                    .session
-                    .read(cx)
-                    .workspace
-                    .project(id)
-                    .map(|p| p.root.clone());
-                root.and_then(|r| path.strip_prefix(&r).ok().map(Path::to_path_buf))
-                    .unwrap_or_else(|| path.clone())
-                    .display()
-                    .to_string()
-            }
+            DocUri::File(path) => match self.session.read(cx).workspace.project(id) {
+                Some(p) => path_label(path, &p.root),
+                None => tilde(path),
+            },
             DocUri::Git {
                 rev,
                 path,
@@ -1466,7 +1486,7 @@ impl BrowseView {
                     document::GitRev::Base => "merge base",
                 },
                 &blob[..blob.len().min(10)],
-                worktree.display()
+                tilde(worktree)
             ),
             DocUri::Virtual(s) => format!(
                 "{} — read-only dependency source",
@@ -1698,11 +1718,7 @@ impl BrowseView {
         let mut rows: Vec<(Option<DocUri>, String, Option<NavTarget>)> = Vec::new();
         for (uri, targets) in &r.groups {
             let label = match uri {
-                DocUri::File(path) => path
-                    .strip_prefix(&root)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string(),
+                DocUri::File(path) => path_label(path, &root),
                 other => other.file_name(),
             };
             let scope = targets
@@ -1866,7 +1882,7 @@ impl Render for BrowseView {
                 .read(cx)
                 .workspace
                 .project(id)
-                .map(|p| p.root.display().to_string())
+                .map(|p| tilde(&p.root))
                 .unwrap_or_default();
             return v_flex()
                 .size_full()
@@ -1943,12 +1959,7 @@ impl Render for BrowseView {
                 }
             }))
             .on_action(cx.listener(Self::find_references))
-            .on_action(cx.listener(move |this, _: &ToggleOutline, _, cx| {
-                if let Some(p) = this.projects.get_mut(&id) {
-                    p.show_outline = !p.show_outline;
-                }
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
                     .update(cx, |l, cx| l.restart_for_project(id, cx));
@@ -1959,7 +1970,7 @@ impl Render for BrowseView {
             }))
             .on_action(cx.listener(move |this, _: &ShowLanguageLog, window, cx| {
                 let log = this.language.read(cx).log_path();
-                window.push_notification(format!("Language server logs: {}", log.display()), cx);
+                window.push_notification(format!("Language server logs: {}", tilde(&log)), cx);
                 cx.open_url(&format!("file://{}", log.display()));
             }))
             .child(layout)
@@ -1972,7 +1983,40 @@ fn _unused(_: PathBuf) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{NavReplyAction, nav_reply_action};
+    use super::tree::{Entry, Row};
+    use super::{NavReplyAction, nav_reply_action, tree_row_icons};
+    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
+    use std::path::PathBuf;
+
+    fn row(is_dir: bool, expanded: bool, note: Option<&str>) -> Row {
+        Row {
+            depth: 1,
+            entry: Entry {
+                name: "src".into(),
+                path: PathBuf::from("/p/src"),
+                is_dir,
+            },
+            expanded,
+            note: note.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn folders_show_their_state_with_a_chevron_and_keep_one_icon() {
+        assert_eq!(
+            tree_row_icons(&row(true, false, None)),
+            (Some(ChevronRight), Some(Folder))
+        );
+        assert_eq!(
+            tree_row_icons(&row(true, true, None)),
+            (Some(ChevronDown), Some(Folder))
+        );
+        assert_eq!(tree_row_icons(&row(false, false, None)), (None, Some(File)));
+        assert_eq!(
+            tree_row_icons(&row(false, false, Some("Loading…"))),
+            (None, None)
+        );
+    }
 
     #[test]
     fn late_navigation_replies_never_take_over_another_context() {

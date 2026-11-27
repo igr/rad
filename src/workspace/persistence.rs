@@ -45,8 +45,8 @@ pub fn copy_legacy(old: &Path, new: &Path) -> Vec<String> {
         if let Err(e) = result {
             notes.push(format!(
                 "Could not copy {} to {}: {e}",
-                from.display(),
-                to.display()
+                crate::platform::tilde(from),
+                crate::platform::tilde(to)
             ));
         }
     };

@@ -155,7 +155,7 @@ impl WorkspaceSession {
                 Err(LoadError::Missing) => {}
                 Err(e) => notices.push(format!(
                     "Could not open the last workspace ({}): {e}. It was left unchanged.",
-                    path.display()
+                    platform::tilde(&path)
                 )),
             }
         }

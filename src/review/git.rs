@@ -123,7 +123,7 @@ impl PrivateIndex {
         match std::fs::copy(&real, private.path()) {
             // No index yet (nothing staged in a new repository) reads as an empty one.
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(anyhow!(e).context(format!("cannot copy {}", real.display())))
+                Err(anyhow!(e).context(format!("cannot copy {}", crate::platform::tilde(&real))))
             }
             _ => Ok(private),
         }
@@ -211,7 +211,7 @@ pub(crate) const PATCH_FLAGS: [&str; 7] = [
 /// Finds the Git worktree containing `path`. `Ok(None)` means "not inside a Git checkout".
 pub fn discover(path: &Path) -> Result<Option<WorktreeInfo>> {
     if !path.is_dir() {
-        bail!("{} is not a directory", path.display());
+        bail!("{} is not a directory", crate::platform::tilde(path));
     }
     let out = run(
         path,

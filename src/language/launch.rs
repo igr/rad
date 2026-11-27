@@ -105,10 +105,15 @@ pub fn launch_plan(
                 Some(m) => {
                     return Err(format!(
                         "JDT LS needs Java {JDT_MIN_JAVA} or newer to run; {} is Java {m}.",
-                        java_home.display()
+                        crate::platform::tilde(&java_home)
                     ));
                 }
-                None => return Err(format!("{} is not a JDK home.", java_home.display())),
+                None => {
+                    return Err(format!(
+                        "{} is not a JDK home.",
+                        crate::platform::tilde(&java_home)
+                    ));
+                }
             }
             env.push(("JAVA_HOME".into(), java_home.into_os_string()));
             // Also through the JVM itself, in case the chosen launcher ignores --jvm-arg.
@@ -229,7 +234,7 @@ pub fn diagnose_exit(backend: Backend, state_dir: &Path) -> Option<String> {
             if text.contains("osgi.ee") && text.contains("JavaSE") {
                 return Some(format!(
                     "JDT LS could not start on this Java runtime; it needs Java {JDT_MIN_JAVA} or newer. Log: {}",
-                    logs.last()?.display()
+                    crate::platform::tilde(logs.last()?)
                 ));
             }
             None

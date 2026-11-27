@@ -231,7 +231,7 @@ impl LanguageManager {
             crate::config::update_language_servers(&config_dir, change).map_err(|e| {
                 format!(
                     "Could not save {}: {e}",
-                    settings::settings_path(&config_dir).display()
+                    crate::platform::tilde(&settings::settings_path(&config_dir))
                 )
             })?;
         self.apply_settings(Some(settings), None, cx);
@@ -1215,7 +1215,7 @@ fn spawn_process(
         .create(true)
         .append(true)
         .open(&log_file)
-        .map_err(|e| format!("cannot open log {}: {e}", log_file.display()))?;
+        .map_err(|e| format!("cannot open log {}: {e}", crate::platform::tilde(&log_file)))?;
     let mut command = plan.command();
     command
         .stdin(Stdio::piped())
@@ -1228,9 +1228,12 @@ fn spawn_process(
         plan.args,
         key.build.root.display()
     );
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", plan.program.display()))?;
+    let mut child = command.spawn().map_err(|e| {
+        format!(
+            "cannot start {}: {e}",
+            crate::platform::tilde(&plan.program)
+        )
+    })?;
     let stdout = child.stdout.take().ok_or("no stdout")?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     // Registered at once, so every quit path can stop it even if the UI side never sees it.

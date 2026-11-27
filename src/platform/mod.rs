@@ -63,7 +63,7 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
         Err(e) => {
             return LoginEnvironment {
                 vars: BTreeMap::new(),
-                error: Some(format!("cannot start {}: {e}", shell.display())),
+                error: Some(format!("cannot start {}: {e}", tilde(shell))),
             };
         }
     };
@@ -89,7 +89,7 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
                     vars: BTreeMap::new(),
                     error: Some(format!(
                         "{} did not report its environment within {}s",
-                        shell.display(),
+                        tilde(shell),
                         timeout.as_secs()
                     )),
                 };
@@ -148,9 +148,42 @@ pub fn find_executable(name: &str, dirs: &[PathBuf], cwd: &Path) -> Option<PathB
         .find(|candidate| is_executable(candidate))
 }
 
+/// `path` for display, with the home folder shown as `~`.
+pub fn tilde(path: &Path) -> String {
+    match std::env::var_os("HOME") {
+        Some(home) => tilde_in(path, Path::new(&home)),
+        None => path.display().to_string(),
+    }
+}
+
+fn tilde_in(path: &Path, home: &Path) -> String {
+    // A home of "/" or "" would match every path.
+    if home.parent().is_none() {
+        return path.display().to_string();
+    }
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_folder_is_shown_as_tilde() {
+        let home = Path::new("/Users/me");
+        let shown = |path: &str, home: &str| tilde_in(Path::new(path), Path::new(home));
+        assert_eq!(tilde_in(Path::new("/Users/me/prj/rad"), home), "~/prj/rad");
+        assert_eq!(tilde_in(home, home), "~");
+        assert_eq!(shown("/Users/me/x", "/Users/me/"), "~/x");
+        assert_eq!(shown("/Users/mel/x", "/Users/me"), "/Users/mel/x");
+        assert_eq!(shown("/opt/tools", "/Users/me"), "/opt/tools");
+        assert_eq!(shown("/Users/me/x", "/"), "/Users/me/x");
+        assert_eq!(shown("/Users/me/x", ""), "/Users/me/x");
+    }
 
     #[test]
     fn parses_env0_with_leading_noise_and_multiline_values() {

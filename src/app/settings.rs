@@ -152,7 +152,7 @@ impl LanguageSettingsView {
             .map(|e| e.path_dirs())
             .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());
         let status = |cmd: &ServerCommand| match resolve(cmd, &dirs) {
-            Ok(p) => (format!("Found: {}", p.display()), true),
+            Ok(p) => (format!("Found: {}", platform::tilde(&p)), true),
             Err(e) => (e, false),
         };
         self.java_status = status(&s.java);
@@ -160,7 +160,7 @@ impl LanguageSettingsView {
         self.java_runtime = match &s.java.java_home {
             None => match &self.auto_java {
                 None => ("Looking for Java 25 or newer…".into(), true),
-                Some(Some(h)) => (format!("Automatic: {}", h.display()), true),
+                Some(Some(h)) => (format!("Automatic: {}", platform::tilde(h)), true),
                 Some(None) => (
                     format!("No Java {JDT_MIN_JAVA}+ found. Install one or enter its home."),
                     false,

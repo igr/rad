@@ -71,6 +71,10 @@ pub fn resolve(cmd: &ServerCommand, dirs: &[PathBuf]) -> Result<PathBuf, String>
     } else {
         cmd.command.clone()
     };
-    platform::find_executable(&expanded, dirs, Path::new("/"))
-        .ok_or_else(|| format!("“{}” was not found", cmd.command))
+    platform::find_executable(&expanded, dirs, Path::new("/")).ok_or_else(|| {
+        format!(
+            "“{}” was not found",
+            platform::tilde(Path::new(&cmd.command))
+        )
+    })
 }

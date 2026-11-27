@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::language::settings::LanguageSettings;
+use crate::platform::tilde;
 use crate::workspace::persistence::write_atomic;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
@@ -63,23 +64,19 @@ pub struct Palette {
     pub projects_background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projects_active: Option<String>,
-    /// `Some(None)` (`null` in the file) turns the stripes off.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub file_list_stripe: Option<Option<String>>,
 }
 
 impl Palette {
     /// The built-in colors of the light or the dark appearance.
     pub fn defaults(dark: bool) -> Self {
-        let [background, active, stripe] = if dark {
-            ["#18181b", "#1e3a5f", "#ffffff0d"]
+        let [background, active] = if dark {
+            ["#18181b", "#1e3a5f"]
         } else {
-            ["#f3f4f6", "#dbeafe", "#0000000a"]
+            ["#f3f4f6", "#dbeafe"]
         };
         Self {
             projects_background: Some(background.into()),
             projects_active: Some(active.into()),
-            file_list_stripe: Some(Some(stripe.into())),
         }
     }
 }
@@ -127,7 +124,7 @@ pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
             Ok(value) => from_value(&value),
             Err(e) => unused(format!(
                 "{} {e}; using defaults without changing it.",
-                path.display()
+                tilde(&path)
             )),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -142,7 +139,7 @@ pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
                 .map_err(io::Error::other)
                 .and_then(|json| write_atomic(&path, &json))
                 .err()
-                .map(|e| format!("Could not write {}: {e}", path.display()));
+                .map(|e| format!("Could not write {}: {e}", tilde(&path)));
             let notes = Notes {
                 file,
                 ..Notes::default()
@@ -151,7 +148,7 @@ pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
         }
         Err(e) => unused(format!(
             "Could not read {}: {e}; using defaults.",
-            path.display()
+            tilde(&path)
         )),
     }
 }
@@ -166,7 +163,7 @@ pub fn update_language_servers(
     let path = config_path(dir);
     let mut value = match fs::read(&path) {
         Ok(bytes) => read_value(&bytes)
-            .map_err(|e| io::Error::other(format!("{} {e}; it was not changed", path.display())))?,
+            .map_err(|e| io::Error::other(format!("{} {e}; it was not changed", tilde(&path))))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             serde_json::to_value(AppConfig::default()).map_err(io::Error::other)?
         }
@@ -267,7 +264,6 @@ fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> 
     Palette {
         projects_background: read("projects_background").flatten(),
         projects_active: read("projects_active").flatten(),
-        file_list_stripe: read("file_list_stripe"),
     }
 }
 
@@ -279,7 +275,6 @@ fn legacy_servers(path: &Path) -> Option<LanguageSettings> {
 pub struct Colors {
     pub projects_background: Hsla,
     pub projects_active: Hsla,
-    pub file_list_stripe: Option<Hsla>,
 }
 
 /// The colors of one appearance. A bad value uses that key's default and gives a note.
@@ -298,7 +293,6 @@ pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
             None => default,
         }
     };
-    let default_stripe = defaults.file_list_stripe.clone().flatten();
     let projects_background = color(
         "projects_background",
         palette.projects_background.as_ref(),
@@ -309,15 +303,9 @@ pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
         palette.projects_active.as_ref(),
         defaults.projects_active.as_ref(),
     );
-    let file_list_stripe = match &palette.file_list_stripe {
-        Some(None) => None,
-        Some(Some(v)) => color("file_list_stripe", Some(v), default_stripe.as_ref()),
-        None => color("file_list_stripe", None, default_stripe.as_ref()),
-    };
     let colors = Colors {
         projects_background: projects_background.expect("default exists"),
         projects_active: projects_active.expect("default exists"),
-        file_list_stripe,
     };
     (colors, notes)
 }
@@ -356,7 +344,7 @@ pub fn colors(cx: &gpui_kit::App) -> Colors {
     }
 }
 
-/// Colors drawn over a file-tree row (stripe or not) and over the Projects bar.
+/// Colors drawn over a file-tree row and over the Projects bar.
 #[derive(Clone, Copy, Debug)]
 pub struct RowColors {
     pub selected: Hsla,
@@ -366,7 +354,7 @@ pub struct RowColors {
 }
 
 /// Selection uses the kit's list selection (tinted, with a border), hover a faint overlay of the
-/// text color: both stay visible on plain and striped rows.
+/// text color.
 pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> RowColors {
     RowColors {
         selected: kit.list_active,
@@ -465,7 +453,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             config_path(dir.path()),
-            r##"{"schema_version":1,"theme":{"appearance":"dark","light":{"projects_active":"#ff0000","file_list_stripe":null}}}"##,
+            r##"{"schema_version":1,"theme":{"appearance":"dark","light":{"projects_active":"#ff0000"}}}"##,
         )
         .unwrap();
         update_language_servers(dir.path(), |s| s.java.command = "/opt/jdtls".into()).unwrap();
@@ -476,7 +464,6 @@ mod tests {
             config.theme.light.projects_active.as_deref(),
             Some("#ff0000")
         );
-        assert_eq!(config.theme.light.file_list_stripe, Some(None));
         assert_eq!(config.theme.light.projects_background, None);
     }
 
@@ -500,23 +487,14 @@ mod tests {
     }
 
     #[test]
-    fn selection_and_hover_stay_visible_on_stripes_and_the_projects_bar() {
+    fn selection_and_hover_stay_visible_on_file_rows_and_the_projects_bar() {
         use gpui_kit::component::ThemeColor;
         for (kit, dark) in [(ThemeColor::light(), false), (ThemeColor::dark(), true)] {
             let (colors, _) = resolve(&Palette::defaults(dark), dark);
             let rows = row_colors(&kit, &colors);
-            let plain = gpui_kit::Rgba::from(kit.background);
-            let striped = over(colors.file_list_stripe.unwrap(), plain);
-            for (name, base) in [("plain", plain), ("striped", striped)] {
-                assert!(
-                    visible_on(rows.selected, base),
-                    "selection on {name} row, dark={dark}"
-                );
-                assert!(
-                    visible_on(rows.hover, base),
-                    "hover on {name} row, dark={dark}"
-                );
-            }
+            let row = gpui_kit::Rgba::from(kit.background);
+            assert!(visible_on(rows.selected, row), "selection, dark={dark}");
+            assert!(visible_on(rows.hover, row), "hover, dark={dark}");
             let bar = gpui_kit::Rgba::from(colors.projects_background);
             assert!(
                 visible_on(colors.projects_active, bar),
@@ -535,7 +513,7 @@ mod tests {
         fs::write(
             config_path(dir.path()),
             r##"{"language_servers":{"kotlin":{"command":"/my/kls"}},
-                "theme":{"appearance":"Dark","light":{"projects_active":"#ff0000","file_list_stripe":false,"projects_background":7}}}"##,
+                "theme":{"appearance":"Dark","light":{"projects_active":"#ff0000","projects_background":7}}}"##,
         )
         .unwrap();
         let (config, notes) = load(dir.path(), dir.path());
@@ -547,12 +525,23 @@ mod tests {
             config.theme.light.projects_active.as_deref(),
             Some("#ff0000")
         );
-        assert_eq!(config.theme.light.file_list_stripe, None);
         assert_eq!(config.theme.light.projects_background, None);
         let all = notes.theme.join("\n");
-        for key in ["appearance", "file_list_stripe", "projects_background"] {
+        for key in ["appearance", "projects_background"] {
             assert!(all.contains(key), "{key} missing in: {all}");
         }
+    }
+
+    #[test]
+    fn old_file_list_stripe_entries_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"theme":{"light":{"file_list_stripe":false},"dark":{"file_list_stripe":"#ffffff0d"}}}"##,
+        )
+        .unwrap();
+        let (_, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
     }
 
     #[test]
@@ -561,7 +550,7 @@ mod tests {
         fs::write(
             config_path(dir.path()),
             r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"old","args":["-Xmx4G"]}},
-                "theme":{"light":{"file_list_stripe":false}}}"##,
+                "theme":{"light":{"projects_active":false}}}"##,
         )
         .unwrap();
         let saved =
@@ -572,7 +561,7 @@ mod tests {
             serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
         assert_eq!(raw["$comment"], "mine");
         assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-Xmx4G");
-        assert_eq!(raw["theme"]["light"]["file_list_stripe"], false);
+        assert_eq!(raw["theme"]["light"]["projects_active"], false);
     }
 
     #[test]
@@ -581,19 +570,16 @@ mod tests {
         let p = Palette {
             projects_background: Some("#zzzzzz".into()),
             projects_active: None,
-            file_list_stripe: Some(None),
         };
         let (c, notes) = resolve(&p, false);
         assert_eq!(c.projects_background, color("#f3f4f6"));
         assert_eq!(c.projects_active, color("#dbeafe"));
-        assert_eq!(c.file_list_stripe, None);
         assert_eq!(notes.len(), 1, "{notes:?}");
         assert!(notes[0].contains("projects_background"), "{notes:?}");
 
         let (c, notes) = resolve(&Palette::default(), true);
         assert!(notes.is_empty());
         assert_eq!(c.projects_active, color("#1e3a5f"));
-        assert_eq!(c.file_list_stripe, Some(color("#ffffff0d")));
 
         let mine = Palette {
             projects_active: Some("#ff000080".into()),

@@ -65,10 +65,28 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 | --- | --- | --- | --- |
 | 32 | Hide and show the Projects bar with the title-bar button, View → Toggle Projects and ⌃⌘S, in Browse (file tree scrolled down), Terminal (a shell running) and Review; quit and reopen while hidden | The bar hides and shows; the file tree keeps its scroll position; the terminal surface follows the new layout; the bar stays hidden after reopen; when shown again it has its old width | Not run yet |
 | 33 | Select projects in the Projects bar, light and dark | The active project has a clear blue background; other rows highlight on hover only | Not run yet |
-| 34 | Browse file tree with many rows, light and dark; select a file on a striped row and on a plain row | Every second row has a soft background; the selected row (blue tint and border) and the hovered row are clear on both kinds of rows | Not run yet |
-| 35 | Edit `config.json` while RAD runs (another `projects_active`, `file_list_stripe: null`, `appearance: dark`, an `args` entry for a language server), then click back into RAD; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
-| 36 | Put an invalid color, then `"file_list_stripe": false`, then invalid JSON into `config.json`, each time clicking back into RAD (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and RAD uses the defaults; the file is never changed | Not run yet |
+| 34 | Browse file tree with many rows, light and dark; select a file, then hover other rows, also to the right of a short name, and click there | No row has a stripe; the selected row (blue tint and border) and the hovered row are clear and fill the full width; a click to the right of a name opens the file or toggles the folder | Not run yet |
+| 35 | Edit `config.json` while RAD runs (another `projects_active`, `appearance: dark`, an `args` entry for a language server), then click back into RAD; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
+| 36 | Put an invalid color, then `"projects_active": false`, then invalid JSON into `config.json`, each time clicking back into RAD (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and RAD uses the defaults; the file is never changed | Not run yet |
 | 37 | First start with an empty config folder (`RAD_CONFIG_DIR=<new dir>`) and, in the data folder (`RAD_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace opens; `config.json` has the old language servers; the old files are still there | Not run yet |
+
+## Browse tree chevrons (added 2026-11-27, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 38 | Browse file tree, light and dark: expand and collapse folders at three depths; select and hover folder rows | A closed folder shows `>` and an open folder shows `V`, both before the same folder icon; files have no chevron; at each depth the file and folder icons line up; the muted chevron is clear on hovered and selected rows | Not run yet |
+
+## Home folder shown as ~ (added 2026-11-27, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 39 | With a project under the home folder: start a terminal session; open Review; hover a Browse tab; open Language Settings; use Language → Show Language Log | The terminal line, the Review worktree line, the tab tooltip, the "Found:" and "Automatic:" lines and the log notice show `~/…`, not `/Users/<name>/…`; input fields still show full paths; the log folder opens | Not run yet |
+
+## Outline button (added 2026-11-27, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 40 | In Browse, click the button at the right end of the title bar, then press ⌘⇧B; select another project; switch to Terminal and Review | The outline hides and shows; the icon and the tooltip (Hide/Show Outline) follow the state, also after ⌘⇧B; each project keeps its own state; Terminal and Review have no outline button | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

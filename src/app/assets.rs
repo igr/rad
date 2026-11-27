@@ -6,7 +6,6 @@ gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
         Folder,
-        FolderOpen,
         FolderGit2,
         FolderX,
         File,

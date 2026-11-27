@@ -18,7 +18,8 @@ pub struct StateLock {
 }
 
 fn try_lock(dir: &Path) -> Result<Option<StateLock>, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create {}: {e}", crate::platform::tilde(dir)))?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -407,7 +407,7 @@ impl RadWindow {
             }
             for (path, err) in &failed {
                 body = body.child(
-                    Label::new(format!("{}: {err}", path.display()))
+                    Label::new(format!("{}: {err}", crate::platform::tilde(path)))
                         .text_xs()
                         .text_color(cx.theme().danger),
                 );
@@ -700,6 +700,8 @@ impl RadWindow {
         };
         let status = self.browse.read(cx).status_summary(cx);
         let projects_shown = ws.workspace.ui.sidebar_visible;
+        let outline_button = view == ViewKind::Browse && project.is_some();
+        let outline_shown = self.browse.read(cx).outline_shown(cx);
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -770,7 +772,27 @@ impl RadWindow {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.session.update(cx, |s, cx| s.request_refresh(cx))
                         })),
-                ),
+                )
+                .when(outline_button, |h| {
+                    h.child(
+                        Button::new("toggle-outline")
+                            .xsmall()
+                            .ghost()
+                            .icon(if outline_shown {
+                                IconName::PanelRightClose
+                            } else {
+                                IconName::PanelRightOpen
+                            })
+                            .tooltip(if outline_shown {
+                                "Hide Outline (⌘⇧B)"
+                            } else {
+                                "Show Outline (⌘⇧B)"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.browse.update(cx, |b, cx| b.toggle_outline(cx))
+                            })),
+                    )
+                }),
         )
     }
 }

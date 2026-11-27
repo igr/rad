@@ -1,6 +1,6 @@
 //! Workspace-owned terminal sessions and the Terminal view.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -220,7 +220,7 @@ impl TerminalPanel {
         if !project.root.is_dir() {
             return Err(format!(
                 "Cannot start a terminal: {} is missing.",
-                project.root.display()
+                platform::tilde(&project.root)
             ));
         }
         let id = TerminalSessionId(self.next_id);
@@ -242,7 +242,7 @@ impl TerminalPanel {
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "shell".into());
-                let label = shell.display().to_string();
+                let label = platform::tilde(&shell);
                 (LaunchSpec::LoginShell { shell }, name, label, None)
             }
             Some(cfg) => {
@@ -260,8 +260,8 @@ impl TerminalPanel {
                 let exe = platform::find_executable(&cfg.executable, &dirs, &cwd).ok_or_else(|| {
                     format!(
                         "Command not found: {}. Set an absolute path in the launch settings. Searched: {}",
-                        cfg.executable,
-                        dirs.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(":")
+                        platform::tilde(Path::new(&cfg.executable)),
+                        dirs.iter().map(|d| platform::tilde(d)).collect::<Vec<_>>().join(":")
                     )
                 })?;
                 let mut vars = cfg.env.clone();
@@ -272,7 +272,7 @@ impl TerminalPanel {
                 std::fs::create_dir_all(&self.status_dir).map_err(|e| e.to_string())?;
                 let status = self.status_dir.join(format!("session-{}.status", id.0));
                 let _ = std::fs::remove_file(&status);
-                let mut label = vec![exe.display().to_string()];
+                let mut label = vec![platform::tilde(&exe)];
                 label.extend(cfg.args.iter().cloned());
                 (
                     LaunchSpec::Program {
@@ -448,7 +448,11 @@ impl TerminalPanel {
                         .small()
                         .icon(Icon::new(gpui_kit::assets::IconName::Play))
                         .label(cfg.name.clone())
-                        .tooltip(format!("{} {}", cfg.executable, cfg.args.join(" ")))
+                        .tooltip(format!(
+                            "{} {}",
+                            platform::tilde(Path::new(&cfg.executable)),
+                            cfg.args.join(" ")
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.start(project_id, Some(cfg.clone()), window, cx)
                         })),
@@ -564,11 +568,15 @@ impl Render for TerminalPanel {
                             .font_semibold(),
                     )
                     .child(
-                        Label::new(format!("{}  ·  {}", s.cwd.display(), s.command_label))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .flex_1()
-                            .truncate(),
+                        Label::new(format!(
+                            "{}  ·  {}",
+                            platform::tilde(&s.cwd),
+                            s.command_label
+                        ))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .flex_1()
+                        .truncate(),
                     )
                     .child(match &s.state {
                         SessionState::Running => Label::new("Running")

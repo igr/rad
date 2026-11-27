@@ -88,8 +88,8 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   },
   "theme": {
     "appearance": "system",
-    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "file_list_stripe": "#0000000a" },
-    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f", "file_list_stripe": "#ffffff0d" }
+    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe" },
+    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f" }
   }
 }
 ```
@@ -99,9 +99,8 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `theme.appearance` | `system` (follow macOS), `light` or `dark` |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
-| `file_list_stripe` | Background of every second row in the Browse file tree; `null` turns stripes off |
 
-Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null` for the two Projects colors, uses the default. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
+Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null`, uses the default. RAD ignores keys it does not know, such as `file_list_stripe` from older versions. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 
 ## 5 Terminal notes
 
