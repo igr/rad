@@ -53,7 +53,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
-| Git writes (stage, commit, …) | Unsupported by design |
+| Stage and Commit of checked files (Uncommitted mode) | Verified headless (temporary repositories: new, changed, deleted and renamed files, a rejecting hook, a locked index, a first commit); GUI unverified |
+| Other Git writes (unstage, discard, checkout, merge, push) | Unsupported by design |
 
 ## Terminal
 

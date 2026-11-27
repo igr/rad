@@ -34,7 +34,7 @@ The first release supports one active workspace window with multiple explicitly 
 | Workspace | Create, name, save, reopen, add/remove projects, and select a project |
 | Browse | File tree, filename search, text search, read-only code display, Java/Kotlin highlighting, class/function outline, Go to Definition, Find References, and Back/Forward history |
 | Terminal | Embedded interactive terminal, user shell, existing AI CLI, multiple sessions, correct project context, resize, clipboard, scrollback, and persistent running sessions when views change |
-| Review | Read-only staged, unstaged, and untracked changes, grouped by worktree, readable diffs, metadata changes, and navigation into source |
+| Review | Staged, unstaged, and untracked changes, grouped by worktree, readable diffs, metadata changes, navigation into source, and Stage and Commit of the files the owner checks |
 | Integration | External edits refresh code, language services, and review without restarting VCR |
 | Delivery | Reproducible macOS build, local `.app` packaging, setup instructions, and verified acceptance evidence |
 
@@ -45,7 +45,7 @@ Start with standard Java Maven projects, Kotlin/JVM Gradle projects, and a mixed
 Do not include these in the initial implementation unless needed to fix a concrete acceptance failure:
 
 - Editing source, refactoring, formatting, completion, debugging, or a build/run dashboard.
-- Git writes such as stage, unstage, commit, discard, checkout, merge, or push.
+- Git writes such as unstage, discard, checkout, merge, or push. (Stage and Commit of checked files were added on 2026-11-27.)
 - Pull-request hosting integrations, review comments, or Git history exploration.
 - A custom AI chat interface, model API integration, or parsing terminal output into assistant messages.
 - Automatic worktree creation, agent orchestration, or claims that a diff belongs exclusively to one AI task.
@@ -53,7 +53,7 @@ Do not include these in the initial implementation unless needed to fix a concre
 - Cross-platform releases, multiple simultaneous workspace windows, plugin systems, automatic updaters, or a theme marketplace.
 - Guaranteed semantic relationships between unrelated repositories merely because they are in the same workspace.
 
-VCR's Browse and Review features are read-only. Programs that the user runs in Terminal retain their normal ability to modify the selected project's files.
+VCR's Browse feature is read-only. Review only writes to Git when the owner clicks Stage or Commit for the files they checked. Programs that the user runs in Terminal retain their normal ability to modify the selected project's files.
 
 ## 3 Technology choices and dependency gate
 

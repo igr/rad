@@ -1,0 +1,323 @@
+//! Review's Git writes: Stage and Commit of the files the owner checked.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+
+use anyhow::{Result, bail};
+
+use super::git;
+use super::status::GitPath;
+
+/// True for an empty message or one with only whitespace.
+pub fn is_blank(message: &str) -> bool {
+    message.trim().is_empty()
+}
+
+/// `git add --all -- <add>`: each file as it is on disk, new and deleted files too.
+pub fn stage(worktree: &Path, add: &[GitPath]) -> Result<()> {
+    if add.is_empty() {
+        bail!("No files are checked.");
+    }
+    run(worktree, &["add", "--all"], add)?;
+    Ok(())
+}
+
+/// Stages `add`, then commits exactly `paths` (`git commit --only`): other staged files stay
+/// staged. Returns the short id of the new commit.
+///
+/// A path in `paths` but not in `add` is a deletion (a staged deletion or the old name of a
+/// rename). Git takes a path that is on disk as it is now, so such a path on disk is refused.
+pub fn commit(
+    worktree: &Path,
+    add: &[GitPath],
+    paths: &[GitPath],
+    message: &str,
+) -> Result<String> {
+    if paths.is_empty() {
+        bail!("No files are checked.");
+    }
+    if is_blank(message) {
+        bail!("The commit message is empty.");
+    }
+    let added: HashSet<&GitPath> = add.iter().collect();
+    for path in paths.iter().filter(|p| !added.contains(p)) {
+        if worktree
+            .join(OsStr::from_bytes(&path.0))
+            .symlink_metadata()
+            .is_ok()
+        {
+            bail!(
+                "\"{}\" is still on disk, so Git would commit it as it is now, not its deletion. \
+                 Commit this change in the Terminal.",
+                path.display()
+            );
+        }
+    }
+    if !add.is_empty() {
+        run(worktree, &["add", "--all"], add)?;
+    }
+    run(worktree, &["commit", "--only", "-m", message], paths)?;
+    Ok(run(worktree, &["rev-parse", "--short", "HEAD"], &[])?
+        .trim()
+        .to_string())
+}
+
+/// Runs Git with `args`, then `--` and `paths`. A failure carries Git's own message.
+fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
+    let mut all: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+    if !paths.is_empty() {
+        all.push(OsStr::new("--"));
+        all.extend(paths.iter().map(|p| OsStr::from_bytes(&p.0)));
+    }
+    let out = git::run(worktree, &all, 1024 * 1024)?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if out.code != Some(0) {
+        let text = match out.stderr.trim() {
+            "" => stdout.trim(),
+            stderr => stderr,
+        };
+        bail!("{text}");
+    }
+    Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Output};
+
+    use super::*;
+    use crate::review::git::{self, Category};
+    use crate::review::model::changes;
+    use crate::review::status::GitPath;
+
+    /// Setup Git calls: no user or system config.
+    fn setup(dir: &Path, args: &[&str]) -> Output {
+        Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let out = setup(dir, args);
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn git_fails(dir: &Path, args: &[&str]) -> bool {
+        !setup(dir, args).status.success()
+    }
+
+    /// A repository whose local config keeps the owner's Git config out of RAD's Git calls: a
+    /// fixed user, no signing, and hooks from `<temp>/hooks`.
+    fn empty_repo() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let hooks = dir.path().join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        fs::create_dir_all(dir.path().join("repo")).unwrap();
+        let root = dir.path().join("repo").canonicalize().unwrap();
+        git_ok(&root, &["init", "-q"]);
+        for (key, value) in [
+            ("user.name", "RAD Test"),
+            ("user.email", "test@example.invalid"),
+            ("commit.gpgsign", "false"),
+            ("core.hooksPath", hooks.to_str().unwrap()),
+        ] {
+            git_ok(&root, &["config", key, value]);
+        }
+        (dir, root)
+    }
+
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let (dir, root) = empty_repo();
+        for name in ["a", "b", "c", "x"] {
+            fs::write(root.join(format!("{name}.txt")), format!("{name} base\n")).unwrap();
+        }
+        git_ok(&root, &["add", "-A"]);
+        git_ok(&root, &["commit", "-qm", "base"]);
+        (dir, root)
+    }
+
+    fn rows(root: &Path) -> Vec<(String, Category)> {
+        let mut rows: Vec<(String, Category)> = changes(&git::status(root).unwrap())
+            .into_iter()
+            .map(|c| (c.path.display(), c.category))
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    fn show(root: &Path, spec: &str) -> String {
+        git_ok(root, &["show", spec])
+    }
+
+    fn head(root: &Path) -> String {
+        git_ok(root, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    fn message(root: &Path) -> String {
+        git_ok(root, &["log", "-1", "--format=%B"])
+    }
+
+    fn p(s: &str) -> GitPath {
+        GitPath(s.as_bytes().to_vec())
+    }
+
+    #[test]
+    fn stage_adds_the_checked_files_as_they_are_on_disk() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        fs::remove_file(root.join("b.txt")).unwrap();
+        fs::write(root.join("new file.txt"), "new\n").unwrap();
+        fs::write(root.join("-dash.txt"), "dash\n").unwrap();
+        fs::write(root.join("c.txt"), "c changed\n").unwrap();
+        stage(
+            &root,
+            &[p("a.txt"), p("b.txt"), p("new file.txt"), p("-dash.txt")],
+        )
+        .unwrap();
+        let row = |path: &str, c| (path.to_string(), c);
+        assert_eq!(
+            rows(&root),
+            [
+                row("-dash.txt", Category::Staged),
+                row("a.txt", Category::Staged),
+                row("b.txt", Category::Staged),
+                row("c.txt", Category::Unstaged),
+                row("new file.txt", Category::Staged),
+            ]
+        );
+    }
+
+    #[test]
+    fn commit_takes_exactly_the_checked_files() {
+        let (_dir, root) = repo();
+        fs::write(root.join("x.txt"), "x staged\n").unwrap();
+        stage(&root, &[p("x.txt")]).unwrap();
+        fs::write(root.join("a.txt"), "a staged\n").unwrap();
+        stage(&root, &[p("a.txt")]).unwrap();
+        fs::write(root.join("a.txt"), "a on disk\n").unwrap();
+        fs::write(root.join("n.txt"), "new\n").unwrap();
+        fs::remove_file(root.join("b.txt")).unwrap();
+        stage(&root, &[p("b.txt")]).unwrap(); // a staged deletion: not added again
+        fs::remove_file(root.join("c.txt")).unwrap(); // an unstaged deletion: added
+        let add = [p("a.txt"), p("n.txt"), p("c.txt")];
+        let paths = [p("a.txt"), p("n.txt"), p("c.txt"), p("b.txt")];
+        let id = commit(&root, &add, &paths, "Add n\n\nBody").unwrap();
+        assert!(head(&root).starts_with(&id), "{id}");
+        assert_eq!(show(&root, "HEAD:a.txt"), "a on disk\n");
+        assert_eq!(show(&root, "HEAD:n.txt"), "new\n");
+        assert_eq!(show(&root, "HEAD:x.txt"), "x base\n");
+        assert!(git_fails(&root, &["cat-file", "-e", "HEAD:b.txt"]));
+        assert!(git_fails(&root, &["cat-file", "-e", "HEAD:c.txt"]));
+        assert_eq!(rows(&root), [("x.txt".to_string(), Category::Staged)]);
+        assert_eq!(message(&root).trim_end(), "Add n\n\nBody");
+    }
+
+    #[test]
+    fn blank_messages_and_empty_lists_are_refused_before_git_runs() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        let (index, before) = (fs::read(root.join(".git/index")).unwrap(), head(&root));
+        for blank in ["", "  ", "\n\t\n"] {
+            assert!(is_blank(blank));
+            assert!(commit(&root, &[p("a.txt")], &[p("a.txt")], blank).is_err());
+        }
+        assert!(commit(&root, &[], &[], "msg").is_err());
+        assert!(stage(&root, &[]).is_err());
+        assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
+        assert_eq!(head(&root), before);
+        assert!(!is_blank(" a "));
+    }
+
+    #[test]
+    fn a_rejecting_hook_shows_its_message_and_commits_nothing() {
+        let (dir, root) = repo();
+        let hook = dir.path().join("hooks/pre-commit");
+        fs::write(&hook, "#!/bin/sh\necho 'lint failed' >&2\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        let before = head(&root);
+        let err = commit(&root, &[p("a.txt")], &[p("a.txt")], "msg")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("lint failed"), "{err}");
+        assert_eq!(head(&root), before);
+    }
+
+    #[test]
+    fn a_locked_index_is_reported() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        fs::write(root.join(".git/index.lock"), "").unwrap();
+        let err = stage(&root, &[p("a.txt")]).unwrap_err().to_string();
+        assert!(err.contains("index.lock"), "{err}");
+    }
+
+    #[test]
+    fn a_staged_rename_commits_both_paths() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["mv", "a.txt", "renamed.txt"]);
+        commit(
+            &root,
+            &[p("renamed.txt")],
+            &[p("renamed.txt"), p("a.txt")],
+            "Rename",
+        )
+        .unwrap();
+        assert_eq!(show(&root, "HEAD:renamed.txt"), "a base\n");
+        assert!(git_fails(&root, &["cat-file", "-e", "HEAD:a.txt"]));
+        assert!(rows(&root).is_empty());
+    }
+
+    #[test]
+    fn a_staged_deletion_of_a_file_still_on_disk_is_refused() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["rm", "-q", "--cached", "x.txt"]);
+        fs::write(root.join("x.txt"), "x local\n").unwrap();
+        let before = head(&root);
+        let err = commit(&root, &[], &[p("x.txt")], "Stop tracking x")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("x.txt") && err.contains("on disk"), "{err}");
+        assert_eq!(head(&root), before);
+        assert!(rows(&root).contains(&("x.txt".to_string(), Category::Staged)));
+    }
+
+    #[test]
+    fn a_rename_whose_old_name_is_back_on_disk_is_refused() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["mv", "a.txt", "renamed.txt"]);
+        fs::write(root.join("a.txt"), "a again\n").unwrap();
+        let before = head(&root);
+        let err = commit(
+            &root,
+            &[p("renamed.txt")],
+            &[p("renamed.txt"), p("a.txt")],
+            "Rename",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("a.txt") && err.contains("on disk"), "{err}");
+        assert_eq!(head(&root), before);
+    }
+
+    #[test]
+    fn the_first_commit_of_a_new_repository_works() {
+        let (_dir, root) = empty_repo();
+        fs::write(root.join("f.txt"), "first\n").unwrap();
+        commit(&root, &[p("f.txt")], &[p("f.txt")], "First").unwrap();
+        assert_eq!(show(&root, "HEAD:f.txt"), "first\n");
+    }
+}

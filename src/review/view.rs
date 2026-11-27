@@ -1,16 +1,19 @@
-//! Review: read-only staged, unstaged, untracked and conflicted changes grouped by worktree.
+//! Review: staged, unstaged, untracked and conflicted changes grouped by worktree, and Stage and
+//! Commit of the files the owner checks.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     dialog::{DialogAction, DialogClose, DialogFooter},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -19,6 +22,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::branch::{self, BranchOutcome};
+use super::checks::{Checks, checkable};
+use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
 use super::model::{Change, ChangeKind, changes};
 use super::status::{BranchInfo, GitPath};
@@ -89,6 +94,24 @@ fn mode_category(mode: ReviewMode) -> Option<Category> {
     }
 }
 
+/// The first `n` lines of a Git message, then "…" when there are more.
+fn first_lines(text: &str, n: usize) -> String {
+    let mut lines = text.lines();
+    let mut out = lines.by_ref().take(n).collect::<Vec<_>>().join("\n");
+    if lines.next().is_some() {
+        out.push_str("\n…");
+    }
+    out
+}
+
+fn files(n: usize) -> String {
+    if n == 1 {
+        "1 file".into()
+    } else {
+        format!("{n} files")
+    }
+}
+
 fn commits_since(n: usize, base: &str) -> String {
     format!("{n} commit{} since {base}", if n == 1 { "" } else { "s" })
 }
@@ -133,11 +156,15 @@ enum Row {
     Category {
         category: Category,
         count: usize,
+        worktree: PathBuf,
+        /// The checkbox of a checkable category: all checked, some checked, and all its files.
+        check: Option<(bool, bool, Rc<[GitPath]>)>,
     },
     Change {
         worktree: PathBuf,
         change: Change,
         selected: bool,
+        checked: Option<bool>,
     },
 }
 
@@ -216,7 +243,15 @@ pub struct ReviewView {
     shown: bool,
     stale: bool,
     focus: FocusHandle,
+    checks: Checks,
+    /// The commit message per worktree, in memory only.
+    messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
+    /// The worktree that Stage or Commit runs on, and the button text meanwhile.
+    writing: Option<(PathBuf, &'static str)>,
+    /// The last Stage or Commit result per worktree.
+    results: HashMap<PathBuf, Result<String, String>>,
     _preview_task: Option<Task<()>>,
+    _write_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -266,7 +301,12 @@ impl ReviewView {
             shown: false,
             stale: true,
             focus: cx.focus_handle(),
+            checks: Checks::default(),
+            messages: HashMap::new(),
+            writing: None,
+            results: HashMap::new(),
             _preview_task: None,
+            _write_task: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
@@ -430,6 +470,7 @@ impl ReviewView {
                     w.refreshing = false;
                     match result {
                         Ok((info, list, branch)) => {
+                            this.checks.retain_listed(&root, &list);
                             w.status = Load::Ready((info, list));
                             if let Some(branch) = branch.filter(|_| current) {
                                 w.branch = match branch {
@@ -780,10 +821,18 @@ impl ReviewView {
         root: &std::path::Path,
         category: Category,
         items: &[&Change],
+        can_check: bool,
     ) {
+        let check = can_check.then(|| {
+            let paths: Rc<[GitPath]> = items.iter().map(|c| c.path.clone()).collect();
+            let (all, some) = self.checks.state(root, &paths);
+            (all, some, paths)
+        });
         rows.push(Row::Category {
             category,
             count: items.len(),
+            worktree: root.to_path_buf(),
+            check,
         });
         for change in items.iter().take(MAX_ROWS_PER_CATEGORY) {
             // A row's own category: branch lists also hold Untracked rows.
@@ -794,6 +843,7 @@ impl ReviewView {
                 worktree: root.to_path_buf(),
                 change: (*change).clone(),
                 selected,
+                checked: can_check.then(|| self.checks.is_checked(root, &change.path)),
             });
         }
         if items.len() > MAX_ROWS_PER_CATEGORY {
@@ -848,7 +898,7 @@ impl ReviewView {
                     });
                 } else {
                     let items: Vec<&Change> = d.changes.iter().collect();
-                    self.push_category(rows, &w.info.root, category, &items);
+                    self.push_category(rows, &w.info.root, category, &items, false);
                 }
             }
         }
@@ -919,13 +969,180 @@ impl ReviewView {
                         let items: Vec<&Change> =
                             list.iter().filter(|c| c.category == category).collect();
                         if !items.is_empty() {
-                            self.push_category(&mut rows, &w.info.root, category, &items);
+                            let can_check = checkable(category);
+                            self.push_category(
+                                &mut rows,
+                                &w.info.root,
+                                category,
+                                &items,
+                                can_check,
+                            );
                         }
                     }
                 }
             }
         }
         rows
+    }
+
+    /// The message box with Stage and Commit, under the list. Only in Uncommitted mode, for the
+    /// shown worktree once its status is read.
+    fn render_commit_box(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (mode, selected) = {
+            let ws = self.session.read(cx);
+            (ws.store.ui.review_mode, ws.selected_project())
+        };
+        if mode_category(mode).is_some() {
+            return None;
+        }
+        let w = self.worktrees.iter().find(|w| w.shown_for(selected))?;
+        let Load::Ready((_, list)) = &w.status else {
+            return None;
+        };
+        let root = w.info.root.clone();
+        let picked = self.checks.picked(&root, list);
+        let message = self
+            .messages
+            .entry(root.clone())
+            .or_insert_with(|| {
+                let state = cx.new(|cx| {
+                    TextareaState::new(window, cx)
+                        .placeholder("Commit message")
+                        .auto_grow(2, 6)
+                });
+                let sub = cx.subscribe(&state, |_, _, ev: &InputEvent, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        cx.notify();
+                    }
+                });
+                (state, sub)
+            })
+            .0
+            .clone();
+        let blank = commit::is_blank(&message.read(cx).value());
+        let busy = self.writing.as_ref().map(|(_, label)| *label);
+        let theme = cx.theme();
+        let result = self.results.get(&root).map(|r| match r {
+            Ok(text) => Label::new(text.clone()).text_color(theme.muted_foreground),
+            Err(text) => Label::new(text.clone()).text_color(theme.danger),
+        });
+        let label = |name: &'static str, running: &'static str| {
+            if busy == Some(running) { running } else { name }
+        };
+        Some(
+            v_flex()
+                .gap_2()
+                .p_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(Textarea::new(&message))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("stage")
+                                .small()
+                                .label(label("Stage", "Staging…"))
+                                .disabled(busy.is_some() || picked.add.is_empty())
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
+                                        this.write(false, window, cx)
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("commit")
+                                .small()
+                                .primary()
+                                .label(label("Commit", "Committing…"))
+                                .disabled(busy.is_some() || picked.files == 0 || blank)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.write(true, window, cx)),
+                                ),
+                        ),
+                )
+                // Under the buttons and limited in height, so a long hook output cannot push them
+                // away.
+                .when_some(result, |v, l| {
+                    v.child(
+                        div()
+                            .id("write-result")
+                            .max_h(px(64.))
+                            .overflow_y_scroll()
+                            .child(l.text_xs()),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Stage or Commit of the checked files of the shown worktree, in the background. The result
+    /// and the refresh go to that worktree, also when another one is shown by then.
+    fn write(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing.is_some() {
+            return;
+        }
+        let selected = self.session.read(cx).selected_project();
+        let Some(w) = self.worktrees.iter().find(|w| w.shown_for(selected)) else {
+            return;
+        };
+        let Load::Ready((_, list)) = &w.status else {
+            return;
+        };
+        let root = w.info.root.clone();
+        let picked = self.checks.picked(&root, list);
+        let message = self
+            .messages
+            .get(&root)
+            .map(|(m, _)| m.read(cx).value().to_string())
+            .unwrap_or_default();
+        let running = if commit {
+            "Committing…"
+        } else {
+            "Staging…"
+        };
+        self.writing = Some((root.clone(), running));
+        self.results.remove(&root);
+        cx.notify();
+        self._write_task = Some(cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let r = root.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        if commit {
+                            commit::commit(&r, &picked.add, &picked.commit, &message)
+                                .map(|id| format!("Committed {} ({id}).", files(picked.files)))
+                        } else {
+                            commit::stage(&r, &picked.add)
+                                .map(|()| format!("Staged {}.", files(picked.add.len())))
+                        }
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.writing = None;
+                    if commit
+                        && result.is_ok()
+                        && let Some((m, _)) = this.messages.get(&root)
+                    {
+                        m.update(cx, |m, cx| m.set_value("", window, cx));
+                    }
+                    this.results.insert(
+                        root.clone(),
+                        result.map_err(|e| first_lines(&format!("{e:#}"), 8)),
+                    );
+                    if let Some(ix) = this.worktrees.iter().position(|w| w.info.root == root) {
+                        this.refresh(ix, cx);
+                    }
+                    cx.notify();
+                });
+            },
+        ));
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1024,9 +1241,29 @@ impl ReviewView {
                                 )
                             })
                             .into_any_element(),
-                        Row::Category { category, count } => {
+                        Row::Category {
+                            category,
+                            count,
+                            worktree,
+                            check,
+                        } => {
                             let (left, right) = category.sides();
                             base.pl_3()
+                                .when_some(check, |h, (all, some, paths)| {
+                                    let view = view.clone();
+                                    h.child(
+                                        Checkbox::new(("check-category", ix))
+                                            .checked(all)
+                                            .indeterminate(some && !all)
+                                            .on_click(move |on, _, cx| {
+                                                let on = *on;
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.checks.set_all(&worktree, &paths, on);
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
                                 .child(
                                     Label::new(format!("{} ({count})", category.label()))
                                         .text_xs()
@@ -1043,6 +1280,7 @@ impl ReviewView {
                             worktree,
                             change,
                             selected,
+                            checked,
                         } => {
                             let label = match &change.orig_path {
                                 Some(o) => format!("{} → {}", o.display(), change.path.display()),
@@ -1061,6 +1299,20 @@ impl ReviewView {
                                 .when(selected, |d| d.bg(theme.accent))
                                 .hover(|d| d.bg(theme.accent.opacity(0.6)))
                                 .cursor_pointer()
+                                .when_some(checked, |h, on| {
+                                    let (view, worktree) = (view.clone(), worktree.clone());
+                                    let path = change.path.clone();
+                                    h.child(Checkbox::new(("check", ix)).checked(on).on_click(
+                                        move |on, _, cx| {
+                                            cx.stop_propagation();
+                                            let on = *on;
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.checks.set(&worktree, &path, on);
+                                                cx.notify();
+                                            });
+                                        },
+                                    ))
+                                })
                                 .child(
                                     Label::new(letter)
                                         .text_xs()
@@ -1181,7 +1433,8 @@ impl ReviewView {
 }
 
 impl Render for ReviewView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let commit_box = self.render_commit_box(window, cx);
         let ui = self.session.read(cx).store.ui.clone();
         let session = self.session.clone();
         let mode = ui.review_mode;
@@ -1235,11 +1488,12 @@ impl Render for ReviewView {
                                 .size(px(ui.review_list_width))
                                 .size_range(px(220.)..px(700.))
                                 .child(
-                                    div()
+                                    v_flex()
                                         .size_full()
                                         .border_r_1()
                                         .border_color(cx.theme().border)
-                                        .child(self.render_list(cx)),
+                                        .child(div().flex_1().min_h_0().child(self.render_list(cx)))
+                                        .children(commit_box),
                                 ),
                         )
                         .child(resizable_panel().child(self.render_preview(cx))),
@@ -1351,6 +1605,16 @@ mod tests {
         let mut added = change(Category::BranchCommits, ChangeKind::Added);
         added.old_blob = None;
         assert_eq!(browse_target(wt, &added, old), None);
+    }
+
+    #[test]
+    fn long_git_messages_are_cut_to_a_few_lines() {
+        let long: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let short = first_lines(&long, 8);
+        assert_eq!(short.lines().count(), 9, "{short}");
+        assert!(short.starts_with("line 1\n"), "{short}");
+        assert!(short.ends_with("line 8\n…"), "{short}");
+        assert_eq!(first_lines("one\ntwo", 8), "one\ntwo");
     }
 
     #[test]

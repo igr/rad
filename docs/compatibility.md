@@ -67,6 +67,12 @@ Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions RAD implemen
 | mixed | Java → Java definition (JDT) | Pass |
 | mixed | Java → Kotlin definition (JDT) | **Not supported by the server** (empty). RAD shows an explanation. |
 
+## Git writes
+
+- Review reads Git with a private copy of the index, so reading never writes `.git/index`. Stage and Commit are the only writes, and they use the real index.
+- Stage runs `git add --all -- <files>`. Commit runs the same `git add`, then `git commit --only -m <message> -- <files>`: only the checked files go into the commit, and other staged files stay staged. A staged deletion and the old name of a staged rename go only to `git commit` (`git add` fails on a path that is in neither the index nor the folder). Such a path can be on disk again, for example after `git rm --cached` or a new file with the old name. Git would then commit the file as it is now instead of the deletion, so RAD refuses that commit before Git runs and says to use the Terminal. The source of a copy never joins the commit.
+- Git runs without input and with `GIT_TERMINAL_PROMPT=0`, so it cannot wait for an editor or a password. The owner's Git config applies: user name, hooks and signing. A hook that fails shows its own message.
+
 ## Licenses
 
 GPUI and GPUI Kit: Apache-2.0. `gpui-libghostty` and Ghostty: MIT. Lucide icons: ISC. Tree-sitter and the grammars: MIT. The license of Zed application code is not inferred from GPUI's. See `THIRD_PARTY_NOTICES.md`.

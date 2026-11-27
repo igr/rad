@@ -359,7 +359,35 @@ Manual check #63 is not run yet.
 
 - The open-project mark in the Projects bar and the running-session dot in Terminal are the same 7 px dot in the theme's `projects_open_mark` green (Terminal used the UI kit's success green, the Projects bar a ● character). UI only, no new test. Manual check #67 is not run yet.
 
+## Stage and Commit in Review (2026-11-27)
+
+- In Uncommitted mode every file under Staged, Unstaged and Untracked has a checkbox; a file listed twice has one state; a category row checks all its files. Conflicted files have no checkbox. Nothing is checked at first, and a check goes away when its file leaves the list.
+- Under the list: a message box (one message per worktree, in memory only), then Stage and Commit. Stage adds the checked files as they are on disk. Commit adds them and commits exactly them (`git commit --only`); other staged files stay staged. Commit needs a message that is not blank. The result (or Git's own message) shows under the buttons; a successful commit clears the message.
+- These are RAD's first Git writes; the development plan's read-only rule now names them. Design: `docs/superpowers/specs/2026-11-27-review-stage-commit-design.md`. Plan: `docs/superpowers/plans/2026-11-27-review-stage-commit.md`.
+
+| Test | Proves |
+| --- | --- |
+| `stage_adds_the_checked_files_as_they_are_on_disk` | Changed, deleted and new files are staged, names with spaces and a leading `-` too; unchecked files stay (RED→GREEN) |
+| `commit_takes_exactly_the_checked_files` | The commit has the checked files as on disk, a staged and an unstaged deletion; an unchecked staged file stays staged; the message is kept (RED→GREEN) |
+| `blank_messages_and_empty_lists_are_refused_before_git_runs` | Nothing changes for a blank message or an empty list (RED→GREEN) |
+| `a_rejecting_hook_shows_its_message_and_commits_nothing` | The hook's message is the error (RED→GREEN) |
+| `a_locked_index_is_reported` | Git's `index.lock` message is the error (RED→GREEN) |
+| `a_staged_rename_commits_both_paths` | The old name leaves and the new one arrives (RED→GREEN) |
+| `the_first_commit_of_a_new_repository_works` | No HEAD yet (RED→GREEN) |
+| `a_file_listed_twice_has_one_check` | One state for both rows, picked once (RED→GREEN) |
+| `the_category_check_sets_all_and_shows_some` | All, some, none (RED→GREEN) |
+| `checks_of_files_that_left_the_list_go_away` | Checks follow the list (RED→GREEN) |
+| `a_staged_rename_brings_its_old_path` | The old name goes to the commit, not to `git add` (RED→GREEN) |
+| `a_staged_deletion_is_committed_but_not_added` | A staged deletion is committed without `git add`; a deleted file that is back on disk is added (RED→GREEN) |
+| `conflicted_files_are_never_picked` | No checkbox and never in Stage or Commit (RED→GREEN) |
+| `a_staged_copy_does_not_bring_its_source` | Final review: the source of a copy stays out of the commit (RED→GREEN) |
+| `a_staged_deletion_of_a_file_still_on_disk_is_refused` | Final review: after `git rm --cached` the file on disk is not committed back (RED→GREEN) |
+| `a_rename_whose_old_name_is_back_on_disk_is_refused` | Final review: a new file with the old name is not committed with the rename (RED→GREEN) |
+| `long_git_messages_are_cut_to_a_few_lines` | Final review: a long hook output keeps the buttons in reach (RED→GREEN) |
+
+Manual checks #68–#71 are not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#67.
+1. Run the manual checks #27–#71.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
