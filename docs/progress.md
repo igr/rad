@@ -253,6 +253,10 @@ The workspace tests that tested removed code are gone (`workspace_round_trips`, 
 
 The ● of an open project in the Projects bar is green. Its color is the theme key `projects_open_mark` in `config.json` (defaults: light `#16a34a`, dark `#22c55e`). Test: `open_projects_get_a_green_mark_that_the_theme_can_change` (RED→GREEN). Manual check #53 is not run yet.
 
+## App icon (2026-11-27)
+
+The app icon is the owner's artwork, `assets/rad-icon.png`. `scripts/make-icon.swift` builds the icon set from it: it keeps only the rounded square (the specks in the see-through margin go away), makes the square fully opaque, and scales it to 824 of 1024 px, the macOS app icon grid. `iconutil` turns the set into `assets/AppIcon.icns`; `./scripts/package-app.sh` copies it into the bundle (`codesign --verify --strict` passes).
+
 ## Next
 
 1. Run the manual checks #27–#53.
