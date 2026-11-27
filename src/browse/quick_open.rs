@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::search::{self, FileList};
 use super::{BrowseView, document::DocUri};
-use crate::workspace::model::ProjectId;
+use crate::projects::model::ProjectId;
 
 pub struct QuickOpen {
     root: PathBuf,

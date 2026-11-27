@@ -25,8 +25,8 @@ use super::status::{BranchInfo, GitPath};
 use crate::app::ToggleDiffLayout;
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
-use crate::workspace::model::{ProjectId, ReviewMode, ViewKind};
-use crate::workspace::session::{Discovery, SessionEvent, WorkspaceSession};
+use crate::projects::model::{ProjectId, ReviewMode, ViewKind};
+use crate::projects::session::{Discovery, Session, SessionEvent};
 
 #[derive(Clone)]
 enum Load<T> {
@@ -198,7 +198,7 @@ enum Preview {
 }
 
 pub struct ReviewView {
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     browse: Entity<BrowseView>,
     worktrees: Vec<WorktreeReview>,
     selection: Option<ReviewSelection>,
@@ -219,12 +219,12 @@ pub struct ReviewView {
 
 impl ReviewView {
     pub fn new(
-        session: Entity<WorkspaceSession>,
+        session: Entity<Session>,
         browse: Entity<BrowseView>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let split = session.read(cx).workspace.ui.review_split;
+        let split = session.read(cx).store.ui.review_split;
         let diff = cx.new(|cx| {
             DiffState::new(Vec::<DiffFile>::new(), cx).with_mode(if split {
                 DiffMode::Split
@@ -284,7 +284,7 @@ impl ReviewView {
     fn on_session_event(&mut self, ev: &SessionEvent, cx: &mut Context<Self>) {
         match ev {
             SessionEvent::ProjectsChanged
-            | SessionEvent::ProjectRemoved(_)
+            | SessionEvent::ProjectClosed(_)
             | SessionEvent::DiscoveryChanged => {
                 self.sync_worktrees(cx);
             }
@@ -306,7 +306,7 @@ impl ReviewView {
             }
             SessionEvent::RefreshRequested => self.refresh_all(cx),
             SessionEvent::SelectionChanged => cx.notify(),
-            SessionEvent::WorkspaceRenamed | SessionEvent::Notice(_) => {}
+            SessionEvent::Notice(_) => {}
         }
     }
 
@@ -314,7 +314,7 @@ impl ReviewView {
     fn sync_worktrees(&mut self, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
         let mut wanted: Vec<(WorktreeInfo, Vec<ProjectId>)> = Vec::new();
-        for project in &ws.workspace.projects {
+        for project in ws.store.open_projects() {
             if let Some(rt) = ws.runtime.get(&project.id)
                 && let Discovery::Git(info) = &rt.discovery
             {
@@ -371,7 +371,7 @@ impl ReviewView {
     }
 
     fn refresh(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let ui = &self.session.read(cx).workspace.ui;
+        let ui = &self.session.read(cx).store.ui;
         let mode = ui.review_mode;
         let base = self
             .worktrees
@@ -410,7 +410,7 @@ impl ReviewView {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    let ui = &this.session.read(cx).workspace.ui;
+                    let ui = &this.session.read(cx).store.ui;
                     // A mode or base change during the run makes its branch result stale.
                     let current =
                         ui.review_mode == mode && ui.review_base.get(&root) == base.as_ref();
@@ -642,17 +642,17 @@ impl ReviewView {
             )
         });
         self.session.update(cx, |s, cx| {
-            s.workspace.ui.review_split = split;
+            s.store.ui.review_split = split;
             s.mark_dirty(cx);
         });
     }
 
     fn set_mode(&mut self, mode: ReviewMode, cx: &mut Context<Self>) {
-        if self.session.read(cx).workspace.ui.review_mode == mode {
+        if self.session.read(cx).store.ui.review_mode == mode {
             return;
         }
         self.session.update(cx, |s, cx| {
-            s.workspace.ui.review_mode = mode;
+            s.store.ui.review_mode = mode;
             s.mark_dirty(cx);
         });
         self.clear_selection(cx);
@@ -664,13 +664,7 @@ impl ReviewView {
     }
 
     fn change_base(&mut self, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let saved = self
-            .session
-            .read(cx)
-            .workspace
-            .ui
-            .review_base
-            .get(&worktree);
+        let saved = self.session.read(cx).store.ui.review_base.get(&worktree);
         let saved = saved.cloned().unwrap_or_default();
         let input = cx.new(|cx| InputState::new(window, cx).default_value(saved));
         let field = input.clone();
@@ -710,7 +704,7 @@ impl ReviewView {
     /// Saves the base of one worktree (empty text: the default) and compares again.
     fn set_base(&mut self, worktree: PathBuf, text: String, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
-            let bases = &mut s.workspace.ui.review_base;
+            let bases = &mut s.store.ui.review_base;
             if text.is_empty() {
                 bases.remove(&worktree);
             } else {
@@ -860,8 +854,8 @@ impl ReviewView {
     /// Flattens worktrees and changes into fixed-height rows for a virtualized list.
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
-        let only_selected = ws.workspace.ui.review_selected_project_only;
-        let mode = mode_category(ws.workspace.ui.review_mode);
+        let only_selected = ws.store.ui.review_selected_project_only;
+        let mode = mode_category(ws.store.ui.review_mode);
         let selected_project = ws.selected_project();
         let mut rows = Vec::new();
         let visible: Vec<(usize, &WorktreeReview)> = self
@@ -874,8 +868,10 @@ impl ReviewView {
             .collect();
         if visible.is_empty() {
             rows.push(Row::Note {
-                text: if self.worktrees.is_empty() {
-                    "No Git worktrees in this workspace.".into()
+                text: if ws.store.open.is_empty() {
+                    "No open project. Open one in the Projects bar.".into()
+                } else if self.worktrees.is_empty() {
+                    "No Git worktrees in the open projects.".into()
                 } else {
                     "The selected project is not in a Git worktree.".into()
                 },
@@ -887,7 +883,7 @@ impl ReviewView {
             let names: Vec<String> = w
                 .projects
                 .iter()
-                .filter_map(|id| ws.workspace.project(*id).map(|p| p.name.clone()))
+                .filter_map(|id| ws.store.project(*id).map(|p| p.name.clone()))
                 .collect();
             let branch = match &w.status {
                 Load::Ready((b, _)) => match (&b.head, b.is_unborn()) {
@@ -946,7 +942,7 @@ impl ReviewView {
             }
         }
         let not_git: Vec<String> = ws
-            .workspace
+            .store
             .projects
             .iter()
             .filter(|p| {
@@ -1224,11 +1220,11 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = self.session.read(cx).workspace.ui.clone();
+        let ui = self.session.read(cx).store.ui.clone();
         let session = self.session.clone();
         let selected_name = ui
             .selected_project
-            .and_then(|id| self.session.read(cx).workspace.project(id))
+            .and_then(|id| self.session.read(cx).store.project(id))
             .map(|p| p.name.clone());
         let selected_worktree = ui
             .selected_project
@@ -1269,12 +1265,12 @@ impl Render for ReviewView {
                     .child(
                         Button::new("filter-all")
                             .xsmall()
-                            .label("All worktrees")
+                            .label("All open projects")
                             .when(!only, |b| b.primary())
                             .when(only, |b| b.ghost())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.session.update(cx, |s, cx| {
-                                    s.workspace.ui.review_selected_project_only = false;
+                                    s.store.ui.review_selected_project_only = false;
                                     s.mark_dirty(cx);
                                 });
                                 cx.notify();
@@ -1288,7 +1284,7 @@ impl Render for ReviewView {
                             .when(!only, |b| b.ghost())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.session.update(cx, |s, cx| {
-                                    s.workspace.ui.review_selected_project_only = true;
+                                    s.store.ui.review_selected_project_only = true;
                                     s.mark_dirty(cx);
                                 });
                                 cx.notify();
@@ -1310,7 +1306,7 @@ impl Render for ReviewView {
                         .on_resize(move |state, _, cx| {
                             if let Some(w) = state.read(cx).sizes().first().copied() {
                                 session.update(cx, |s, cx| {
-                                    s.workspace.ui.review_list_width = f32::from(w);
+                                    s.store.ui.review_list_width = f32::from(w);
                                     s.mark_dirty(cx);
                                 });
                             }

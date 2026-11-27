@@ -68,7 +68,7 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 | 34 | Browse file tree with many rows, light and dark; select a file, then hover other rows, also to the right of a short name, and click there | No row has a stripe; the selected row (blue tint and border) and the hovered row are clear and fill the full width; a click to the right of a name opens the file or toggles the folder | Not run yet |
 | 35 | Edit `config.json` while RAD runs (another `projects_active`, `appearance: dark`, an `args` entry for a language server), then click back into RAD; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
 | 36 | Put an invalid color, then `"projects_active": false`, then invalid JSON into `config.json`, each time clicking back into RAD (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and RAD uses the defaults; the file is never changed | Not run yet |
-| 37 | First start with an empty config folder (`RAD_CONFIG_DIR=<new dir>`) and, in the data folder (`RAD_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace opens; `config.json` has the old language servers; the old files are still there | Not run yet |
+| 37 | First start with an empty config folder (`RAD_CONFIG_DIR=<new dir>`) and, in the data folder (`RAD_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace's projects are open, in a group with the workspace's name; `config.json` has the old language servers; the old files are still there | Not run yet |
 
 ## Browse tree chevrons (added 2026-11-27, not run yet)
 
@@ -87,6 +87,25 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 40 | In Browse, click the button at the right end of the title bar, then press ⌘⇧B; select another project; switch to Terminal and Review | The outline hides and shows; the icon and the tooltip (Hide/Show Outline) follow the state, also after ⌘⇧B; each project keeps its own state; Terminal and Review have no outline button | Not run yet |
+
+## Projects and groups (added 2026-11-27, not run yet)
+
+Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second hand-made workspace file that has one of the same project folders with another saved command and another build root.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 41 | The title-bar tabs, the View menu, ⌘1, ⌘2 and ⌘3 | The order is Browse, Review, Terminal; ⌘2 shows Review and ⌘3 shows Terminal | Not run yet |
+| 42 | First start with the data folder above; then quit and look at the folder | Each workspace is a group with its name; the projects of the last workspace are open; the shared folder is one project with both saved commands, and a note names it (different build roots); `projects.json` exists; the old workspace files and `app-state.json` are unchanged | Not run yet |
+| 43 | Open a project from the full list; select it; close the selected project with ×, once with a running terminal and once without | A click opens and selects it, the ● appears; with a terminal RAD asks first ("Terminate and Close"); the selection moves to the next open project; the project stays in the full list; the window title shows the selected project, or "RAD" | Not run yet |
+| 44 | + → New Group…, then Rename Group… and Delete Group from the right-click menu; fold a group, quit and reopen | The group appears sorted by name; rename changes it; delete keeps its projects (they move to the top level); the fold state is kept after the restart | Not run yet |
+| 45 | Right-click a project: Move to Group → another group, then No Group; drag a project onto a group row, then onto empty space in the full list | Each move changes the group at once; the submenu marks the current group; a drag onto a group row highlights it and moves the project into it; a drop outside the groups takes it out | Not run yet |
+| 46 | Open two projects that are in the same Git worktree (both Java), open a file in each, then close one | The other project's language features keep working (its server was not stopped) | Not run yet |
+| 47 | Right-click a group: Open Group, then Close Group (one of its projects has a running terminal); Add Project… from the group menu | Open Group opens all its projects and selects its first one, unless the selection was already in it; Close Group asks once and closes all; a project added from the group menu lands in that group | Not run yet |
+| 48 | Put invalid JSON in `projects.json`, start RAD, change something (open a project), quit; then Review with "All open projects" and "Only selected project" | A note names the file; the file is byte-identical after quit; Review lists only the worktrees of open projects; with no open project Browse, Review and Terminal show "No open project. Open one in the Projects bar." | Not run yet |
+| 49 | Open a Java file in a project, close the project, change the file in another editor, reopen the project | The tab shows the new text, and the language service is active again without a Go to Definition first | Not run yet |
+| 50 | Click a project in a group while moving the mouse a little; drag a project onto another project row in the same group | The project stays in its group (a drag onto a row moves it into that row's group) | Not run yet |
+| 51 | With the Terminal view showing a running session, use the + menu, a right-click menu and its Move to Group submenu | Every menu and submenu is fully visible above the terminal surface | Not run yet |
+| 52 | + → New Group… and Rename Group… with an empty name, then only spaces, then a real name | With a blank name the Create/Rename button is disabled, Enter does nothing and the note "The name cannot be empty." shows; with a real name both work | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

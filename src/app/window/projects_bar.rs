@@ -1,0 +1,488 @@
+//! The Projects bar: open projects at the top, then all groups and projects.
+
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+
+use super::*;
+use crate::projects::model::{Group, GroupId, Project, ProjectId};
+use crate::projects::session::Session;
+
+impl RadWindow {
+    pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::config::colors(cx);
+        let ws = self.session.read(cx);
+        let store = &ws.store;
+        let mut list = v_flex().gap_0p5().px_1();
+        if store.projects.is_empty() {
+            list = list.child(
+                v_flex()
+                    .p_2()
+                    .gap_2()
+                    .child(
+                        Label::new("No projects yet. Add a folder to browse code, run a terminal, and review changes.")
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Button::new("add-first-project")
+                            .small()
+                            .primary()
+                            .label("Add Project Folder…")
+                            .on_click(cx.listener(|this, _, _, cx| this.add_projects_to(None, cx))),
+                    ),
+            );
+        }
+        for project in store.open_projects() {
+            list = list.child(self.render_open_row(project, ws, cx));
+        }
+        if !store.open.is_empty() {
+            list = list.child(div().mx_1().my_1().h(px(1.)).bg(cx.theme().border));
+        }
+        // Dropping a project here, outside a group row, takes it out of its group.
+        let mut full = v_flex()
+            .id("project-full-list")
+            .gap_0p5()
+            .px_1()
+            .pb_4()
+            .on_drop(cx.listener(|this, d: &DraggedProject, _, cx| {
+                this.session
+                    .update(cx, |s, cx| s.move_to_group(d.id, None, cx));
+            }));
+        for group in store.sorted_groups() {
+            full = full.child(self.render_group_row(group, ws, cx));
+            if !group.folded {
+                for project in store.projects_in(Some(group.id)) {
+                    full = full.child(self.render_list_row(project, 1, ws, cx));
+                }
+            }
+        }
+        for project in store.projects_in(None) {
+            full = full.child(self.render_list_row(project, 0, ws, cx));
+        }
+        let weak = cx.entity().downgrade();
+        v_flex()
+            .size_full()
+            .bg(colors.projects_background)
+            .child(
+                h_flex()
+                    .px_2()
+                    .py_1()
+                    .gap_1()
+                    .child(
+                        Label::new("PROJECTS")
+                            .text_xs()
+                            .font_semibold()
+                            .text_color(cx.theme().muted_foreground)
+                            .flex_1(),
+                    )
+                    .child(
+                        Button::new("projects-add")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Plus)
+                            .tooltip("Add Project or Group")
+                            .dropdown_menu(move |menu, _, _| {
+                                let (add, group) = (weak.clone(), weak.clone());
+                                menu.item(PopupMenuItem::new("Add Project…").on_click(
+                                    move |_, _, cx| {
+                                        let _ = add
+                                            .update(cx, |this, cx| this.add_projects_to(None, cx));
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new("New Group…").on_click(
+                                        move |_, window, cx| {
+                                            let _ = group.update(cx, |this, cx| {
+                                                this.new_group(&NewGroup, window, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .id("project-list")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(list)
+                    .child(full),
+            )
+    }
+
+    /// A row of the open section: name, Git status, running terminals and a close button.
+    fn render_open_row(
+        &self,
+        project: &Project,
+        ws: &Session,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = crate::config::colors(cx);
+        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let id = project.id;
+        let (status, color) = match ws.runtime.get(&id).map(|r| (&r.discovery, r.exists)) {
+            Some((_, false)) => ("missing folder".to_string(), cx.theme().danger),
+            Some((Discovery::Git(info), _)) => (
+                if info.is_linked() {
+                    format!("linked worktree · {}", info.name())
+                } else if info.root != project.root {
+                    format!("in {}", info.name())
+                } else {
+                    "git".to_string()
+                },
+                cx.theme().muted_foreground,
+            ),
+            Some((Discovery::NotGit, _)) => {
+                ("not a Git folder".to_string(), cx.theme().muted_foreground)
+            }
+            Some((Discovery::Failed(e), _)) => (e.clone(), cx.theme().danger),
+            _ => ("…".to_string(), cx.theme().muted_foreground),
+        };
+        let sessions = self.terminal.read(cx).running_for_project(id);
+        let is_selected = ws.selected_project() == Some(id);
+        h_flex()
+            .id(SharedString::from(format!("open-{id}")))
+            .w_full()
+            .pl_2()
+            .pr_1()
+            .py_1()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .when(is_selected, |d| d.bg(colors.projects_active))
+            .when(!is_selected, |d| d.hover(|d| d.bg(hover)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.session.update(cx, |s, cx| s.select_project(id, cx));
+            }))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(Icon::new(gpui_kit::assets::IconName::Folder).xsmall())
+                            .child(
+                                Label::new(project.name.clone())
+                                    .text_sm()
+                                    .font_medium()
+                                    .flex_1()
+                                    .truncate(),
+                            )
+                            .when(sessions > 0, |h| {
+                                h.child(
+                                    h_flex()
+                                        .gap_0p5()
+                                        .child(
+                                            Icon::new(gpui_kit::assets::IconName::SquareTerminal)
+                                                .xsmall(),
+                                        )
+                                        .child(Label::new(sessions.to_string()).text_xs()),
+                                )
+                            }),
+                    )
+                    .child(Label::new(status).text_xs().text_color(color).truncate()),
+            )
+            .child(
+                Button::new(SharedString::from(format!("close-{id}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Close)
+                    .tooltip("Close Project")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.request_close_projects(vec![id], window, cx);
+                    })),
+            )
+            .context_menu(self.project_menu(id, ws, cx))
+    }
+
+    /// A group row: the fold chevron, a folder icon and the name.
+    fn render_group_row(
+        &self,
+        group: &Group,
+        ws: &Session,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = crate::config::colors(cx);
+        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let (id, folded) = (group.id, group.folded);
+        h_flex()
+            .id(SharedString::from(format!("group-{id}")))
+            .w_full()
+            .px_2()
+            .py_0p5()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|d| d.bg(hover))
+            .drag_over::<DraggedProject>(move |s, _, _, _| s.bg(hover))
+            .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| {
+                cx.stop_propagation();
+                this.session
+                    .update(cx, |s, cx| s.move_to_group(d.id, Some(id), cx));
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.session
+                    .update(cx, |s, cx| s.set_folded(id, !folded, cx));
+            }))
+            .child(
+                Icon::new(if folded {
+                    gpui_kit::assets::IconName::ChevronRight
+                } else {
+                    gpui_kit::assets::IconName::ChevronDown
+                })
+                .xsmall()
+                .text_color(cx.theme().muted_foreground),
+            )
+            .child(Icon::new(gpui_kit::assets::IconName::Folder).xsmall())
+            .child(
+                Label::new(group.name.clone())
+                    .text_sm()
+                    .font_medium()
+                    .truncate(),
+            )
+            .context_menu(self.group_menu(id, ws, cx))
+    }
+
+    /// A project row of the full list: the name and a mark when the project is open.
+    fn render_list_row(
+        &self,
+        project: &Project,
+        depth: usize,
+        ws: &Session,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let colors = crate::config::colors(cx);
+        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let id = project.id;
+        h_flex()
+            .id(SharedString::from(format!("list-{id}")))
+            .w_full()
+            .pl(px(8. + depth as f32 * 16.))
+            .pr_2()
+            .py_0p5()
+            .gap_1()
+            .rounded(cx.theme().radius)
+            .cursor_pointer()
+            .hover(|d| d.bg(hover))
+            .on_click(cx.listener(move |this, _, window, cx| this.open_project(id, window, cx)))
+            // A drop on a row moves the project into that row's group (onto itself: no change).
+            .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| {
+                cx.stop_propagation();
+                this.session.update(cx, |s, cx| {
+                    let group = s.store.group_of(id);
+                    s.move_to_group(d.id, group, cx)
+                });
+            }))
+            .on_drag(
+                DraggedProject {
+                    id,
+                    name: project.name.clone().into(),
+                },
+                |d, _, _, cx| cx.new(|_| d.clone()),
+            )
+            .child(
+                Label::new(project.name.clone())
+                    .text_sm()
+                    .flex_1()
+                    .truncate(),
+            )
+            .when(ws.store.is_open(id), |d| {
+                d.child(
+                    Label::new("●")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .context_menu(self.project_menu(id, ws, cx))
+    }
+
+    fn open_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| s.open_project(id, cx));
+        let view = self.session.read(cx).store.ui.active_view;
+        self.apply_view(view, window, cx);
+    }
+
+    fn open_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| {
+            s.open_group(id, cx);
+        });
+        let view = self.session.read(cx).store.ui.active_view;
+        self.apply_view(view, window, cx);
+    }
+
+    fn close_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        let store = &self.session.read(cx).store;
+        let ids: Vec<ProjectId> = store
+            .projects_in(Some(id))
+            .iter()
+            .filter(|p| store.is_open(p.id))
+            .map(|p| p.id)
+            .collect();
+        self.request_close_projects(ids, window, cx);
+    }
+
+    fn rename_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .session
+            .read(cx)
+            .store
+            .group(id)
+            .map(|g| g.name.clone())
+            .unwrap_or_default();
+        self.open_name_dialog(
+            "Rename Group",
+            "Rename",
+            name,
+            move |name, this, cx| {
+                this.session
+                    .update(cx, |s, cx| s.rename_group(id, name, cx))
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Right-click menu of a group row.
+    fn group_menu(
+        &self,
+        id: GroupId,
+        ws: &Session,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        type Handler = fn(&mut RadWindow, GroupId, &mut Window, &mut Context<RadWindow>);
+        let weak = cx.entity().downgrade();
+        let any_open = ws
+            .store
+            .projects_in(Some(id))
+            .iter()
+            .any(|p| ws.store.is_open(p.id));
+        move |menu, _, _| {
+            let item = |label: &'static str, f: Handler| {
+                let weak = weak.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| f(this, id, window, cx));
+                })
+            };
+            menu.item(item("Open Group", |this, id, window, cx| {
+                this.open_group(id, window, cx)
+            }))
+            .item(
+                item("Close Group", |this, id, window, cx| {
+                    this.close_group(id, window, cx)
+                })
+                .disabled(!any_open),
+            )
+            .separator()
+            .item(item("Add Project…", |this, id, _, cx| {
+                this.add_projects_to(Some(id), cx)
+            }))
+            .item(item("Rename Group…", |this, id, window, cx| {
+                this.rename_group(id, window, cx)
+            }))
+            .item(item("Delete Group", |this, id, _, cx| {
+                this.session.update(cx, |s, cx| s.delete_group(id, cx))
+            }))
+        }
+    }
+
+    /// Right-click menu of a project row, in both sections.
+    fn project_menu(
+        &self,
+        id: ProjectId,
+        ws: &Session,
+        cx: &Context<Self>,
+    ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let weak = cx.entity().downgrade();
+        let open = ws.store.is_open(id);
+        let current = ws.store.project(id).and_then(|p| p.group);
+        let groups: Vec<(GroupId, SharedString)> = ws
+            .store
+            .sorted_groups()
+            .iter()
+            .map(|g| (g.id, g.name.clone().into()))
+            .collect();
+        move |menu, window, cx| {
+            let toggle = {
+                let weak = weak.clone();
+                PopupMenuItem::new(if open { "Close" } else { "Open" }).on_click(
+                    move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            if open {
+                                this.request_close_projects(vec![id], window, cx);
+                            } else {
+                                this.open_project(id, window, cx);
+                            }
+                        });
+                    },
+                )
+            };
+            let remove = {
+                let weak = weak.clone();
+                PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.request_remove_project(id, window, cx));
+                })
+            };
+            let (sub_weak, sub_groups) = (weak.clone(), groups.clone());
+            menu.item(toggle)
+                .submenu("Move to Group", window, cx, move |sub, _, _| {
+                    let move_to = |group: Option<GroupId>, label: SharedString| {
+                        let weak = sub_weak.clone();
+                        PopupMenuItem::new(label)
+                            .checked(current == group)
+                            .on_click(move |_, _, cx| {
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.session
+                                        .update(cx, |s, cx| s.move_to_group(id, group, cx))
+                                });
+                            })
+                    };
+                    let sub = sub_groups.iter().fold(sub, |sub, (g, name)| {
+                        sub.item(move_to(Some(*g), name.clone()))
+                    });
+                    sub.item(move_to(None, "No Group".into()))
+                })
+                .separator()
+                .item(remove)
+        }
+    }
+
+    /// The folder picker; the new projects go into `group`, open, and the last one is selected.
+    pub(super) fn add_projects_to(&mut self, group: Option<GroupId>, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("Add Project".into()),
+        });
+        let session = self.session.clone();
+        cx.spawn(async move |_, cx: &mut AsyncApp| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                session.update(cx, |s, cx| s.add_projects(paths, group, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+/// The value and the preview of a dragged project row.
+#[derive(Clone)]
+struct DraggedProject {
+    id: ProjectId,
+    name: SharedString,
+}
+
+impl Render for DraggedProject {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_0p5()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .text_sm()
+            .child(self.name.clone())
+    }
+}

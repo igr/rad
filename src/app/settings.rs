@@ -18,9 +18,9 @@ use crate::language::LanguageManager;
 use crate::language::launch::{JDT_MIN_JAVA, java_major};
 use crate::language::settings::{LanguageSettings, ServerCommand, resolve};
 use crate::platform;
+use crate::projects::model::{LaunchConfig, LaunchConfigId, ProjectId};
+use crate::projects::session::Session;
 use crate::terminal::launch::{join_args, split_args};
-use crate::workspace::model::{LaunchConfig, LaunchConfigId, ProjectId};
-use crate::workspace::session::WorkspaceSession;
 
 fn input(
     window: &mut Window,
@@ -58,7 +58,7 @@ fn choose_file(target: Entity<InputState>, window: &mut Window, cx: &mut App) {
 
 pub struct LanguageSettingsView {
     language: Entity<LanguageManager>,
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     java_cmd: Entity<InputState>,
     java_home: Entity<InputState>,
     kotlin_cmd: Entity<InputState>,
@@ -76,7 +76,7 @@ pub struct LanguageSettingsView {
 impl LanguageSettingsView {
     pub fn new(
         language: Entity<LanguageManager>,
-        session: Entity<WorkspaceSession>,
+        session: Entity<Session>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -276,7 +276,7 @@ struct ConfigRow {
 }
 
 pub struct LaunchSettingsView {
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     project: ProjectId,
     rows: Vec<ConfigRow>,
     error: Option<String>,
@@ -284,14 +284,14 @@ pub struct LaunchSettingsView {
 
 impl LaunchSettingsView {
     pub fn new(
-        session: Entity<WorkspaceSession>,
+        session: Entity<Session>,
         project: ProjectId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let configs = session
             .read(cx)
-            .workspace
+            .store
             .project(project)
             .map(|p| p.launch_configs.clone())
             .unwrap_or_default();
@@ -405,7 +405,7 @@ impl LaunchSettingsView {
         }
         let project = self.project;
         self.session.update(cx, |s, cx| {
-            if let Some(p) = s.workspace.projects.iter_mut().find(|p| p.id == project) {
+            if let Some(p) = s.store.project_mut(project) {
                 p.launch_configs = out;
             }
             s.mark_dirty(cx);
@@ -420,7 +420,7 @@ impl Render for LaunchSettingsView {
         let name = self
             .session
             .read(cx)
-            .workspace
+            .store
             .project(self.project)
             .map(|p| p.name.clone())
             .unwrap_or_default();

@@ -39,7 +39,7 @@ impl log::Log for Logger {
 }
 
 pub fn init() {
-    let dir = crate::workspace::persistence::data_dir().join("logs");
+    let dir = crate::projects::persistence::data_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
     let file = std::fs::OpenOptions::new()
         .create(true)

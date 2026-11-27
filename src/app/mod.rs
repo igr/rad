@@ -15,9 +15,8 @@ actions!(
         AddProject,
         RemoveProject,
         Refresh,
-        NewWorkspace,
-        OpenWorkspace,
-        RenameWorkspace,
+        NewGroup,
+        CloseProject,
         Quit,
         CloseWindow,
         GoBack,
@@ -42,7 +41,7 @@ actions!(
     ]
 );
 
-pub const WORKSPACE_CONTEXT: &str = "RadWorkspace";
+pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
 
 /// Key context of the embedded terminal (set by the terminal component).
@@ -61,15 +60,15 @@ pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = terminal_passthrough_bindings();
     bindings.extend([
-        KeyBinding::new("cmd-1", ShowBrowse, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("cmd-2", ShowTerminal, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("cmd-3", ShowReview, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-1", ShowBrowse, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-2", ShowReview, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-3", ShowTerminal, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("cmd-shift-o", AddProject, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("cmd-r", Refresh, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("cmd-t", NewShell, Some(WORKSPACE_CONTEXT)),
-        KeyBinding::new("ctrl-cmd-s", ToggleProjects, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseWindow, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-shift-o", AddProject, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-r", Refresh, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("ctrl-cmd-s", ToggleProjects, Some(WINDOW_CONTEXT)),
         // Browse-only shortcuts, so they never take keys from a focused terminal.
         KeyBinding::new("cmd-p", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
@@ -100,11 +99,10 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Quit RAD", Quit),
         ]),
         Menu::new("File").items([
-            MenuItem::action("New Workspace…", NewWorkspace),
-            MenuItem::action("Open Workspace…", OpenWorkspace),
-            MenuItem::action("Rename Workspace…", RenameWorkspace),
-            MenuItem::separator(),
             MenuItem::action("Add Project Folder…", AddProject),
+            MenuItem::action("New Group…", NewGroup),
+            MenuItem::separator(),
+            MenuItem::action("Close Project", CloseProject),
             MenuItem::action("Remove Selected Project…", RemoveProject),
             MenuItem::separator(),
             MenuItem::action("Close Window", CloseWindow),
@@ -123,8 +121,8 @@ pub fn init(cx: &mut App) {
         ]),
         Menu::new("View").items([
             MenuItem::action("Browse", ShowBrowse),
-            MenuItem::action("Terminal", ShowTerminal),
             MenuItem::action("Review", ShowReview),
+            MenuItem::action("Terminal", ShowTerminal),
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),
@@ -183,7 +181,7 @@ mod tests {
         let mut bindings = vec![KeyBinding::new("cmd-shift-f", ShowReview, Some("Input"))];
         bindings.extend(key_bindings());
         let keymap = Keymap::new(bindings);
-        let stack: Vec<KeyContext> = ["Root", WORKSPACE_CONTEXT, BROWSE_CONTEXT, "Input"]
+        let stack: Vec<KeyContext> = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"]
             .iter()
             .map(|n| KeyContext::parse(n).unwrap())
             .collect();
@@ -204,7 +202,7 @@ mod tests {
             KeyBinding::new("tab", ShowBrowse, Some("Root")),
             KeyBinding::new("shift-tab", ShowReview, Some("Root")),
             KeyBinding::new("cmd-c", ShowTerminal, Some("Root")),
-            KeyBinding::new("cmd-2", ShowTerminal, Some(WORKSPACE_CONTEXT)),
+            KeyBinding::new("cmd-3", ShowTerminal, Some(WINDOW_CONTEXT)),
         ];
         bindings.extend(terminal_passthrough_bindings());
         let keymap = Keymap::new(bindings);
@@ -214,8 +212,8 @@ mod tests {
                 .map(|n| KeyContext::parse(n).unwrap())
                 .collect()
         };
-        let in_terminal = stack(&["Root", WORKSPACE_CONTEXT, TERMINAL_CONTEXT]);
-        let in_browse = stack(&["Root", WORKSPACE_CONTEXT, BROWSE_CONTEXT]);
+        let in_terminal = stack(&["Root", WINDOW_CONTEXT, TERMINAL_CONTEXT]);
+        let in_browse = stack(&["Root", WINDOW_CONTEXT, BROWSE_CONTEXT]);
         for key in ["tab", "shift-tab", "cmd-c"] {
             let input = [Keystroke::parse(key).unwrap()];
             let (found, _) = keymap.bindings_for_input(&input, &in_terminal);
@@ -229,7 +227,7 @@ mod tests {
         }
         // View switching still works while the terminal has focus.
         let (found, _) =
-            keymap.bindings_for_input(&[Keystroke::parse("cmd-2").unwrap()], &in_terminal);
+            keymap.bindings_for_input(&[Keystroke::parse("cmd-3").unwrap()], &in_terminal);
         assert_eq!(found.len(), 1);
     }
 }

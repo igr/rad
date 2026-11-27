@@ -1,4 +1,4 @@
-//! Workspace-owned terminal sessions and the Terminal view.
+//! Window-owned terminal sessions and the Terminal view.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,8 +17,8 @@ use gpui_libghostty::{ClipboardOperation, TerminalOptions};
 
 use super::launch::{LaunchSpec, read_status_file, terminal_command};
 use crate::platform;
-use crate::workspace::model::{LaunchConfig, ProjectId};
-use crate::workspace::session::{SessionEvent, WorkspaceSession};
+use crate::projects::model::{LaunchConfig, ProjectId};
+use crate::projects::session::{Session, SessionEvent};
 
 // The adapter macro uses GPUI names that this GPUI version marks deprecated.
 #[allow(deprecated)]
@@ -55,7 +55,7 @@ impl TerminalSession {
 }
 
 pub struct TerminalPanel {
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     sessions: Vec<TerminalSession>,
     active: Option<TerminalSessionId>,
     shown: bool,
@@ -68,7 +68,7 @@ pub struct TerminalPanel {
 }
 
 impl TerminalPanel {
-    pub fn new(session: Entity<WorkspaceSession>, cx: &mut Context<Self>) -> Self {
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor()
@@ -214,7 +214,7 @@ impl TerminalPanel {
     ) -> Result<TerminalSessionId, String> {
         let ws = self.session.read(cx);
         let project = ws
-            .workspace
+            .store
             .project(project_id)
             .ok_or("The project no longer exists.")?;
         if !project.root.is_dir() {
@@ -425,7 +425,7 @@ impl TerminalPanel {
             .h_full()
             .border_r_1()
             .border_color(cx.theme().border);
-        if let Some(project) = selected_project.and_then(|id| ws.workspace.project(id)) {
+        if let Some(project) = selected_project.and_then(|id| ws.store.project(id)) {
             let project_id = project.id;
             col = col.child(
                 Label::new(format!("New in {}", project.name))
@@ -481,7 +481,7 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground),
             );
         }
-        for project in &ws.workspace.projects {
+        for project in ws.store.open_projects() {
             let mine: Vec<&TerminalSession> = self
                 .sessions
                 .iter()
@@ -549,7 +549,7 @@ impl Render for TerminalPanel {
         let main: AnyElement = match active {
             Some(s) => {
                 let project_name = ws
-                    .workspace
+                    .store
                     .project(s.project_id)
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "removed project".into());
@@ -635,7 +635,7 @@ impl Render for TerminalPanel {
                     )
                 })
                 .when(ws.selected_project().is_none(), |d| {
-                    d.child(Label::new("Add a project first.").text_sm())
+                    d.child(Label::new("No open project. Open one in the Projects bar.").text_sm())
                 })
                 .into_any_element(),
         };

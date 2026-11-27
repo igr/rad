@@ -1,4 +1,4 @@
-//! Window-owned workspace state and long-lived services.
+//! Window-owned project state and long-lived services.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,8 +9,9 @@ use std::time::Duration;
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
-use super::model::{ProjectId, ViewKind, Workspace};
-use super::persistence::{self, AppState, LoadError};
+use super::legacy;
+use super::model::{GroupId, ProjectId, ProjectStore, ViewKind};
+use super::persistence::{self, LoadError};
 use crate::platform::{self, LoginEnvironment};
 use crate::review::git::{self, WorktreeInfo};
 
@@ -88,12 +89,12 @@ impl FsChange {
 pub enum SessionEvent {
     ProjectsChanged,
     SelectionChanged,
-    ProjectRemoved(ProjectId),
+    /// An open project closed (also when it was removed).
+    ProjectClosed(ProjectId),
     DiscoveryChanged,
     FsChanged(Arc<FsChange>),
     /// Manual or focus refresh: re-read disk and Git state.
     RefreshRequested,
-    WorkspaceRenamed,
     /// A problem the user should see now (for example a failed save).
     Notice(String),
 }
@@ -106,24 +107,19 @@ fn next_save_seq() -> u64 {
     SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Writes a workspace snapshot unless a newer snapshot was already written.
-fn write_snapshot(config_dir: &Path, workspace: &Workspace, seq: u64) -> std::io::Result<()> {
+/// Writes a snapshot of the project list unless a newer snapshot was already written.
+fn write_snapshot(config_dir: &Path, store: &ProjectStore, seq: u64) -> std::io::Result<()> {
     let mut last = LAST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if seq < *last {
         return Ok(());
     }
-    persistence::save_workspace(config_dir, workspace)?;
-    let state = AppState {
-        schema_version: persistence::APP_STATE_SCHEMA_VERSION,
-        last_workspace: Some(workspace.id),
-    };
-    persistence::save_app_state(config_dir, &state)?;
+    persistence::save_projects(config_dir, store)?;
     *last = seq;
     Ok(())
 }
 
-pub struct WorkspaceSession {
-    pub workspace: Workspace,
+pub struct Session {
+    pub store: ProjectStore,
     pub config_dir: PathBuf,
     /// Problems found while loading saved state. Shown once, never written back.
     pub notices: Vec<String>,
@@ -131,6 +127,8 @@ pub struct WorkspaceSession {
     pub login_shell: PathBuf,
     pub login_env: Option<Arc<LoginEnvironment>>,
     save_task: Option<Task<()>>,
+    /// `projects.json` could not be read: never write it in this run.
+    save_blocked: bool,
     watcher: Option<notify::RecommendedWatcher>,
     watched: HashSet<PathBuf>,
     fs_tx: smol::channel::Sender<notify::Result<notify::Event>>,
@@ -139,40 +137,40 @@ pub struct WorkspaceSession {
     _env_task: Task<()>,
 }
 
-impl EventEmitter<SessionEvent> for WorkspaceSession {}
+impl EventEmitter<SessionEvent> for Session {}
 
-impl WorkspaceSession {
-    /// Opens the last workspace, or a new one when none can be loaded.
-    pub fn load_or_create(cx: &mut Context<Self>) -> Self {
+impl Session {
+    /// Reads `projects.json`. On the first start it moves the old workspace files into it.
+    pub fn load(cx: &mut Context<Self>) -> Self {
         let config_dir = persistence::config_dir();
         let mut notices = persistence::copy_legacy(&persistence::data_dir(), &config_dir);
-        let app_state = persistence::load_app_state(&config_dir);
-        let mut workspace = None;
-        if let Some(id) = app_state.last_workspace {
-            let path = persistence::workspace_path(&config_dir, id);
-            match persistence::load_workspace(&path) {
-                Ok(ws) => workspace = Some(ws),
-                Err(LoadError::Missing) => {}
-                Err(e) => notices.push(format!(
-                    "Could not open the last workspace ({}): {e}. It was left unchanged.",
-                    platform::tilde(&path)
-                )),
+        let mut save_blocked = false;
+        let store = match persistence::load_projects(&config_dir) {
+            Ok(store) => store,
+            Err(LoadError::Missing) => match legacy::migrate_workspaces(&config_dir) {
+                Some((store, notes)) => {
+                    notices.extend(notes);
+                    store
+                }
+                None => ProjectStore::default(),
+            },
+            Err(e) => {
+                notices.push(format!(
+                    "{}: {e}. RAD did not change it; changes in this run are not saved.",
+                    platform::tilde(&persistence::projects_path(&config_dir))
+                ));
+                save_blocked = true;
+                ProjectStore::default()
             }
-        }
-        let workspace = workspace.unwrap_or_else(|| {
-            let (existing, _) = persistence::list_workspaces(&config_dir);
-            existing
-                .first()
-                .and_then(|e| persistence::load_workspace(&e.path).ok())
-                .unwrap_or_else(|| Workspace::new("My Workspace"))
-        });
-        Self::new(workspace, config_dir, notices, cx)
+        };
+        Self::new(store, config_dir, notices, save_blocked, cx)
     }
 
     pub fn new(
-        workspace: Workspace,
+        store: ProjectStore,
         config_dir: PathBuf,
         notices: Vec<String>,
+        save_blocked: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let (fs_tx, fs_rx) = smol::channel::bounded(4096);
@@ -202,13 +200,14 @@ impl WorkspaceSession {
             });
         });
         let mut this = Self {
-            workspace,
+            store,
             config_dir,
             notices,
             runtime: HashMap::new(),
             login_shell,
             login_env: None,
             save_task: None,
+            save_blocked,
             watcher: None,
             watched: HashSet::new(),
             fs_tx,
@@ -217,8 +216,7 @@ impl WorkspaceSession {
             _env_task: env_task,
         };
         this.ensure_watcher();
-        let ids: Vec<ProjectId> = this.workspace.projects.iter().map(|p| p.id).collect();
-        for id in ids {
+        for id in this.store.open.clone() {
             this.discover(id, cx);
         }
         this.save_now();
@@ -259,7 +257,7 @@ impl WorkspaceSession {
     fn apply_fs_change(&mut self, change: Arc<FsChange>, cx: &mut Context<Self>) {
         // A project root that appears or disappears changes its runtime state.
         let mut rediscover = Vec::new();
-        for project in &self.workspace.projects {
+        for project in self.store.open_projects() {
             let exists = project.root.is_dir();
             let rt = self.runtime.entry(project.id).or_default();
             if rt.exists != exists {
@@ -291,7 +289,7 @@ impl WorkspaceSession {
     /// Watches project roots and Git metadata directories.
     fn sync_watches(&mut self) {
         let mut wanted = HashSet::new();
-        for project in &self.workspace.projects {
+        for project in self.store.open_projects() {
             if project.root.is_dir() {
                 wanted.insert(project.root.clone());
             }
@@ -329,7 +327,7 @@ impl WorkspaceSession {
     }
 
     pub fn discover(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        let Some(project) = self.workspace.project(id) else {
+        let Some(project) = self.store.project(id) else {
             return;
         };
         let root = project.root.clone();
@@ -385,12 +383,12 @@ impl WorkspaceSession {
     }
 
     pub fn selected_project(&self) -> Option<ProjectId> {
-        self.workspace.ui.selected_project
+        self.store.ui.selected_project
     }
 
     pub fn select_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        if self.workspace.ui.selected_project != Some(id) && self.workspace.project(id).is_some() {
-            self.workspace.ui.selected_project = Some(id);
+        if self.store.ui.selected_project != Some(id) && self.store.is_open(id) {
+            self.store.ui.selected_project = Some(id);
             self.mark_dirty(cx);
             cx.emit(SessionEvent::SelectionChanged);
             cx.notify();
@@ -398,43 +396,133 @@ impl WorkspaceSession {
     }
 
     pub fn set_active_view(&mut self, view: ViewKind, cx: &mut Context<Self>) {
-        if self.workspace.ui.active_view != view {
-            self.workspace.ui.active_view = view;
+        if self.store.ui.active_view != view {
+            self.store.ui.active_view = view;
             self.mark_dirty(cx);
             cx.notify();
         }
     }
 
-    pub fn add_projects(&mut self, roots: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let mut last = None;
+    /// Adds each folder (a known folder keeps its project and group), opens it, and selects the
+    /// last one.
+    pub fn add_projects(
+        &mut self,
+        roots: Vec<PathBuf>,
+        group: Option<GroupId>,
+        cx: &mut Context<Self>,
+    ) {
+        if roots.is_empty() {
+            return;
+        }
         for root in roots {
             let root = root.canonicalize().unwrap_or(root);
-            let id = self.workspace.add_project(root);
-            self.runtime.entry(id).or_default();
-            self.discover(id, cx);
-            last = Some(id);
+            let id = self.store.add_project(root, group);
+            self.open_quietly(id, cx);
         }
-        if let Some(id) = last {
-            self.workspace.ui.selected_project = Some(id);
+        cx.emit(SessionEvent::SelectionChanged);
+        self.changed(cx);
+    }
+
+    /// Opens and selects the project.
+    pub fn open_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        if self.open_quietly(id, cx) {
             cx.emit(SessionEvent::SelectionChanged);
+            self.changed(cx);
         }
-        self.sync_watches();
-        self.mark_dirty(cx);
-        cx.emit(SessionEvent::ProjectsChanged);
-        cx.notify();
+    }
+
+    /// Opens the group's closed projects and returns them (see `ProjectStore::open_group`).
+    pub fn open_group(&mut self, group: GroupId, cx: &mut Context<Self>) -> Vec<ProjectId> {
+        let before = self.store.ui.selected_project;
+        let opened = self.store.open_group(group);
+        for id in &opened {
+            self.discover(*id, cx);
+        }
+        if !opened.is_empty() || before != self.store.ui.selected_project {
+            cx.emit(SessionEvent::SelectionChanged);
+            self.changed(cx);
+        }
+        opened
+    }
+
+    /// Closes the project. Callers must stop its terminal sessions first.
+    pub fn close_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        if self.store.close_project(id) {
+            self.runtime.remove(&id);
+            cx.emit(SessionEvent::ProjectClosed(id));
+            cx.emit(SessionEvent::SelectionChanged);
+            self.changed(cx);
+        }
     }
 
     /// Removes RAD's record of the project. Callers must stop owned sessions first.
     pub fn remove_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        if self.workspace.remove_project(id).is_some() {
+        let was_open = self.store.is_open(id);
+        if self.store.remove_project(id).is_some() {
             self.runtime.remove(&id);
-            self.sync_watches();
-            self.mark_dirty(cx);
-            cx.emit(SessionEvent::ProjectRemoved(id));
-            cx.emit(SessionEvent::ProjectsChanged);
+            if was_open {
+                cx.emit(SessionEvent::ProjectClosed(id));
+            }
             cx.emit(SessionEvent::SelectionChanged);
-            cx.notify();
+            self.changed(cx);
         }
+    }
+
+    pub fn new_group(&mut self, name: String, cx: &mut Context<Self>) -> Option<GroupId> {
+        let id = self.store.new_group(&name);
+        if id.is_some() {
+            self.changed(cx);
+        }
+        id
+    }
+
+    pub fn rename_group(&mut self, id: GroupId, name: String, cx: &mut Context<Self>) {
+        if self.store.rename_group(id, &name) {
+            self.changed(cx);
+        }
+    }
+
+    pub fn delete_group(&mut self, id: GroupId, cx: &mut Context<Self>) {
+        if self.store.delete_group(id) {
+            self.changed(cx);
+        }
+    }
+
+    pub fn move_to_group(
+        &mut self,
+        project: ProjectId,
+        group: Option<GroupId>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.store.move_to_group(project, group) {
+            self.changed(cx);
+        }
+    }
+
+    pub fn set_folded(&mut self, id: GroupId, folded: bool, cx: &mut Context<Self>) {
+        self.store.set_folded(id, folded);
+        self.mark_dirty(cx);
+        cx.notify();
+    }
+
+    /// Opens and selects without events; starts discovery for a project that was closed.
+    fn open_quietly(&mut self, id: ProjectId, cx: &mut Context<Self>) -> bool {
+        let was_open = self.store.is_open(id);
+        if !self.store.open_project(id) {
+            return false;
+        }
+        if !was_open {
+            self.discover(id, cx);
+        }
+        true
+    }
+
+    /// After a change of the project list or the groups.
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.sync_watches();
+        self.mark_dirty(cx);
+        cx.emit(SessionEvent::ProjectsChanged);
+        cx.notify();
     }
 
     /// Sets or clears the Maven/Gradle import root used for a project's language services.
@@ -444,26 +532,15 @@ impl WorkspaceSession {
         root: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        if let Some(p) = self.workspace.projects.iter_mut().find(|p| p.id == id) {
+        if let Some(p) = self.store.project_mut(id) {
             p.build_root_override = root;
             self.mark_dirty(cx);
             cx.notify();
         }
     }
 
-    pub fn rename_workspace(&mut self, name: String, cx: &mut Context<Self>) {
-        let name = name.trim().to_string();
-        if !name.is_empty() && name != self.workspace.name {
-            self.workspace.name = name;
-            self.mark_dirty(cx);
-            cx.emit(SessionEvent::WorkspaceRenamed);
-            cx.notify();
-        }
-    }
-
     pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<ProjectId> = self.workspace.projects.iter().map(|p| p.id).collect();
-        for id in ids {
+        for id in self.store.open.clone() {
             self.discover(id, cx);
         }
         cx.emit(SessionEvent::RefreshRequested);
@@ -471,28 +548,27 @@ impl WorkspaceSession {
 
     /// Schedules a debounced save.
     pub fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        if self.save_blocked {
+            return;
+        }
         self.save_task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 cx.background_executor()
                     .timer(Duration::from_millis(400))
                     .await;
                 // Snapshot on the UI thread; write (with fsync) in the background.
-                let Ok((config_dir, workspace, seq)) = this.update(cx, |this, _| {
-                    (
-                        this.config_dir.clone(),
-                        this.workspace.clone(),
-                        next_save_seq(),
-                    )
+                let Ok((config_dir, store, seq)) = this.update(cx, |this, _| {
+                    (this.config_dir.clone(), this.store.clone(), next_save_seq())
                 }) else {
                     return;
                 };
                 let result = cx
-                    .background_spawn(async move { write_snapshot(&config_dir, &workspace, seq) })
+                    .background_spawn(async move { write_snapshot(&config_dir, &store, seq) })
                     .await;
                 if let Err(e) = result {
                     let _ = this.update(cx, |_, cx| {
                         cx.emit(SessionEvent::Notice(format!(
-                            "Saving the workspace failed: {e}"
+                            "Saving the project list failed: {e}"
                         )));
                     });
                 }
@@ -500,35 +576,17 @@ impl WorkspaceSession {
         );
     }
 
-    /// Writes synchronously (used on quit and when switching workspaces).
+    /// Writes synchronously (used on quit).
     pub fn save_now(&mut self) {
         self.save_task = None;
-        if let Err(e) = write_snapshot(&self.config_dir, &self.workspace, next_save_seq()) {
-            log::error!("saving workspace failed: {e}");
+        if self.save_blocked {
+            return;
+        }
+        if let Err(e) = write_snapshot(&self.config_dir, &self.store, next_save_seq()) {
+            log::error!("saving the project list failed: {e}");
             self.notices
-                .push(format!("Saving the workspace failed: {e}"));
+                .push(format!("Saving the project list failed: {e}"));
         }
-    }
-
-    /// Replaces the open workspace (after the caller stopped sessions of the old one).
-    pub fn switch_to(&mut self, workspace: Workspace, cx: &mut Context<Self>) {
-        self.save_now();
-        let old: Vec<ProjectId> = self.workspace.projects.iter().map(|p| p.id).collect();
-        self.workspace = workspace;
-        self.runtime.clear();
-        for id in old {
-            cx.emit(SessionEvent::ProjectRemoved(id));
-        }
-        let ids: Vec<ProjectId> = self.workspace.projects.iter().map(|p| p.id).collect();
-        for id in ids {
-            self.discover(id, cx);
-        }
-        self.sync_watches();
-        self.save_now();
-        cx.emit(SessionEvent::ProjectsChanged);
-        cx.emit(SessionEvent::SelectionChanged);
-        cx.emit(SessionEvent::WorkspaceRenamed);
-        cx.notify();
     }
 }
 

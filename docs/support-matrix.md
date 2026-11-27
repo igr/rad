@@ -14,6 +14,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Light and dark appearance | Verified (follows a system change while running) |
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌃⌘S) | GUI unverified |
+| Projects bar: open projects, groups, right-click menus, drag and drop, Open Group and Close Group | GUI unverified |
+| `projects.json` and the move from workspace files on the first start | Verified headless (tests); GUI unverified |
 | Config folder `~/.config/rad/` and the first-start copy from the old folder | Verified headless |
 | Launch from Finder (`.app`) | Verified (launchd's minimal PATH; tools found through the login shell) |
 

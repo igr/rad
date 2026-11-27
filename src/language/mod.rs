@@ -20,8 +20,8 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::browse::document::{DocUri, file_uri};
-use crate::workspace::model::ProjectId;
-use crate::workspace::session::{FsChange, WorkspaceSession};
+use crate::projects::model::ProjectId;
+use crate::projects::session::{FsChange, Session};
 use build_root::{BuildRoot, build_root_for, is_build_file};
 use position::{LineIndex, PositionEncoding};
 use settings::LanguageSettings;
@@ -149,7 +149,7 @@ struct DocInfo {
 }
 
 pub struct LanguageManager {
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     settings: LanguageSettings,
     settings_note: Option<String>,
     servers: HashMap<ServerKey, Server>,
@@ -175,8 +175,8 @@ pub fn kill_all_server_groups() {
 }
 
 impl LanguageManager {
-    pub fn new(session: Entity<WorkspaceSession>, cx: &mut Context<Self>) -> Self {
-        let data_dir = crate::workspace::persistence::data_dir();
+    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+        let data_dir = crate::projects::persistence::data_dir();
         let config_dir = session.read(cx).config_dir.clone();
         let (settings, settings_note) = LanguageSettings::load(&config_dir);
         let log_dir = data_dir.join("logs");
@@ -292,13 +292,8 @@ impl LanguageManager {
             .ok_or("Git snapshots are not indexed by language services")?;
         let ws = self.session.read(cx);
         let project = project
-            .and_then(|id| ws.workspace.project(id))
-            .or_else(|| {
-                ws.workspace
-                    .projects
-                    .iter()
-                    .find(|p| path.starts_with(&p.root))
-            })
+            .and_then(|id| ws.store.project(id))
+            .or_else(|| ws.store.open_projects().find(|p| path.starts_with(&p.root)))
             .ok_or("The file is outside every project")?;
         let limit = ws
             .worktree(project.id)
@@ -895,7 +890,7 @@ impl LanguageManager {
 
     fn keys_for_project(&self, project: ProjectId, cx: &App) -> Vec<ServerKey> {
         let ws = self.session.read(cx);
-        let Some(p) = ws.workspace.project(project) else {
+        let Some(p) = ws.store.project(project) else {
             return Vec::new();
         };
         self.servers
@@ -940,29 +935,19 @@ impl LanguageManager {
     }
 
     /// Stops servers no other project still uses.
-    pub fn project_removed(&mut self, _project: ProjectId, cx: &mut Context<Self>) {
+    /// Stops the servers that no open project uses any more.
+    pub fn project_closed(&mut self, _project: ProjectId, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
-        let roots: Vec<PathBuf> = ws
-            .workspace
-            .projects
-            .iter()
-            .map(|p| p.root.clone())
-            .collect();
+        let roots: Vec<PathBuf> = ws.store.open_projects().map(|p| p.root.clone()).collect();
         let worktrees: Vec<PathBuf> = ws
-            .workspace
-            .projects
-            .iter()
+            .store
+            .open_projects()
             .filter_map(|p| ws.worktree(p.id).map(|w| w.root.clone()))
             .collect();
         let unused: Vec<ServerKey> = self
             .servers
             .keys()
-            .filter(|k| {
-                !roots
-                    .iter()
-                    .any(|r| k.build.root.starts_with(r) || r.starts_with(&k.build.root))
-                    && !worktrees.iter().any(|w| k.build.root.starts_with(w))
-            })
+            .filter(|k| !server_in_use(&k.build.root, &roots, &worktrees))
             .cloned()
             .collect();
         for key in unused {
@@ -1355,11 +1340,29 @@ fn serves_project(build_root: &Path, project_root: &Path) -> bool {
     build_root.starts_with(project_root) || project_root.starts_with(build_root)
 }
 
+/// A server stays while its build root is inside, or holds, an open project's root, or is inside
+/// the Git worktree of an open project.
+fn server_in_use(build_root: &Path, roots: &[PathBuf], worktrees: &[PathBuf]) -> bool {
+    roots
+        .iter()
+        .any(|r| build_root.starts_with(r) || r.starts_with(build_root))
+        || worktrees.iter().any(|w| build_root.starts_with(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     // `gpui_kit::*` also exports a `test` macro; use the standard one.
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_server_stays_while_an_open_project_shares_its_worktree() {
+        let roots = vec![PathBuf::from("/w/b")];
+        let worktrees = vec![PathBuf::from("/w")];
+        assert!(server_in_use(Path::new("/w/a"), &roots, &worktrees));
+        assert!(!server_in_use(Path::new("/x/a"), &roots, &worktrees));
+        assert!(server_in_use(Path::new("/w/b/sub"), &roots, &[]));
+    }
 
     #[test]
     fn restart_reaches_only_the_projects_own_servers() {

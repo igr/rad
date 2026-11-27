@@ -4,9 +4,9 @@ mod config;
 mod language;
 mod logging;
 mod platform;
+mod projects;
 mod review;
 mod terminal;
-mod workspace;
 
 fn main() {
     logging::init();
@@ -18,8 +18,8 @@ fn main() {
             // First: turns an old language-settings.json into config.json before anyone reads it.
             // Notes about the file appear when the window becomes active and reloads it.
             let (config, _) = config::load(
-                &workspace::persistence::config_dir(),
-                &workspace::persistence::data_dir(),
+                &projects::persistence::config_dir(),
+                &projects::persistence::data_dir(),
             );
             let (theme, _) = config::UiTheme::new(&config.theme);
             let appearance = theme.appearance;

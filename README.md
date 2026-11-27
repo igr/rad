@@ -2,13 +2,13 @@
 
 Called VCR (Vibe Control Review) until 2026-11-27.
 
-A native macOS workspace for three jobs on a group of local projects:
+A native macOS app for three jobs on your local projects:
 
 - **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition, Find References, Back/Forward.
-- **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
 - **Review**: read-only Git changes grouped by worktree, with diffs and navigation into the source: uncommitted changes, the commits of the branch, or both.
+- **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
 
-Settings and workspaces are in `~/.config/rad/` (`config.json`: language servers and theme colors; see [docs/setup.md](docs/setup.md#configjson)).
+The Projects bar lists the open projects at the top, and all projects and groups below. Settings and the project list are in `~/.config/rad/`: `config.json` holds the language servers and theme colors (see [docs/setup.md](docs/setup.md#configjson)), and `projects.json` holds the projects, the groups and what is open.
 
 Built with Rust, [GPUI](https://github.com/zed-industries/zed) through [GPUI Kit](https://github.com/longbridge/gpui-kit), and an embedded [Ghostty](https://ghostty.org) terminal (`gpui-libghostty`).
 

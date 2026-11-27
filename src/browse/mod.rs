@@ -31,8 +31,8 @@ use crate::app::{
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
 use crate::platform::tilde;
-use crate::workspace::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
-use crate::workspace::session::{SessionEvent, WorkspaceSession};
+use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
+use crate::projects::session::{Session, SessionEvent};
 use document::{Content, DocUri};
 use history::{History, NavEntry};
 use outline::OutlineItem;
@@ -104,7 +104,7 @@ struct ProjectBrowse {
 }
 
 pub struct BrowseView {
-    session: Entity<WorkspaceSession>,
+    session: Entity<Session>,
     pub language: Entity<LanguageManager>,
     docs: HashMap<DocUri, DocEntry>,
     projects: HashMap<ProjectId, ProjectBrowse>,
@@ -117,11 +117,7 @@ pub struct BrowseView {
 }
 
 impl BrowseView {
-    pub fn new(
-        session: Entity<WorkspaceSession>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = cx.new(|cx| LanguageManager::new(session.clone(), cx));
         let subs = vec![
             cx.subscribe_in(
@@ -183,9 +179,23 @@ impl BrowseView {
 
     fn on_session_event(&mut self, ev: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            SessionEvent::ProjectRemoved(id) => {
-                self.projects.remove(id);
-                self.language.update(cx, |l, cx| l.project_removed(*id, cx));
+            SessionEvent::ProjectClosed(id) => {
+                // Release the project's documents, so a reopen reads them from disk again.
+                if let Some(closed) = self.projects.remove(id) {
+                    let closed: Vec<DocUri> = closed.tabs.iter().map(|t| t.uri.clone()).collect();
+                    let shown: Vec<DocUri> = self
+                        .projects
+                        .values()
+                        .flat_map(|p| p.tabs.iter().map(|t| t.uri.clone()))
+                        .collect();
+                    for uri in released_uris(&closed, &shown) {
+                        self.docs.remove(&uri);
+                        self.loading.remove(&uri);
+                        self.language
+                            .update(cx, |l, cx| l.document_closed(&uri, cx));
+                    }
+                }
+                self.language.update(cx, |l, cx| l.project_closed(*id, cx));
             }
             SessionEvent::FsChanged(change) => {
                 let change = change.clone();
@@ -231,7 +241,7 @@ impl BrowseView {
             | SessionEvent::DiscoveryChanged => {
                 self.ensure_project(window, cx);
             }
-            SessionEvent::WorkspaceRenamed | SessionEvent::Notice(_) => {}
+            SessionEvent::Notice(_) => {}
         }
         cx.notify();
     }
@@ -257,17 +267,11 @@ impl BrowseView {
     fn ensure_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
         let ws = self.session.read(cx);
-        let Some(project) = ws.workspace.project(id) else {
+        let Some(project) = ws.store.project(id) else {
             return;
         };
         let root = project.root.clone();
-        let saved = ws
-            .workspace
-            .ui
-            .projects
-            .get(&id)
-            .cloned()
-            .unwrap_or_default();
+        let saved = ws.store.ui.projects.get(&id).cloned().unwrap_or_default();
         self.projects.entry(id).or_insert_with(|| ProjectBrowse {
             tree: FileTree::new(root.clone(), saved.expanded_dirs.clone()),
             tabs: Vec::new(),
@@ -368,8 +372,8 @@ impl BrowseView {
         }
         self.session.update(cx, |s, cx| {
             for (id, ui) in states {
-                if s.workspace.project(id).is_some() {
-                    s.workspace.ui.projects.insert(id, ui);
+                if s.store.project(id).is_some() {
+                    s.store.ui.projects.insert(id, ui);
                 }
             }
             s.mark_dirty(cx);
@@ -737,7 +741,7 @@ impl BrowseView {
         let Some(root) = self
             .session
             .read(cx)
-            .workspace
+            .store
             .project(id)
             .map(|p| p.root.clone())
         else {
@@ -800,7 +804,7 @@ impl BrowseView {
         let Some(root) = self
             .session
             .read(cx)
-            .workspace
+            .store
             .project(project)
             .map(|p| p.root.clone())
         else {
@@ -944,7 +948,7 @@ impl BrowseView {
                     };
                     let ws = this.session.read(cx);
                     let same_project = ws.selected_project() == Some(project);
-                    let browse_visible = ws.workspace.ui.active_view == ViewKind::Browse;
+                    let browse_visible = ws.store.ui.active_view == ViewKind::Browse;
                     let action = nav_reply_action(
                         generation,
                         p.nav_generation,
@@ -1105,6 +1109,17 @@ fn apply_reveal(
     });
 }
 
+/// The documents of a closed project that no remaining tab shows, each once.
+fn released_uris(closed: &[DocUri], still_shown: &[DocUri]) -> Vec<DocUri> {
+    let mut released: Vec<DocUri> = Vec::new();
+    for uri in closed {
+        if !still_shown.contains(uri) && !released.contains(uri) {
+            released.push(uri.clone());
+        }
+    }
+    released
+}
+
 /// `path` relative to `root`; another path in full, with `~` for the home folder.
 fn path_label(path: &Path, root: &Path) -> String {
     match path.strip_prefix(root) {
@@ -1225,7 +1240,7 @@ impl BrowseView {
         let root = self
             .session
             .read(cx)
-            .workspace
+            .store
             .project(id)
             .map(|p| p.root.clone())
             .unwrap_or_default();
@@ -1468,7 +1483,7 @@ impl BrowseView {
         let message = entry.and_then(|e| e.content.describe());
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
         let header = match &tab.uri {
-            DocUri::File(path) => match self.session.read(cx).workspace.project(id) {
+            DocUri::File(path) => match self.session.read(cx).store.project(id) {
                 Some(p) => path_label(path, &p.root),
                 None => tilde(path),
             },
@@ -1711,7 +1726,7 @@ impl BrowseView {
         let root = self
             .session
             .read(cx)
-            .workspace
+            .store
             .project(id)
             .map(|p| p.root.clone())
             .unwrap_or_default();
@@ -1864,7 +1879,7 @@ impl Render for BrowseView {
                 .key_context(BROWSE_CONTEXT)
                 .track_focus(&self.focus)
                 .child(
-                    Label::new("Select or add a project to browse its files.")
+                    Label::new("No open project. Open one in the Projects bar.")
                         .text_color(cx.theme().muted_foreground),
                 )
                 .into_any_element();
@@ -1880,7 +1895,7 @@ impl Render for BrowseView {
             let root = self
                 .session
                 .read(cx)
-                .workspace
+                .store
                 .project(id)
                 .map(|p| tilde(&p.root))
                 .unwrap_or_default();
@@ -1895,13 +1910,10 @@ impl Render for BrowseView {
                     Label::new(format!("The project folder is missing: {root}"))
                         .text_color(cx.theme().danger),
                 )
-                .child(
-                    Label::new("Restore the folder or remove the project from the workspace.")
-                        .text_sm(),
-                )
+                .child(Label::new("Restore the folder, or remove the project from RAD.").text_sm())
                 .into_any_element();
         }
-        let ui = self.session.read(cx).workspace.ui.clone();
+        let ui = self.session.read(cx).store.ui.clone();
         let show_outline = self
             .projects
             .get(&id)
@@ -1919,10 +1931,10 @@ impl Render for BrowseView {
                 let sizes = state.read(cx).sizes().clone();
                 session.update(cx, |s, cx| {
                     if let Some(w) = sizes.first() {
-                        s.workspace.ui.file_panel_width = f32::from(*w);
+                        s.store.ui.file_panel_width = f32::from(*w);
                     }
                     if sizes.len() == 3 {
-                        s.workspace.ui.outline_width = f32::from(sizes[2]);
+                        s.store.ui.outline_width = f32::from(sizes[2]);
                     }
                     s.mark_dirty(cx);
                 });
@@ -1984,7 +1996,7 @@ fn _unused(_: PathBuf) {}
 #[cfg(test)]
 mod tests {
     use super::tree::{Entry, Row};
-    use super::{NavReplyAction, nav_reply_action, tree_row_icons};
+    use super::{DocUri, NavReplyAction, nav_reply_action, released_uris, tree_row_icons};
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
     use std::path::PathBuf;
 
@@ -1999,6 +2011,15 @@ mod tests {
             expanded,
             note: note.map(Into::into),
         }
+    }
+
+    #[test]
+    fn closing_a_project_releases_the_documents_no_other_project_shows() {
+        let a = DocUri::File("/p/a/A.java".into());
+        let b = DocUri::File("/p/b/B.java".into());
+        let shared = DocUri::File("/shared/S.java".into());
+        let released = released_uris(&[a.clone(), shared.clone(), a.clone()], &[shared, b]);
+        assert_eq!(released, vec![a]);
     }
 
     #[test]

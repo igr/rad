@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates a disposable RAD data directory whose workspace contains the Git review fixtures
-# and the Java/Kotlin fixtures. Usage:
+# Creates a disposable RAD data directory with an old-format workspace file (RAD moves it into
+# projects.json on the first start) that holds the Git review fixtures and the Java/Kotlin fixtures. Usage:
 #   tests/fixtures/make-test-workspace.sh <empty-dir>
 #   RAD_DATA_DIR=<empty-dir>/data ./target/release/rad
 set -eu

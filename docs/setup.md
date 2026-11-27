@@ -64,16 +64,15 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 | What | Where |
 | --- | --- |
 | App config (language servers, theme) | `~/.config/rad/config.json` |
-| Workspaces | `~/.config/rad/workspaces/<id>.json` |
-| Last open workspace | `~/.config/rad/app-state.json` |
+| Projects, groups, open projects, window layout | `~/.config/rad/projects.json` |
 | Language server state and indexes | `~/Library/Application Support/RAD/cache/` (safe to delete; rebuilt) |
 | Logs | `~/Library/Application Support/RAD/logs/` (`rad.log`, one file per language server) |
 
-Set `RAD_CONFIG_DIR=/some/dir` to use another config folder. Set `RAD_DATA_DIR=/some/dir` to keep everything (config, workspaces, logs, caches) in one other folder (useful for tests).
+Set `RAD_CONFIG_DIR=/some/dir` to use another config folder. Set `RAD_DATA_DIR=/some/dir` to keep everything (config, project list, logs, caches) in one other folder (useful for tests).
 
-On the first start, RAD copies the workspaces and the last open workspace from `~/Library/Application Support/RAD` and turns an old `language-settings.json` into `config.json`. The old files stay there.
+On the first start, RAD copies old files from `~/Library/Application Support/RAD` when they are only there, and turns an old `language-settings.json` into `config.json`. When `projects.json` does not exist yet, RAD moves the old workspace files (`workspaces/*.json`, `app-state.json`) into it: each workspace becomes a group with the same name, and the projects of the last open workspace are open. A folder that was in several workspaces becomes one project with all its saved commands. RAD never changes or deletes the old files.
 
-Workspace files are versioned JSON written atomically. A file from a newer RAD version is never overwritten.
+`projects.json` is versioned JSON written atomically. A file that RAD cannot read (invalid JSON, newer format) is never overwritten: RAD shows a note, starts with an empty list and saves nothing in that run.
 
 ### config.json
 

@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 
 use crate::language::settings::LanguageSettings;
 use crate::platform::tilde;
-use crate::workspace::persistence::write_atomic;
+use crate::projects::persistence::write_atomic;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 

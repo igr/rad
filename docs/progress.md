@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 92 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after showing the home folder as ~) |
+| `cargo test --locked` | 107 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after projects and groups) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -217,7 +217,39 @@ Manual check #39 is not run yet.
 
 In Browse, a button at the right end of the title bar hides and shows the outline, as the Projects button does at the left end. It does the same as ⌘⇧B and View → Toggle Outline. The icon and the tooltip show what a click does. The state is kept per project while RAD runs, as before. There is no UI test seam: manual check #40, not run yet.
 
+## Projects and groups (2026-11-27)
+
+Workspaces are gone. RAD keeps one list of projects in `~/.config/rad/projects.json`, with one-level groups. The Projects bar shows the open projects at the top (with Git status, running terminals and a close button) and all groups and projects below (fold a group with its chevron; a ● marks open projects). Right-click menus open, close, move and remove projects, and open, close, rename and delete groups; a project can be dragged onto a group. Only open projects have Git discovery, file watching, terminals, language servers and Review entries. On the first start RAD moves the old workspace files into `projects.json` (each workspace becomes a group) and leaves them unchanged. The screens are now Browse, Review, Terminal (⌘1, ⌘2, ⌘3). Design: `docs/superpowers/specs/2026-11-27-projects-and-groups-design.md`. Plan: `docs/superpowers/plans/2026-11-27-projects-and-groups.md`.
+
+| Test | Proves |
+| --- | --- |
+| `add_project_dedupes_by_root_and_keeps_the_group` | A known folder keeps its project and group; adding does not open (RED→GREEN) |
+| `closing_the_selected_project_selects_the_next_open_one` | Close moves the selection to the next open project, else the previous, else none (RED→GREEN) |
+| `open_group_opens_by_name_and_selects_the_first_unless_the_selection_is_inside` | Open Group order and selection rule (RED→GREEN) |
+| `remove_project_closes_it_and_drops_its_saved_state` | Remove closes the project and drops its saved tabs (RED→GREEN) |
+| `groups_sort_by_name_and_deleting_one_keeps_its_projects` | Case-insensitive sorting; trimmed names; deleting a group keeps its projects (RED→GREEN) |
+| `move_to_group_changes_the_group_and_refuses_unknown_ids` | Move to Group and No Group; unknown ids are refused (RED→GREEN) |
+| `sanitize_drops_stale_ids_and_fixes_the_selection` | Hand-edited or old files with stale ids load cleanly (RED→GREEN) |
+| `projects_round_trip`, `load_sanitizes_stale_ids` | `projects.json` saves and loads the whole store (RED→GREEN) |
+| `unreadable_projects_file_is_never_overwritten` | Invalid JSON or a newer format stays byte-identical (RED→GREEN) |
+| `each_workspace_becomes_a_group_and_the_last_one_is_open` | The move from workspace files: groups, open projects, UI state (RED→GREEN) |
+| `a_folder_in_two_workspaces_becomes_one_project` | One project, all saved commands, one build root and a note (RED→GREEN) |
+| `unreadable_workspace_files_are_skipped_with_a_note`, `nothing_to_move_without_workspace_files` | Bad old files are skipped and left unchanged; no old files, no move |
+| `a_server_stays_while_an_open_project_shares_its_worktree` | The "unused language server" rule, now fed with the open projects (characterization) |
+
+A fresh review found no critical issues and two important ones, both fixed; it also turned one set-aside case into a fix:
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| Closing a project kept its documents in Browse's cache and open in the language servers: stale text and an idle language service after a reopen | Browse releases every document that no other open project shows | `closing_a_project_releases_the_documents_no_other_project_shows` (RED→GREEN) |
+| A drop on a project row (also a click with slight mouse movement) took the project out of its group | A drop on a row moves the project into that row's group | `a_drop_on_a_project_row_moves_into_that_rows_group` (RED→GREEN) |
+| The move from workspaces dropped a saved command that differs from another only in its folder or environment | Such commands are kept | `saved_commands_that_differ_in_folder_or_environment_are_both_kept` (RED→GREEN) |
+
+Group names cannot be blank (owner request): one rule (`group_name`) trims the name and refuses an empty or white-space-only one, in the model and in the name dialog. In the dialog the Create/Rename button is disabled, Enter does nothing, and a note says "The name cannot be empty." Test: `blank_group_names_are_refused` (RED→GREEN).
+
+The workspace tests that tested removed code are gone (`workspace_round_trips`, `newer_app_state_is_never_overwritten`, and the two `Workspace` model tests); the others moved to `src/projects/`. Manual checks #41–#52 are not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#40.
+1. Run the manual checks #27–#52.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
