@@ -106,6 +106,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 50 | Click a project in a group while moving the mouse a little; drag a project onto another project row in the same group | The project stays in its group (a drag onto a row moves it into that row's group) | Not run yet |
 | 51 | With the Terminal view showing a running session, use the + menu, a right-click menu and its Move to Group submenu | Every menu and submenu is fully visible above the terminal surface | Not run yet |
 | 52 | + → New Group… and Rename Group… with an empty name, then only spaces, then a real name | With a blank name the Create/Rename button is disabled, Enter does nothing and the note "The name cannot be empty." shows; with a real name both work | Not run yet |
+| 53 | Open two projects, light and dark; then set `projects_open_mark` in `config.json` and click back into RAD | The ● of open projects in the full list is green and clear on the bar; the new color applies without a restart | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

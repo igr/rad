@@ -87,8 +87,8 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   },
   "theme": {
     "appearance": "system",
-    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe" },
-    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f" }
+    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "projects_open_mark": "#16a34a" },
+    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f", "projects_open_mark": "#22c55e" }
   }
 }
 ```
@@ -98,6 +98,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `theme.appearance` | `system` (follow macOS), `light` or `dark` |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
+| `projects_open_mark` | The ● that marks an open project in the full list of the Projects bar |
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null`, uses the default. RAD ignores keys it does not know, such as `file_list_stripe` from older versions. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 

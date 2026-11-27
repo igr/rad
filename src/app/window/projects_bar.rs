@@ -292,7 +292,7 @@ impl RadWindow {
                 d.child(
                     Label::new("●")
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                        .text_color(colors.projects_open_mark),
                 )
             })
             .context_menu(self.project_menu(id, ws, cx))

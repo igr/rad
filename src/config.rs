@@ -64,19 +64,23 @@ pub struct Palette {
     pub projects_background: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projects_active: Option<String>,
+    /// The mark (●) of an open project in the Projects bar.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects_open_mark: Option<String>,
 }
 
 impl Palette {
     /// The built-in colors of the light or the dark appearance.
     pub fn defaults(dark: bool) -> Self {
-        let [background, active] = if dark {
-            ["#18181b", "#1e3a5f"]
+        let [background, active, open_mark] = if dark {
+            ["#18181b", "#1e3a5f", "#22c55e"]
         } else {
-            ["#f3f4f6", "#dbeafe"]
+            ["#f3f4f6", "#dbeafe", "#16a34a"]
         };
         Self {
             projects_background: Some(background.into()),
             projects_active: Some(active.into()),
+            projects_open_mark: Some(open_mark.into()),
         }
     }
 }
@@ -264,6 +268,7 @@ fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> 
     Palette {
         projects_background: read("projects_background").flatten(),
         projects_active: read("projects_active").flatten(),
+        projects_open_mark: read("projects_open_mark").flatten(),
     }
 }
 
@@ -275,6 +280,7 @@ fn legacy_servers(path: &Path) -> Option<LanguageSettings> {
 pub struct Colors {
     pub projects_background: Hsla,
     pub projects_active: Hsla,
+    pub projects_open_mark: Hsla,
 }
 
 /// The colors of one appearance. A bad value uses that key's default and gives a note.
@@ -303,9 +309,15 @@ pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
         palette.projects_active.as_ref(),
         defaults.projects_active.as_ref(),
     );
+    let projects_open_mark = color(
+        "projects_open_mark",
+        palette.projects_open_mark.as_ref(),
+        defaults.projects_open_mark.as_ref(),
+    );
     let colors = Colors {
         projects_background: projects_background.expect("default exists"),
         projects_active: projects_active.expect("default exists"),
+        projects_open_mark: projects_open_mark.expect("default exists"),
     };
     (colors, notes)
 }
@@ -508,6 +520,31 @@ mod tests {
     }
 
     #[test]
+    fn open_projects_get_a_green_mark_that_the_theme_can_change() {
+        for dark in [false, true] {
+            let (colors, notes) = resolve(&Palette::defaults(dark), dark);
+            assert!(notes.is_empty(), "{notes:?}");
+            let mark = colors.projects_open_mark;
+            assert!(
+                (0.25..0.45).contains(&mark.h),
+                "green hue, dark={dark}: {mark:?}"
+            );
+            let bar = gpui_kit::Rgba::from(colors.projects_background);
+            assert!(visible_on(mark, bar), "visible on the bar, dark={dark}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"theme":{"light":{"projects_open_mark":"#ff0000"}}}"##,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        let (light, _) = resolve(&config.theme.light, false);
+        assert_eq!(light.projects_open_mark, parse_color("#ff0000").unwrap());
+    }
+
+    #[test]
     fn a_wrong_type_in_theme_keeps_the_language_servers() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -570,6 +607,7 @@ mod tests {
         let p = Palette {
             projects_background: Some("#zzzzzz".into()),
             projects_active: None,
+            projects_open_mark: None,
         };
         let (c, notes) = resolve(&p, false);
         assert_eq!(c.projects_background, color("#f3f4f6"));

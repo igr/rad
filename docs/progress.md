@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 107 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after projects and groups) |
+| `cargo test --locked` | 108 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the green open mark) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -249,7 +249,11 @@ Group names cannot be blank (owner request): one rule (`group_name`) trims the n
 
 The workspace tests that tested removed code are gone (`workspace_round_trips`, `newer_app_state_is_never_overwritten`, and the two `Workspace` model tests); the others moved to `src/projects/`. Manual checks #41–#52 are not run yet.
 
+## Green open mark (2026-11-27)
+
+The ● of an open project in the Projects bar is green. Its color is the theme key `projects_open_mark` in `config.json` (defaults: light `#16a34a`, dark `#22c55e`). Test: `open_projects_get_a_green_mark_that_the_theme_can_change` (RED→GREEN). Manual check #53 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#52.
+1. Run the manual checks #27–#53.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
