@@ -505,6 +505,7 @@ impl TerminalPanel {
                     .font_semibold()
                     .mt_1(),
             );
+            let running = crate::config::colors(cx).projects_open_mark;
             for s in mine {
                 let id = s.id;
                 let active = Some(id) == self.active;
@@ -527,7 +528,7 @@ impl TerminalPanel {
                             cx.listener(move |this, _, window, cx| this.select(id, window, cx)),
                         )
                         .child(div().size(px(7.)).rounded_full().bg(if s.is_running() {
-                            cx.theme().success
+                            running
                         } else {
                             cx.theme().muted_foreground
                         }))

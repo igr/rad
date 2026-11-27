@@ -103,7 +103,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `theme.code_font.size` | Its size in pixels, from 6 to 72 |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
-| `projects_open_mark` | The ● that marks an open project in the full list of the Projects bar |
+| `projects_open_mark` | The dot that marks an open project in the full list of the Projects bar, and a running session in Terminal |
 | `git_new` | Browse file tree: a new file (untracked, or added to the index) |
 | `git_modified` | Browse file tree: a changed or renamed file |
 | `git_conflict` | Browse file tree: a file with a merge conflict |

@@ -287,9 +287,10 @@ impl RadWindow {
             )
             .when(ws.store.is_open(id), |d| {
                 d.child(
-                    Label::new("●")
-                        .text_xs()
-                        .text_color(colors.projects_open_mark),
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .bg(colors.projects_open_mark),
                 )
             })
             .context_menu(self.project_menu(id, ws, cx))

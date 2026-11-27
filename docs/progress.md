@@ -355,7 +355,11 @@ Manual check #63 is not run yet.
 
 - The title bar icon buttons (Projects, Refresh, Outline) are 24 px, as tall as the view tabs, with 18 px icons (were 20 px with 12 px icons). UI only, no new test. Manual check #66 is not run yet.
 
+## One green dot (2026-11-27)
+
+- The open-project mark in the Projects bar and the running-session dot in Terminal are the same 7 px dot in the theme's `projects_open_mark` green (Terminal used the UI kit's success green, the Projects bar a ● character). UI only, no new test. Manual check #67 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#66.
+1. Run the manual checks #27–#67.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

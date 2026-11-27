@@ -120,6 +120,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 64 | Open three projects; click "Project: …" in the title bar in Browse, Review and Terminal (with a running session), pick another project; then close all projects | The menu lists only the open projects, in the order of the Projects bar, with a check on the selected one; it is fully visible over the terminal; a pick selects that project in all views and the window title; after the menu closes, typing goes to the view again; with no open project the title bar says "No project selected" and has no menu | Not run yet |
 | 65 | Review, Uncommitted and Branch commits | The list starts with the worktree row (name, branch); no path and no "projects:" line under it | Not run yet |
 | 66 | The title bar in Browse, light and dark; hover each icon button | The Projects, Refresh and Outline icons are clearly bigger than before (18 px), as tall as the view tabs, and centered; the title bar height is unchanged | Not run yet |
+| 67 | Light and dark: an open project in the full list of the Projects bar, and a running and an exited session in Terminal | The open project and the running session have the same dot: same size, same green; an exited session's dot is gray | Not run yet |
 
 ## End-to-end walkthrough (M6)
 
