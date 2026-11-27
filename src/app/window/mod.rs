@@ -71,6 +71,7 @@ impl RadWindow {
         let dir = self.session.read(cx).config_dir.clone();
         let (config, loaded) = crate::config::load(&dir, &dir);
         let (theme, colors) = UiTheme::new(&config.theme);
+        cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         let mut notes = loaded.all();
         notes.extend(colors);
         notes.extend(crate::config::apply_code_font(&config.theme.code_font, cx));

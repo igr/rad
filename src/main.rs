@@ -21,6 +21,7 @@ fn main() {
                 &projects::persistence::config_dir(),
                 &projects::persistence::data_dir(),
             );
+            cx.set_global(config::CommitMessage(config.commit_message.clone()));
             let (theme, _) = config::UiTheme::new(&config.theme);
             let appearance = theme.appearance;
             cx.set_global(theme);

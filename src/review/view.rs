@@ -25,11 +25,13 @@ use super::branch::{self, BranchOutcome};
 use super::checks::{Checks, checkable};
 use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
+use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::status::{BranchInfo, GitPath};
 use crate::app::ToggleDiffLayout;
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
+use crate::config::CommitMessage;
 use crate::projects::model::{ProjectId, ReviewMode, ViewKind};
 use crate::projects::session::{Discovery, Session, SessionEvent};
 
@@ -252,6 +254,9 @@ pub struct ReviewView {
     results: HashMap<PathBuf, Result<String, String>>,
     _preview_task: Option<Task<()>>,
     _write_task: Option<Task<()>>,
+    /// The worktree whose commit message the `commit_message` command is writing.
+    generating: Option<PathBuf>,
+    _generate_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -307,6 +312,8 @@ impl ReviewView {
             results: HashMap::new(),
             _preview_task: None,
             _write_task: None,
+            generating: None,
+            _generate_task: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
@@ -1033,6 +1040,10 @@ impl ReviewView {
         let label = |name: &'static str, running: &'static str| {
             if busy == Some(running) { running } else { name }
         };
+        let configured = cx
+            .try_global::<CommitMessage>()
+            .is_some_and(|c| c.0.is_some());
+        let generating_here = self.generating.as_ref() == Some(&root);
         Some(
             v_flex()
                 .gap_2()
@@ -1043,7 +1054,29 @@ impl ReviewView {
                 .child(
                     h_flex()
                         .gap_2()
-                        .justify_end()
+                        .child(
+                            Button::new("generate")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::Sparkles))
+                                .label(if generating_here {
+                                    "Generating…"
+                                } else {
+                                    "Generate"
+                                })
+                                .disabled(
+                                    !configured || picked.files == 0 || self.generating.is_some(),
+                                )
+                                .when(!configured, |b| {
+                                    b.tooltip(
+                                        "Set commit_message in config.json (see docs/setup.md)",
+                                    )
+                                })
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.generate_message(window, cx)
+                                })),
+                        )
+                        .child(div().flex_1())
                         .child(
                             Button::new("stage")
                                 .small()
@@ -1079,6 +1112,65 @@ impl ReviewView {
                 })
                 .into_any_element(),
         )
+    }
+
+    /// Runs the `commit_message` command for the checked files of the shown worktree, in the
+    /// background. Its text goes into that worktree's message box, also when another worktree is
+    /// shown by then.
+    fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.generating.is_some() {
+            return;
+        }
+        let Some(command) = cx.try_global::<CommitMessage>().and_then(|c| c.0.clone()) else {
+            return;
+        };
+        let (selected, env) = {
+            let ws = self.session.read(cx);
+            (ws.selected_project(), ws.login_env.clone())
+        };
+        let Some(w) = self.worktrees.iter().find(|w| w.shown_for(selected)) else {
+            return;
+        };
+        let Load::Ready((_, list)) = &w.status else {
+            return;
+        };
+        let root = w.info.root.clone();
+        let paths = self.checks.picked(&root, list).commit;
+        if paths.is_empty() {
+            return;
+        }
+        self.generating = Some(root.clone());
+        self.results.remove(&root);
+        cx.notify();
+        self._generate_task = Some(cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let r = root.clone();
+                let result = cx
+                    .background_spawn(async move {
+                        let env = env.unwrap_or_default();
+                        let diff = message::checked_diff(&r, &paths, message::DIFF_LIMIT)?;
+                        message::generate(&command, &env, &r, &paths, &diff, message::TIME_LIMIT)
+                    })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.generating = None;
+                    match result {
+                        Ok(text) => {
+                            if let Some((m, _)) = this.messages.get(&root) {
+                                // Replaces the text and keeps undo, so typed text can come back.
+                                m.update(cx, |m, cx| m.replace_all(text, window, cx));
+                            }
+                        }
+                        Err(e) => {
+                            let text = first_lines(&format!("{e:#}"), 8);
+                            this.results.insert(root.clone(), Err(text));
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        ));
     }
 
     /// Stage or Commit of the checked files of the shown worktree, in the background. The result

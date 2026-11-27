@@ -54,6 +54,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
 | Stage and Commit of checked files (Uncommitted mode) | Verified headless (temporary repositories: new, changed, deleted and renamed files, a rejecting hook, a locked index, a first commit); GUI unverified |
+| Generate the commit message with a command (`commit_message`) | Verified headless (the diff of the checked files, the command's input and output, errors, the time limit with child processes); GUI and the Codex script unverified |
 | Other Git writes (unstage, discard, checkout, merge, push) | Unsupported by design |
 
 ## Terminal

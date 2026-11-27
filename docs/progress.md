@@ -387,7 +387,26 @@ Manual check #63 is not run yet.
 
 Manual checks #68–#71 are not run yet.
 
+## Generate the commit message (2026-11-27)
+
+- Review's Generate button (left of Stage and Commit) runs the `commit_message` command from `config.json` with the diff of the checked files on stdin, and puts its output into the message box. The command runs in the worktree folder with the login shell's environment plus `RAD_WORKTREE` and `RAD_FILES`; the diff is read with the private index copy and cut at 200 KB; after 2 minutes RAD stops the command's whole process group. An error keeps the typed message and shows under the buttons. `scripts/commit-message-codex.sh` is an example that uses `codex exec` (read-only sandbox, nothing saved). Design: `docs/superpowers/specs/2026-11-27-commit-message-command-design.md`. Plan: `docs/superpowers/plans/2026-11-27-commit-message-command.md`.
+
+| Test | Proves |
+| --- | --- |
+| `the_commit_message_command_is_optional_and_read_from_config` | Missing by default and not written; read with args; a bad section gives a note and turns Generate off (RED→GREEN) |
+| `the_diff_shows_the_checked_files_as_they_would_be_committed` | Changed, new, deleted and staged-deleted files; unchecked files left out; the real index and (final review) `.git/objects` unchanged (RED→GREEN) |
+| `an_unborn_repository_diffs_against_the_empty_tree` | No HEAD yet (RED→GREEN) |
+| `a_big_diff_is_cut_with_a_note` | The limit and the note (RED→GREEN) |
+| `the_command_reads_the_diff_and_prints_the_message` | 1.2 MB on stdin, the worktree folder, `RAD_FILES`, the trimmed output (RED→GREEN) |
+| `a_failing_or_silent_command_is_an_error` | stderr, the exit status, no output (RED→GREEN) |
+| `a_command_that_runs_too_long_is_stopped` | The time limit stops the script and its child process (RED→GREEN) |
+| `the_command_is_found_with_a_tilde_or_on_the_login_path` | `~/`, the login `PATH`, a missing command; final review: a relative path is refused (RED→GREEN) |
+| `a_command_that_leaves_a_process_behind_returns_at_once` | Final review: a helper that outlives the command neither blocks Generate nor keeps running (RED→GREEN) |
+| `the_codex_script_prints_the_message_or_a_short_error` | Final review: the example script with a stand-in `codex`: the message, or the last lines of the error without the banner (RED→GREEN) |
+
+The Codex script was not run (it would send a diff to OpenAI); its flags were checked with `codex exec --help`. Manual checks #72–#73 are not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#71.
+1. Run the manual checks #27–#73.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

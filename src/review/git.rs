@@ -132,6 +132,14 @@ impl PrivateIndex {
     fn path(&self) -> PathBuf {
         self.dir.join("index")
     }
+
+    /// A folder next to the copy for new Git objects, so a write such as `git add
+    /// --intent-to-add` leaves `.git/objects` as it is.
+    pub(crate) fn object_dir(&self) -> Result<PathBuf> {
+        let dir = self.dir.join("objects");
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
 }
 
 impl Drop for PrivateIndex {
@@ -147,7 +155,32 @@ pub(crate) fn run_with(
     limit: usize,
     index: Option<&PrivateIndex>,
 ) -> Result<GitOutput> {
+    run_env(cwd, args, limit, index, None)
+}
+
+/// [`run_with`] where new objects go to `objects` (no alternates), not to `.git/objects`.
+pub(crate) fn run_with_objects(
+    cwd: &Path,
+    args: &[&OsStr],
+    limit: usize,
+    index: &PrivateIndex,
+    objects: &Path,
+) -> Result<GitOutput> {
+    run_env(cwd, args, limit, Some(index), Some(objects))
+}
+
+fn run_env(
+    cwd: &Path,
+    args: &[&OsStr],
+    limit: usize,
+    index: Option<&PrivateIndex>,
+    objects: Option<&Path>,
+) -> Result<GitOutput> {
     let mut cmd = git_command(cwd);
+    if let Some(objects) = objects {
+        cmd.env("GIT_OBJECT_DIRECTORY", objects)
+            .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
+    }
     if let Some(index) = index {
         // A split index would make Git write a new shared index file into the Git directory.
         cmd.env("GIT_INDEX_FILE", index.path())

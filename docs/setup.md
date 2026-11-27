@@ -92,7 +92,8 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
                "git_new": "#1A7F37", "git_modified": "#0969DA", "git_conflict": "#CF222E" },
     "dark": { "projects_background": "#3C3F41", "projects_active": "#4B6EAF", "projects_open_mark": "#629755",
               "git_new": "#629755", "git_modified": "#6897BB", "git_conflict": "#D5756C" }
-  }
+  },
+  "commit_message": { "command": "~/prj/igr/rad/scripts/commit-message-codex.sh", "args": [] }
 }
 ```
 
@@ -107,10 +108,14 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `git_new` | Browse file tree: a new file (untracked, or added to the index) |
 | `git_modified` | Browse file tree: a changed or renamed file |
 | `git_conflict` | Browse file tree: a file with a merge conflict |
+| `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off |
+| `commit_message.args` | Arguments for that command |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 
 The dark appearance is JetBrains' Darcula: RAD ships it as `assets/themes/darcula.json`, a theme of the UI kit (panels, text, buttons, selection, and the editor's syntax colors). The light defaults for the Git colors are GitHub's; the dark ones are Darcula's.
+
+**Generate (commit message).** Review's Generate button runs `commit_message.command` in the worktree folder, with your login shell's environment. Its input (stdin) is the diff of the checked files as Commit would commit them (each file as it is on disk against HEAD), cut at 200 KB. It also gets `RAD_WORKTREE` (the folder) and `RAD_FILES` (the checked files, one per line). What it prints (stdout) becomes the commit message. An exit code other than 0, no output, or more than 2 minutes keeps your message and shows the error. When the command ends, RAD stops the helpers it left running in its process group; after 2 minutes it stops the whole group. RAD writes nothing to Git while it generates (not even to `.git/objects`). The new text replaces the message, and ⌘Z brings your text back. The example `scripts/commit-message-codex.sh` asks Codex (`codex exec`, read-only, nothing saved) for a summary line of at most 72 characters and short bullet points.
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null`, uses the default. RAD ignores keys it does not know, such as `file_list_stripe` from older versions. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 

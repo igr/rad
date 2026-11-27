@@ -84,7 +84,7 @@ fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Output};
@@ -105,7 +105,7 @@ mod tests {
             .unwrap()
     }
 
-    fn git_ok(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn git_ok(dir: &Path, args: &[&str]) -> String {
         let out = setup(dir, args);
         assert!(
             out.status.success(),
@@ -121,7 +121,7 @@ mod tests {
 
     /// A repository whose local config keeps the owner's Git config out of RAD's Git calls: a
     /// fixed user, no signing, and hooks from `<temp>/hooks`.
-    fn empty_repo() -> (tempfile::TempDir, PathBuf) {
+    pub(crate) fn empty_repo() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let hooks = dir.path().join("hooks");
         fs::create_dir_all(&hooks).unwrap();
@@ -139,7 +139,7 @@ mod tests {
         (dir, root)
     }
 
-    fn repo() -> (tempfile::TempDir, PathBuf) {
+    pub(crate) fn repo() -> (tempfile::TempDir, PathBuf) {
         let (dir, root) = empty_repo();
         for name in ["a", "b", "c", "x"] {
             fs::write(root.join(format!("{name}.txt")), format!("{name} base\n")).unwrap();
@@ -170,7 +170,7 @@ mod tests {
         git_ok(root, &["log", "-1", "--format=%B"])
     }
 
-    fn p(s: &str) -> GitPath {
+    pub(crate) fn p(s: &str) -> GitPath {
         GitPath(s.as_bytes().to_vec())
     }
 

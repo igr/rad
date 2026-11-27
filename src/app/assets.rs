@@ -39,7 +39,8 @@ gpui_kit::assets::icon_assets!(
         Settings,
         TextSearch,
         FileSearch,
-        Package
+        Package,
+        Sparkles
     ]
 );
 

@@ -1,4 +1,5 @@
-//! `config.json` in the config folder: language servers and theme colors.
+//! `config.json` in the config folder: language servers, theme colors and the commit message
+//! command.
 
 use std::fs;
 use std::io;
@@ -19,6 +20,8 @@ pub struct AppConfig {
     pub schema_version: u32,
     pub language_servers: LanguageSettings,
     pub theme: ThemeConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_message: Option<MessageCommand>,
 }
 
 impl Default for AppConfig {
@@ -27,9 +30,23 @@ impl Default for AppConfig {
             schema_version: CONFIG_SCHEMA_VERSION,
             language_servers: LanguageSettings::default(),
             theme: ThemeConfig::default(),
+            commit_message: None,
         }
     }
 }
+
+/// The command that writes a commit message for Review's Generate button.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessageCommand {
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+}
+
+/// The `commit_message` command of the current `config.json`.
+pub struct CommitMessage(pub Option<MessageCommand>);
+
+impl gpui_kit::Global for CommitMessage {}
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ThemeConfig {
@@ -134,6 +151,7 @@ pub struct Notes {
     pub file: Option<String>,
     pub language_servers: Option<String>,
     pub theme: Vec<String>,
+    pub commit_message: Option<String>,
 }
 
 impl Notes {
@@ -142,6 +160,7 @@ impl Notes {
             .file
             .iter()
             .chain(&self.language_servers)
+            .chain(&self.commit_message)
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
@@ -260,10 +279,25 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         }),
     };
     let theme = theme_from(value.get("theme"), &mut notes.theme);
+    let mut off = |reason: String| {
+        notes.commit_message = Some(format!(
+            "config.json commit_message is invalid ({reason}); Generate is off."
+        ));
+        None
+    };
+    let commit_message = match value.get("commit_message") {
+        None | Some(Value::Null) => None,
+        Some(v) => match serde_json::from_value::<MessageCommand>(v.clone()) {
+            Ok(c) if !c.command.trim().is_empty() => Some(c),
+            Ok(_) => off("the command is empty".into()),
+            Err(e) => off(e.to_string()),
+        },
+    };
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
         theme,
+        commit_message,
     };
     (config, notes)
 }
@@ -1001,6 +1035,46 @@ mod tests {
         let (family, note) = family_to_use("Fira Code", &installed);
         assert_eq!(family, "Menlo");
         assert!(note.is_some_and(|n| n.contains("\"Fira Code\" is not installed")));
+    }
+
+    #[test]
+    fn the_commit_message_command_is_optional_and_read_from_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, _) = load(dir.path(), dir.path());
+        assert_eq!(config.commit_message, None);
+        let text = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(!text.contains("commit_message"), "{text}");
+        fs::write(
+            config_path(dir.path()),
+            r#"{"commit_message":{"command":"~/bin/m.sh","args":["-q"]}}"#,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        assert_eq!(
+            config.commit_message,
+            Some(MessageCommand {
+                command: "~/bin/m.sh".into(),
+                args: vec!["-q".into()]
+            })
+        );
+        for bad in [
+            r#"{"commit_message":{"args":[]}}"#,
+            r#"{"commit_message":{"command":"  "}}"#,
+            r#"{"commit_message":"codex"}"#,
+        ] {
+            fs::write(config_path(dir.path()), bad).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            assert_eq!(config.commit_message, None, "{bad}");
+            assert!(
+                notes
+                    .commit_message
+                    .as_ref()
+                    .is_some_and(|n| n.contains("commit_message")),
+                "{bad}: {notes:?}"
+            );
+            assert_eq!(notes.file, None, "{bad}");
+        }
     }
 
     #[test]
