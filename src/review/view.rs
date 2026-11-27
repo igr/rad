@@ -49,6 +49,11 @@ struct WorktreeReview {
 }
 
 impl WorktreeReview {
+    /// Review shows only the worktree of the selected project.
+    fn shown_for(&self, selected: Option<ProjectId>) -> bool {
+        selected.is_some_and(|p| self.projects.contains(&p))
+    }
+
     /// The loaded rows that `category` belongs to. `None` while they are loading.
     fn list_for(&self, category: Category) -> Option<&[Change]> {
         if !is_branch(category) {
@@ -303,7 +308,18 @@ impl ReviewView {
                 }
             }
             SessionEvent::RefreshRequested => self.refresh_all(cx),
-            SessionEvent::SelectionChanged => cx.notify(),
+            SessionEvent::SelectionChanged => {
+                let selected = self.session.read(cx).selected_project();
+                if let Some(sel) = &self.selection
+                    && !self
+                        .worktrees
+                        .iter()
+                        .any(|w| w.info.root == sel.worktree && w.shown_for(selected))
+                {
+                    self.clear_selection(cx);
+                }
+                cx.notify();
+            }
             SessionEvent::Notice(_) => {}
         }
     }
@@ -841,24 +857,19 @@ impl ReviewView {
     /// Flattens worktrees and changes into fixed-height rows for a virtualized list.
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
-        let only_selected = ws.store.ui.review_selected_project_only;
         let mode = mode_category(ws.store.ui.review_mode);
-        let selected_project = ws.selected_project();
+        let selected = ws.selected_project();
         let mut rows = Vec::new();
         let visible: Vec<(usize, &WorktreeReview)> = self
             .worktrees
             .iter()
             .enumerate()
-            .filter(|(_, w)| {
-                !only_selected || selected_project.is_some_and(|p| w.projects.contains(&p))
-            })
+            .filter(|(_, w)| w.shown_for(selected))
             .collect();
         if visible.is_empty() {
             rows.push(Row::Note {
                 text: if ws.store.open.is_empty() {
                     "No open project. Open one in the Projects bar.".into()
-                } else if self.worktrees.is_empty() {
-                    "No Git worktrees in the open projects.".into()
                 } else {
                     "The selected project is not in a Git worktree.".into()
                 },
@@ -927,28 +938,6 @@ impl ReviewView {
                     }
                 }
             }
-        }
-        let not_git: Vec<String> = ws
-            .store
-            .projects
-            .iter()
-            .filter(|p| {
-                matches!(
-                    ws.runtime.get(&p.id).map(|r| &r.discovery),
-                    Some(Discovery::NotGit)
-                )
-            })
-            .map(|p| p.name.clone())
-            .collect();
-        if !not_git.is_empty() && !only_selected {
-            rows.push(Row::Note {
-                text: format!(
-                    "Not in Git (Browse and Terminal still work): {}",
-                    not_git.join(", ")
-                ),
-                tone: Tone::Muted,
-                retry: None,
-            });
         }
         rows
     }
@@ -1209,7 +1198,6 @@ impl Render for ReviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = self.session.read(cx).store.ui.clone();
         let session = self.session.clone();
-        let only = ui.review_selected_project_only;
         let mode = ui.review_mode;
         let modes = [
             (ReviewMode::Uncommitted, "Uncommitted"),
@@ -1235,35 +1223,6 @@ impl Render for ReviewView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .children(modes)
-                    .child(div().w(px(1.)).h(px(16.)).bg(cx.theme().border))
-                    .child(
-                        Button::new("filter-all")
-                            .xsmall()
-                            .label("All open projects")
-                            .when(!only, |b| b.primary())
-                            .when(only, |b| b.ghost())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| {
-                                    s.store.ui.review_selected_project_only = false;
-                                    s.mark_dirty(cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("filter-selected")
-                            .xsmall()
-                            .label("Only worktree of the project")
-                            .when(only, |b| b.primary())
-                            .when(!only, |b| b.ghost())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.session.update(cx, |s, cx| {
-                                    s.store.ui.review_selected_project_only = true;
-                                    s.mark_dirty(cx);
-                                });
-                                cx.notify();
-                            })),
-                    )
                     .child(div().flex_1())
                     .child(
                         Button::new("review-refresh")

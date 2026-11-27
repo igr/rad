@@ -333,7 +333,17 @@ Manual check #61 is not run yet.
 
 `branch_all_compares_the_merge_base_with_working_files` is removed with the mode; `working_tree_diffs_never_write_the_index` now covers the unstaged patch only. Manual check #62 is not run yet.
 
+## Review: the selected project only (2026-11-27)
+
+- The "All open projects" and "Only worktree of the project" buttons are gone. Review lists only the worktree of the selected project, as Browse and Terminal follow the selection. When the selection moves to a project in another worktree, an open diff closes. The "Not in Git" list of projects (shown only for all projects) is gone; a selected project that is not in Git shows a note. `review_selected_project_only` is no longer saved in `projects.json`; an old file with it still loads.
+
+| Test | Proves |
+| --- | --- |
+| `the_removed_review_filter_is_dropped_from_old_files` | An old `projects.json` loads, and the setting is not written again (RED→GREEN) |
+
+Manual check #63 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#62.
+1. Run the manual checks #27–#63.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

@@ -142,8 +142,6 @@ pub struct UiState {
     #[serde(default)]
     pub review_split: bool,
     #[serde(default)]
-    pub review_selected_project_only: bool,
-    #[serde(default)]
     pub review_mode: ReviewMode,
     /// Base branch per worktree root. No entry means `main`, then `master`.
     #[serde(default)]
@@ -191,7 +189,6 @@ impl Default for UiState {
             file_panel_width: default_file_panel_width(),
             review_list_width: default_review_list_width(),
             review_split: false,
-            review_selected_project_only: false,
             review_mode: ReviewMode::Uncommitted,
             review_base: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -559,6 +556,14 @@ mod tests {
     fn the_removed_branch_and_uncommitted_mode_loads_as_branch_commits() {
         let ui: UiState = serde_json::from_str(r#"{"review_mode":"branch_all"}"#).unwrap();
         assert_eq!(ui.review_mode, ReviewMode::BranchCommits);
+    }
+
+    #[test]
+    fn the_removed_review_filter_is_dropped_from_old_files() {
+        let ui: UiState =
+            serde_json::from_str(r#"{"review_selected_project_only":false}"#).unwrap();
+        let json = serde_json::to_string(&ui).unwrap();
+        assert!(!json.contains("review_selected_project_only"), "{json}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ Called VCR (Vibe Control Review) until 2026-11-27.
 A native macOS app for three jobs on your local projects:
 
 - **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition, Find References, Back/Forward.
-- **Review**: read-only Git changes grouped by worktree, with diffs and navigation into the source: uncommitted changes, or the commits of the branch.
+- **Review**: read-only Git changes in the worktree of the selected project, with diffs and navigation into the source: uncommitted changes, or the commits of the branch.
 - **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
 
 The Projects bar lists the open projects at the top, and all projects and groups below. Settings and the project list are in `~/.config/rad/`: `config.json` holds the language servers and theme colors (see [docs/setup.md](docs/setup.md#configjson)), and `projects.json` holds the projects, the groups and what is open.
