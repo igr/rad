@@ -6,6 +6,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     label::Label,
+    menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
@@ -579,6 +580,13 @@ impl RadWindow {
             .selected_project()
             .and_then(|id| ws.store.project(id))
             .map(|p| p.name.clone());
+        let open: Vec<(ProjectId, SharedString)> = ws
+            .store
+            .open
+            .iter()
+            .filter_map(|id| ws.store.project(*id).map(|p| (*id, p.name.clone().into())))
+            .collect();
+        let selected = ws.selected_project();
         let tab = |id: &'static str, label: &'static str, kind: ViewKind, key: &'static str| {
             Button::new(id)
                 .small()
@@ -622,17 +630,46 @@ impl RadWindow {
                         .child(tab("view-review", "Review", ViewKind::Review, "⌘2"))
                         .child(tab("view-terminal", "Terminal", ViewKind::Terminal, "⌘3")),
                 )
-                .child(
-                    Label::new(
-                        project
-                            .map(|p| format!("Project: {p}"))
-                            .unwrap_or_else(|| "No project selected".into()),
-                    )
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .flex_1()
-                    .truncate(),
-                )
+                .child(match project {
+                    Some(name) => {
+                        let session = self.session.downgrade();
+                        let this = cx.entity().downgrade();
+                        Button::new("project-menu")
+                            .xsmall()
+                            .ghost()
+                            .label(format!("Project: {name}"))
+                            .dropdown_caret(true)
+                            .dropdown_menu(move |menu, _, _| {
+                                open.iter().fold(menu, |menu, (id, name)| {
+                                    let (id, session) = (*id, session.clone());
+                                    menu.item(
+                                        PopupMenuItem::new(name.clone())
+                                            .checked(selected == Some(id))
+                                            .on_click(move |_, _, cx| {
+                                                let _ = session
+                                                    .update(cx, |s, cx| s.select_project(id, cx));
+                                            }),
+                                    )
+                                })
+                            })
+                            .on_open_change(move |open, window, cx| {
+                                let open = *open;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.terminal
+                                        .update(cx, |t, cx| t.set_menu_open(open, window, cx));
+                                    if !open {
+                                        this.focus_current_view(window, cx);
+                                    }
+                                });
+                            })
+                            .into_any_element()
+                    }
+                    None => Label::new("No project selected")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .into_any_element(),
+                })
+                .child(div().flex_1())
                 .when_some(status, |h, s| {
                     h.child(
                         Label::new(s)

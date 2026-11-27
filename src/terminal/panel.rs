@@ -59,6 +59,7 @@ pub struct TerminalPanel {
     sessions: Vec<TerminalSession>,
     active: Option<TerminalSessionId>,
     shown: bool,
+    menu_open: bool,
     error: Option<String>,
     next_id: u64,
     status_dir: PathBuf,
@@ -91,6 +92,7 @@ impl TerminalPanel {
             sessions: Vec::new(),
             active: None,
             shown: false,
+            menu_open: false,
             error: None,
             next_id: 1,
             status_dir,
@@ -158,9 +160,16 @@ impl TerminalPanel {
         self.sync_visibility(window, cx);
     }
 
+    /// Hides the surfaces while a menu of the window is open over them.
+    pub fn set_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_open = open;
+        self.sync_visibility(window, cx);
+    }
+
     fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Native terminal surfaces sit above GPUI content; hide them under dialogs and sheets.
-        let overlay = window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets and
+        // menus.
+        let overlay = self.menu_open || window.has_active_dialog(cx) || window.has_active_sheet(cx);
         for s in &self.sessions {
             let visible = self.shown && !overlay && Some(s.id) == self.active;
             s.terminal.update(cx, |t, _| t.set_visible(visible));

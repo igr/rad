@@ -343,7 +343,11 @@ Manual check #61 is not run yet.
 
 Manual check #63 is not run yet.
 
+## Title bar project menu (2026-11-27)
+
+- "Project: <name>" in the title bar opens a menu of the open projects (a check marks the selected one); a pick selects that project, the same as a click in the Projects bar. While the menu is open the native terminal surface is hidden (it sits above GPUI content, like under dialogs); when it closes, focus goes back to the current view. UI only, no new test. Manual check #64 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#63.
+1. Run the manual checks #27–#64.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
