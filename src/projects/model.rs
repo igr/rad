@@ -159,10 +159,9 @@ pub enum ReviewMode {
     /// Staged, unstaged, untracked and conflicted changes.
     #[default]
     Uncommitted,
-    /// Merge base with the base branch → HEAD.
+    /// Merge base with the base branch → HEAD. `branch_all` was the removed Branch + uncommitted.
+    #[serde(alias = "branch_all")]
     BranchCommits,
-    /// Merge base with the base branch → working files.
-    BranchAll,
 }
 
 fn default_sidebar_width() -> f32 {
@@ -541,19 +540,25 @@ mod tests {
         let mut ui: UiState = serde_json::from_str(r#"{"active_view":"review"}"#).unwrap();
         assert_eq!(ui.review_mode, ReviewMode::Uncommitted);
         assert!(ui.review_base.is_empty());
-        ui.review_mode = ReviewMode::BranchAll;
+        ui.review_mode = ReviewMode::BranchCommits;
         ui.review_base
             .insert(PathBuf::from("/w/a"), "origin/main".into());
         ui.review_base
             .insert(PathBuf::from("/w/b"), "develop".into());
         let json = serde_json::to_string(&ui).unwrap();
-        assert!(json.contains(r#""review_mode":"branch_all""#), "{json}");
+        assert!(json.contains(r#""review_mode":"branch_commits""#), "{json}");
         let back: UiState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ui);
         assert_eq!(
             back.review_base[std::path::Path::new("/w/a")],
             "origin/main"
         );
+    }
+
+    #[test]
+    fn the_removed_branch_and_uncommitted_mode_loads_as_branch_commits() {
+        let ui: UiState = serde_json::from_str(r#"{"review_mode":"branch_all"}"#).unwrap();
+        assert_eq!(ui.review_mode, ReviewMode::BranchCommits);
     }
 
     #[test]

@@ -278,8 +278,6 @@ pub enum Category {
     Untracked,
     /// Merge base with the base branch → HEAD.
     BranchCommits,
-    /// Merge base with the base branch → working files, untracked files included.
-    BranchAll,
 }
 
 impl Category {
@@ -290,7 +288,6 @@ impl Category {
             Category::Unstaged => "Unstaged",
             Category::Untracked => "Untracked",
             Category::BranchCommits => "Branch commits",
-            Category::BranchAll => "Branch + uncommitted",
         }
     }
 
@@ -302,7 +299,6 @@ impl Category {
             Category::Unstaged => ("Index", "Working file"),
             Category::Untracked => ("Empty", "Working file"),
             Category::BranchCommits => ("Base", "HEAD"),
-            Category::BranchAll => ("Base", "Working file"),
         }
     }
 }
@@ -324,7 +320,7 @@ pub fn patch(
     let common = PATCH_FLAGS.map(os);
     let mut args: Vec<&OsStr> = Vec::new();
     match category {
-        Category::BranchCommits | Category::BranchAll => {
+        Category::BranchCommits => {
             bail!("branch rows need a merge base")
         }
         Category::Staged => {

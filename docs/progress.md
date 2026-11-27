@@ -322,7 +322,18 @@ Manual checks #58 and #59 are not run yet.
 
 Manual check #61 is not run yet.
 
+## Review: two modes (2026-11-27)
+
+- Branch + uncommitted is gone. Review has two modes: Uncommitted and Branch commits. A `projects.json` saved in the old mode (`branch_all`) loads as Branch commits. Branch diffs now always compare the merge base with HEAD, so they never read working files.
+- The filter button "Only worktree of <project> (<worktree>, whole worktree)" is now "Only worktree of the project".
+
+| Test | Proves |
+| --- | --- |
+| `the_removed_branch_and_uncommitted_mode_loads_as_branch_commits` | An old `projects.json` still loads (RED→GREEN) |
+
+`branch_all_compares_the_merge_base_with_working_files` is removed with the mode; `working_tree_diffs_never_write_the_index` now covers the unstaged patch only. Manual check #62 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#61.
+1. Run the manual checks #27–#62.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

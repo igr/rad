@@ -74,14 +74,13 @@ impl WorktreeReview {
 }
 
 fn is_branch(category: Category) -> bool {
-    matches!(category, Category::BranchCommits | Category::BranchAll)
+    category == Category::BranchCommits
 }
 
 fn mode_category(mode: ReviewMode) -> Option<Category> {
     match mode {
         ReviewMode::Uncommitted => None,
         ReviewMode::BranchCommits => Some(Category::BranchCommits),
-        ReviewMode::BranchAll => Some(Category::BranchAll),
     }
 }
 
@@ -162,15 +161,14 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
         DiffSide::Modified => match change.category {
             Category::Staged => snapshot(GitRev::Index, &change.path, &change.new_blob),
             Category::BranchCommits => snapshot(GitRev::Head, &change.path, &change.new_blob),
-            Category::Unstaged
-            | Category::Untracked
-            | Category::Conflicted
-            | Category::BranchAll => Some(DocUri::File(worktree.join(change.path.as_path()))),
+            Category::Unstaged | Category::Untracked | Category::Conflicted => {
+                Some(DocUri::File(worktree.join(change.path.as_path())))
+            }
         },
         DiffSide::Original => {
             let rev = match change.category {
                 Category::Staged => GitRev::Head,
-                Category::BranchCommits | Category::BranchAll => GitRev::Base,
+                Category::BranchCommits => GitRev::Base,
                 Category::Unstaged | Category::Untracked | Category::Conflicted => GitRev::Index,
             };
             let path = change.orig_path.as_ref().unwrap_or(&change.path);
@@ -396,15 +394,8 @@ impl ReviewView {
                     .background_spawn(async move {
                         let status = git::status(&r)?;
                         let list = changes(&status);
-                        let branch = mode_category(mode).map(|category| {
-                            let untracked: Vec<GitPath> = list
-                                .iter()
-                                .filter(|c| c.category == Category::Untracked)
-                                .map(|c| c.path.clone())
-                                .collect();
-                            let to_working = category == Category::BranchAll;
-                            branch::branch_diff(&r, b.as_deref(), to_working, &untracked)
-                                .map_err(|e| format!("{e:#}"))
+                        let branch = mode_category(mode).map(|_| {
+                            branch::branch_diff(&r, b.as_deref()).map_err(|e| format!("{e:#}"))
                         });
                         anyhow::Ok((status.branch.clone(), list, branch))
                     })
@@ -833,11 +824,7 @@ impl ReviewView {
                     tone: Tone::Muted,
                 });
                 if d.changes.is_empty() {
-                    let what = if category == Category::BranchCommits && d.commits == 0 {
-                        "commits"
-                    } else {
-                        "changes"
-                    };
+                    let what = if d.commits == 0 { "commits" } else { "changes" };
                     rows.push(Row::Note {
                         text: format!("No {what} since {}.", d.base),
                         tone: Tone::Muted,
@@ -1222,24 +1209,11 @@ impl Render for ReviewView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = self.session.read(cx).store.ui.clone();
         let session = self.session.clone();
-        let selected_name = ui
-            .selected_project
-            .and_then(|id| self.session.read(cx).store.project(id))
-            .map(|p| p.name.clone());
-        let selected_worktree = ui
-            .selected_project
-            .and_then(|id| self.session.read(cx).worktree(id).map(|w| w.name()));
-        let filter_label = match (selected_name, selected_worktree) {
-            (Some(p), Some(w)) => format!("Only worktree of {p} ({w}, whole worktree)"),
-            (Some(p), None) => format!("Only {p} (not in Git)"),
-            _ => "Only selected project".into(),
-        };
         let only = ui.review_selected_project_only;
         let mode = ui.review_mode;
         let modes = [
             (ReviewMode::Uncommitted, "Uncommitted"),
             (ReviewMode::BranchCommits, "Branch commits"),
-            (ReviewMode::BranchAll, "Branch + uncommitted"),
         ]
         .map(|(m, label)| {
             Button::new(label)
@@ -1279,7 +1253,7 @@ impl Render for ReviewView {
                     .child(
                         Button::new("filter-selected")
                             .xsmall()
-                            .label(filter_label)
+                            .label("Only worktree of the project")
                             .when(only, |b| b.primary())
                             .when(!only, |b| b.ghost())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1408,12 +1382,6 @@ mod tests {
                 old,
                 git(GitRev::Base, b"src/A.java", "old"),
             ),
-            (Category::BranchAll, new, file.clone()),
-            (
-                Category::BranchAll,
-                old,
-                git(GitRev::Base, b"src/A.java", "old"),
-            ),
         ];
         for (category, side, want) in cases {
             assert_eq!(
@@ -1429,13 +1397,13 @@ mod tests {
             browse_target(wt, &renamed, old),
             git(GitRev::Base, b"src/Old.java", "old")
         );
-        for category in [Category::Unstaged, Category::BranchAll] {
+        for category in [Category::Unstaged, Category::BranchCommits] {
             assert_eq!(
                 browse_target(wt, &change(category, ChangeKind::Deleted), new),
                 None
             );
         }
-        let mut added = change(Category::BranchAll, ChangeKind::Added);
+        let mut added = change(Category::BranchCommits, ChangeKind::Added);
         added.old_blob = None;
         assert_eq!(browse_target(wt, &added, old), None);
     }
