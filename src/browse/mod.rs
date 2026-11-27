@@ -1657,7 +1657,7 @@ impl BrowseView {
             (Some(_), false) => {
                 return col
                     .child(
-                        Label::new("Outline is available for Java and Kotlin files.")
+                        Label::new("Outline is available for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell files.")
                             .text_xs()
                             .px_2(),
                     )
@@ -1697,7 +1697,11 @@ impl BrowseView {
                                 .pl(px(6. + depth as f32 * 12.))
                                 .gap_1()
                                 .hover(|d| d.bg(accent.opacity(0.5)))
-                                .child(Label::new(item.kind.label()).text_xs().text_color(muted))
+                                .when(!item.kind.label().is_empty(), |d| {
+                                    d.child(
+                                        Label::new(item.kind.label()).text_xs().text_color(muted),
+                                    )
+                                })
                                 .child(Label::new(item.name.clone()).text_sm())
                                 .child(
                                     Label::new(item.detail.clone())

@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 113 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the Projects bar polish and button hover) |
+| `cargo test --locked` | 119 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after outlines for more formats) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -276,7 +276,22 @@ Manual checks #54 and #55 are not run yet.
 
 In the kit's default theme a ghost button hovers in the accent color (`#f5f5f5` light, half of `#262626` dark), which is almost the Projects bar's background, and a default button hovers in its own color. At start, `config::tune_kit_theme` puts stronger hover colors into the kit's light and dark themes (accent `#e5e5e5` / `#404040`, button hover `#d4d4d4` / `#404040`), so every button and menu item shows a hover background, also after an appearance change. Test: `buttons_and_menus_get_a_visible_hover` (RED→GREEN: with the kit's colors the ghost hover is not visible on the Projects bar). Manual check #56 is not run yet.
 
+## Outline for more formats (2026-11-27)
+
+The outline now covers Rust, YAML, JSON, TOML, Markdown and shell files, from the same Tree-sitter grammars that color them (the grammar crates are now direct dependencies at the versions the build already had). YAML and JSON show keys as a tree with leaf values as the detail; YAML list items show their first `key: value`; JSON objects inside arrays show as `[i]`. TOML shows top-level keys and `[tables]` / `[[arrays of tables]]` with their keys. Markdown shows headings, each under the nearest lower-level heading. Rust shows modules, structs (fields), enums (variants), traits, `impl` blocks and functions with their signatures. Shell shows functions. Rows without a kind label (data keys) no longer leave a gap.
+
+| Test | Proves |
+| --- | --- |
+| `yaml_outline_shows_keys_values_and_list_items` | Nested keys, values, list items, quoted keys (RED→GREEN) |
+| `json_outline_shows_keys_and_object_items` | Keys, values, `[i]` for objects in arrays (RED→GREEN) |
+| `toml_outline_shows_tables_and_their_keys` | Top-level keys, tables, arrays of tables (RED→GREEN) |
+| `markdown_outline_nests_headings_by_level` | ATX and setext headings, closing `#`s dropped, nesting (RED→GREEN) |
+| `rust_outline_shows_items_and_their_members` | All item kinds, members, signatures, impl names (RED→GREEN) |
+| `bash_outline_lists_functions` | Both function forms (RED→GREEN) |
+
+Manual check #57 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#56.
+1. Run the manual checks #27–#57.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

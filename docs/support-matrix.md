@@ -33,7 +33,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Java, Gradle (single language) | Verified headless (outline) | Unverified | JDT imports Gradle; not in the fixture set |
 | Kotlin, Maven | Unverified | Unverified | |
 | Non-ASCII text, emoji before a symbol, CRLF files | Verified headless | Verified headless | UTF-16 conversion by RAD |
-| Other languages | Highlighting only (Rust, TOML, YAML, Markdown, Bash) | Unsupported | |
+| Rust, YAML, JSON, TOML, Markdown, shell | Verified headless (structural outline from Tree-sitter) | Unsupported | Highlighting and outline; no language server |
 | Folders without a Maven/Gradle build | Structural outline | Unsupported | Message explains why |
 
 ## Git review

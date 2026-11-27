@@ -110,6 +110,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 54 | The bottom of the Projects bar: + Project, then + Group | + Project opens the folder picker; + Group opens the name dialog; the header has no + button any more; group rows show a box icon | Not run yet |
 | 55 | In a group, drag a project onto another one above it, then onto one below it, then drag a project from another group onto a row; add a project to the group; quit and reopen | It takes the target's place (before it when moving up, after it when moving down); the project from another group joins at that place; the added project goes to the end; the order is the same after the restart | Not run yet |
 | 56 | Light and dark: hover the title-bar buttons and view tabs, the Browse header buttons (Back, Forward, Definition, References, Settings…), + Project and + Group, a right-click menu and dialog buttons | Every button and menu item gets a clear hover background, also on the Projects bar; it stays after switching the appearance | Not run yet |
+| 57 | Open a GitHub workflow (YAML), `package.json`, `Cargo.toml`, `README.md`, a Rust file and a shell script; click outline items | Each outline shows the file's structure (YAML/JSON keys with values, TOML tables, Markdown headings by level, Rust items with members, shell functions); a click selects the item in the editor | Not run yet |
 
 ## End-to-end walkthrough (M6)
 
