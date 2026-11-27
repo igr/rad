@@ -1,8 +1,8 @@
 #!/bin/sh
-# Creates a disposable VCR data directory whose workspace contains the Git review fixtures
+# Creates a disposable RAD data directory whose workspace contains the Git review fixtures
 # and the Java/Kotlin fixtures. Usage:
 #   tests/fixtures/make-test-workspace.sh <empty-dir>
-#   VCR_DATA_DIR=<empty-dir>/data ./target/release/vcr
+#   RAD_DATA_DIR=<empty-dir>/data ./target/release/rad
 set -eu
 TARGET=${1:?target directory required}
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)

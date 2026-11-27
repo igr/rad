@@ -96,7 +96,7 @@ impl Workspace {
         id
     }
 
-    /// Removes VCR metadata for a project. Never touches files on disk.
+    /// Removes RAD metadata for a project. Never touches files on disk.
     pub fn remove_project(&mut self, id: ProjectId) -> Option<Project> {
         let ix = self.projects.iter().position(|p| p.id == id)?;
         let removed = self.projects.remove(ix);

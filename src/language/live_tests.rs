@@ -1,6 +1,6 @@
 //! Live checks against the real JDT LS and Kotlin LSP on `tests/fixtures`.
 //! They start JVMs and take minutes, so they are ignored by default:
-//! `cargo test --bin vcr live_ -- --ignored --test-threads=1`
+//! `cargo test --bin rad live_ -- --ignored --test-threads=1`
 
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,7 @@ fn settings() -> LanguageSettings {
     let mut s = LanguageSettings::default();
     let kotlin = repo().join(".tools/kotlin-lsp/271.2085.0/bin/intellij-server");
     s.kotlin.command =
-        std::env::var("VCR_KOTLIN_LSP").unwrap_or_else(|_| kotlin.display().to_string());
+        std::env::var("RAD_KOTLIN_LSP").unwrap_or_else(|_| kotlin.display().to_string());
     s
 }
 
@@ -194,7 +194,7 @@ impl LiveServer {
     }
 }
 
-/// Text covered by a target range, converted with VCR's UTF-16 code.
+/// Text covered by a target range, converted with RAD's UTF-16 code.
 fn covered(t: &NavTarget) -> String {
     let path = t.uri.path().expect("file target");
     let text = std::fs::read_to_string(path).unwrap();
@@ -275,7 +275,7 @@ fn live_jdt_java_maven() {
     let decl = lines[pad[0].range.start.line as usize];
     assert!(decl.contains("leftPad"), "{decl}");
 
-    // VCR kept JDT metadata out of the project.
+    // RAD kept JDT metadata out of the project.
     assert!(!root.join(".project").exists() && !root.join("app/.classpath").exists());
 }
 

@@ -1,6 +1,6 @@
 # Interactive macOS checks
 
-These checks need real clicks and keystrokes in VCR. Run them only when the owner is away from the Mac, and check that VCR is the frontmost app before every input. Use a test data directory (`VCR_DATA_DIR`) and the disposable fixtures, never real repositories.
+These checks need real clicks and keystrokes in RAD. Run them only when the owner is away from the Mac, and check that RAD is the frontmost app before every input. Use a test data directory (`RAD_DATA_DIR`) and the disposable fixtures, never real repositories.
 
 Setup for a run:
 
@@ -9,7 +9,7 @@ F=$(mktemp -d) && tests/fixtures/make-test-workspace.sh "$F"
 # Finder-like launch: LaunchServices, launchd's minimal environment
 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL="$SHELL" TMPDIR="$TMPDIR" \
   PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  open --env VCR_DATA_DIR="$F/data" "dist/VCR.app"
+  open --env RAD_DATA_DIR="$F/data" "dist/RAD.app"
 ```
 
 `open` passes its own environment to the app, so a plain `open` from a terminal is not a Finder launch. The `env -i` form gives the same environment that Finder gives.
@@ -66,9 +66,9 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 | 32 | Hide and show the Projects bar with the title-bar button, View → Toggle Projects and ⌃⌘S, in Browse (file tree scrolled down), Terminal (a shell running) and Review; quit and reopen while hidden | The bar hides and shows; the file tree keeps its scroll position; the terminal surface follows the new layout; the bar stays hidden after reopen; when shown again it has its old width | Not run yet |
 | 33 | Select projects in the Projects bar, light and dark | The active project has a clear blue background; other rows highlight on hover only | Not run yet |
 | 34 | Browse file tree with many rows, light and dark; select a file on a striped row and on a plain row | Every second row has a soft background; the selected row (blue tint and border) and the hovered row are clear on both kinds of rows | Not run yet |
-| 35 | Edit `config.json` while VCR runs (another `projects_active`, `file_list_stripe: null`, `appearance: dark`, an `args` entry for a language server), then click back into VCR; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
-| 36 | Put an invalid color, then `"file_list_stripe": false`, then invalid JSON into `config.json`, each time clicking back into VCR (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and VCR uses the defaults; the file is never changed | Not run yet |
-| 37 | First start with an empty config folder (`VCR_CONFIG_DIR=<new dir>`) and, in the data folder (`VCR_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace opens; `config.json` has the old language servers; the old files are still there | Not run yet |
+| 35 | Edit `config.json` while RAD runs (another `projects_active`, `file_list_stripe: null`, `appearance: dark`, an `args` entry for a language server), then click back into RAD; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
+| 36 | Put an invalid color, then `"file_list_stripe": false`, then invalid JSON into `config.json`, each time clicking back into RAD (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and RAD uses the defaults; the file is never changed | Not run yet |
+| 37 | First start with an empty config folder (`RAD_CONFIG_DIR=<new dir>`) and, in the data folder (`RAD_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace opens; `config.json` has the old language servers; the old files are still there | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

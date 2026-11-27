@@ -25,15 +25,15 @@ cargo run --release
 Or build the app bundle:
 
 ```sh
-./scripts/package-app.sh          # -> dist/VCR.app
-open "dist/VCR.app"
+./scripts/package-app.sh          # -> dist/RAD.app
+open "dist/RAD.app"
 ```
 
 The bundle is ad-hoc signed for this Mac. It is not notarized. To distribute it, sign it with a Developer ID certificate and notarize it (`codesign --options runtime`, `xcrun notarytool submit`); this was not done.
 
 ## 3 Language servers (Java and Kotlin)
 
-VCR uses the servers you install. It does not download or update them.
+RAD uses the servers you install. It does not download or update them.
 
 ### Java: Eclipse JDT LS
 
@@ -41,7 +41,7 @@ VCR uses the servers you install. It does not download or update them.
 brew install jdtls
 ```
 
-JDT LS 1.63 needs **Java 25 or newer to run** (your projects can use any JDK). VCR finds the newest installed Java 25+ with `/usr/libexec/java_home`. If none is found, install one (for example Temurin 25) or set it in **Language → Language Settings…**.
+JDT LS 1.63 needs **Java 25 or newer to run** (your projects can use any JDK). RAD finds the newest installed Java 25+ with `/usr/libexec/java_home`. If none is found, install one (for example Temurin 25) or set it in **Language → Language Settings…**.
 
 ### Kotlin: official Kotlin LSP (Alpha)
 
@@ -55,29 +55,29 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 
 ### What the servers write
 
-- JDT LS state, Kotlin LSP state and its index go to VCR's cache directory, not into your projects.
-- VCR starts JDT LS so it does not create `.project`, `.classpath` or `.settings/` in your projects, and does not rebuild `target/classes`.
+- JDT LS state, Kotlin LSP state and its index go to RAD's cache directory, not into your projects.
+- RAD starts JDT LS so it does not create `.project`, `.classpath` or `.settings/` in your projects, and does not rebuild `target/classes`.
 - Both servers create `<project>/.gradle/` when they import a Gradle project that was never built. This is a Gradle effect and cannot be turned off.
 
 ## 4 Data locations
 
 | What | Where |
 | --- | --- |
-| App config (language servers, theme) | `~/.config/vcr/config.json` |
-| Workspaces | `~/.config/vcr/workspaces/<id>.json` |
-| Last open workspace | `~/.config/vcr/app-state.json` |
-| Language server state and indexes | `~/Library/Application Support/VCR/cache/` (safe to delete; rebuilt) |
-| Logs | `~/Library/Application Support/VCR/logs/` (`vcr.log`, one file per language server) |
+| App config (language servers, theme) | `~/.config/rad/config.json` |
+| Workspaces | `~/.config/rad/workspaces/<id>.json` |
+| Last open workspace | `~/.config/rad/app-state.json` |
+| Language server state and indexes | `~/Library/Application Support/RAD/cache/` (safe to delete; rebuilt) |
+| Logs | `~/Library/Application Support/RAD/logs/` (`rad.log`, one file per language server) |
 
-Set `VCR_CONFIG_DIR=/some/dir` to use another config folder. Set `VCR_DATA_DIR=/some/dir` to keep everything (config, workspaces, logs, caches) in one other folder (useful for tests).
+Set `RAD_CONFIG_DIR=/some/dir` to use another config folder. Set `RAD_DATA_DIR=/some/dir` to keep everything (config, workspaces, logs, caches) in one other folder (useful for tests).
 
-On the first start, VCR copies the workspaces and the last open workspace from `~/Library/Application Support/VCR` and turns an old `language-settings.json` into `config.json`. The old files stay there.
+On the first start, RAD copies the workspaces and the last open workspace from `~/Library/Application Support/RAD` and turns an old `language-settings.json` into `config.json`. The old files stay there.
 
-Workspace files are versioned JSON written atomically. A file from a newer VCR version is never overwritten.
+Workspace files are versioned JSON written atomically. A file from a newer RAD version is never overwritten.
 
 ### config.json
 
-VCR writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file VCR cannot read (invalid JSON, newer format) is never overwritten: VCR uses the defaults and shows a note. A wrong value in one section (for example a number where a color belongs) only affects that value: the rest of the file still applies.
+RAD writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a color belongs) only affects that value: the rest of the file still applies.
 
 ```json
 {
@@ -106,6 +106,6 @@ Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A mis
 ## 5 Terminal notes
 
 - New shells start your login shell from the user database (`/opt/homebrew/bin/fish` on the test Mac) in the project folder.
-- Saved commands (**Terminal → Launch Settings…**) store an executable, arguments, a start folder and non-secret environment overrides. VCR finds the executable with your login shell's `PATH`, so a Finder launch finds `claude` too.
-- VCR does not change your shell files, `PATH` or terminal preferences.
-- Quitting VCR or closing its window asks before it stops running sessions. Quitting from the Dock or at logout cannot be cancelled by VCR; sessions are then stopped without a prompt.
+- Saved commands (**Terminal → Launch Settings…**) store an executable, arguments, a start folder and non-secret environment overrides. RAD finds the executable with your login shell's `PATH`, so a Finder launch finds `claude` too.
+- RAD does not change your shell files, `PATH` or terminal preferences.
+- Quitting RAD or closing its window asks before it stops running sessions. Quitting from the Dock or at logout cannot be cancelled by RAD; sessions are then stopped without a prompt.

@@ -10,10 +10,7 @@ mod workspace;
 
 fn main() {
     logging::init();
-    log::info!(
-        "VCR (Vibe Control Review) {} starting",
-        env!("CARGO_PKG_VERSION")
-    );
+    log::info!("RAD {} starting", env!("CARGO_PKG_VERSION"));
     gpui_kit::application()
         .with_assets(app::assets::AppAssets)
         .run(|cx| {

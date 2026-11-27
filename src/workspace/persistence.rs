@@ -9,12 +9,12 @@ use super::model::{WORKSPACE_SCHEMA_VERSION, Workspace, WorkspaceId};
 
 pub const APP_STATE_SCHEMA_VERSION: u32 = 1;
 
-/// Where VCR keeps its config and workspaces: `VCR_CONFIG_DIR`, else `VCR_DATA_DIR` (one folder
-/// for everything, so test runs never touch the user's config), else `~/.config/vcr`.
+/// Where RAD keeps its config and workspaces: `RAD_CONFIG_DIR`, else `RAD_DATA_DIR` (one folder
+/// for everything, so test runs never touch the user's config), else `~/.config/rad`.
 pub fn config_dir() -> PathBuf {
     config_dir_from(
-        std::env::var_os("VCR_CONFIG_DIR").map(PathBuf::from),
-        std::env::var_os("VCR_DATA_DIR").map(PathBuf::from),
+        std::env::var_os("RAD_CONFIG_DIR").map(PathBuf::from),
+        std::env::var_os("RAD_DATA_DIR").map(PathBuf::from),
         std::env::var_os("HOME").map(PathBuf::from),
     )
 }
@@ -26,7 +26,7 @@ fn config_dir_from(
 ) -> PathBuf {
     config.or(data).unwrap_or_else(|| {
         home.unwrap_or_else(|| PathBuf::from("/tmp"))
-            .join(".config/vcr")
+            .join(".config/rad")
     })
 }
 
@@ -66,15 +66,19 @@ pub fn copy_legacy(old: &Path, new: &Path) -> Vec<String> {
     notes
 }
 
-/// Where VCR keeps logs and language-server caches. `VCR_DATA_DIR` overrides the macOS default.
+/// Where RAD keeps logs and language-server caches. `RAD_DATA_DIR` overrides the macOS default.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("VCR_DATA_DIR") {
-        return PathBuf::from(dir);
-    }
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library/Application Support/VCR")
+    data_dir_from(
+        std::env::var_os("RAD_DATA_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn data_dir_from(data: Option<PathBuf>, home: Option<PathBuf>) -> PathBuf {
+    data.unwrap_or_else(|| {
+        home.unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("Library/Application Support/RAD")
+    })
 }
 
 #[derive(Debug)]
@@ -93,7 +97,7 @@ impl std::fmt::Display for LoadError {
             LoadError::Corrupt(e) => write!(f, "file is not valid workspace data: {e}"),
             LoadError::Unsupported { found, supported } => write!(
                 f,
-                "workspace format version {found} is newer than this VCR supports ({supported})"
+                "workspace format version {found} is newer than this RAD supports ({supported})"
             ),
         }
     }
@@ -239,7 +243,7 @@ pub fn load_app_state(base: &Path) -> AppState {
         })
 }
 
-/// Saves app state unless the existing file was written by a newer VCR (then it is left alone).
+/// Saves app state unless the existing file was written by a newer RAD (then it is left alone).
 pub fn save_app_state(base: &Path, state: &AppState) -> io::Result<()> {
     let path = app_state_path(base);
     if let Ok(bytes) = fs::read(&path)
@@ -297,7 +301,17 @@ mod tests {
         assert_eq!(config_dir_from(None, p("/d"), p("/h")), PathBuf::from("/d"));
         assert_eq!(
             config_dir_from(None, None, p("/h")),
-            PathBuf::from("/h/.config/vcr")
+            PathBuf::from("/h/.config/rad")
+        );
+    }
+
+    #[test]
+    fn data_dir_prefers_the_override() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(data_dir_from(p("/d"), p("/h")), PathBuf::from("/d"));
+        assert_eq!(
+            data_dir_from(None, p("/h")),
+            PathBuf::from("/h/Library/Application Support/RAD")
         );
     }
 

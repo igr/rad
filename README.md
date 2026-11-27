@@ -1,4 +1,6 @@
-# VCR (Vibe Control Review)
+# RAD
+
+Called VCR (Vibe Control Review) until 2026-11-27.
 
 A native macOS workspace for three jobs on a group of local projects:
 
@@ -6,7 +8,7 @@ A native macOS workspace for three jobs on a group of local projects:
 - **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
 - **Review**: read-only Git changes grouped by worktree, with diffs and navigation into the source: uncommitted changes, the commits of the branch, or both.
 
-Settings and workspaces are in `~/.config/vcr/` (`config.json`: language servers and theme colors; see [docs/setup.md](docs/setup.md#configjson)).
+Settings and workspaces are in `~/.config/rad/` (`config.json`: language servers and theme colors; see [docs/setup.md](docs/setup.md#configjson)).
 
 Built with Rust, [GPUI](https://github.com/zed-industries/zed) through [GPUI Kit](https://github.com/longbridge/gpui-kit), and an embedded [Ghostty](https://ghostty.org) terminal (`gpui-libghostty`).
 
@@ -17,8 +19,8 @@ Requirements: Apple silicon Mac, Xcode command-line tools, `rustup`, Git. Detail
 ```sh
 ./scripts/bootstrap-zig.sh          # project-local Zig 0.17.0 for the terminal build
 cargo run --release                 # development run
-./scripts/package-app.sh            # builds dist/VCR.app (ad-hoc signed)
-open "dist/VCR.app"
+./scripts/package-app.sh            # builds dist/RAD.app (ad-hoc signed)
+open "dist/RAD.app"
 ```
 
 With [just](https://github.com/casey/just): `just build` (the app bundle), `just run` (build, then open), `just clean` (remove `target/` and `dist/`).
@@ -31,7 +33,7 @@ For Java and Kotlin navigation, install the language servers (see setup). Withou
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-cargo test --bin vcr live_ -- --ignored --test-threads=1   # real JDT LS and Kotlin LSP
+cargo test --bin rad live_ -- --ignored --test-threads=1   # real JDT LS and Kotlin LSP
 cargo build --release --locked
 ```
 

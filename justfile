@@ -1,6 +1,6 @@
-# VCR (Vibe Control Review) on this Mac. `just` lists the recipes.
+# RAD on this Mac. `just` lists the recipes.
 
-app := "dist/VCR.app"
+app := "dist/RAD.app"
 
 _default:
     @just --list
@@ -16,5 +16,5 @@ build:
 
 # Build the app, then open it
 run: build
-    @if pgrep -qf "{{app}}/Contents/MacOS/vcr"; then echo "VCR is already running. Quit it (Cmd-Q) to load the new build."; fi
+    @if pgrep -qf "{{app}}/Contents/MacOS/rad"; then echo "RAD is already running. Quit it (Cmd-Q) to load the new build."; fi
     open "{{app}}"

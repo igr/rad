@@ -12,7 +12,7 @@ pub struct ServerCommand {
     /// Executable path or name looked up in the login shell's PATH.
     #[serde(default)]
     pub command: String,
-    /// Extra arguments. VCR adds the arguments it needs (state directories, stdio) itself.
+    /// Extra arguments. RAD adds the arguments it needs (state directories, stdio) itself.
     #[serde(default)]
     pub args: Vec<String>,
     /// JDK used to run the server (sets JAVA_HOME). Independent of the project's JDK.

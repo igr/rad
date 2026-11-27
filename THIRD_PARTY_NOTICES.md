@@ -1,6 +1,6 @@
 # Third-party notices
 
-VCR (Vibe Control Review) is built from the components below. Each keeps its own license; full texts are in each crate's source (`~/.cargo/registry/src`) and upstream repository. The crate list is a superset: it also includes dependencies that are only compiled for other platforms. Where a crate offers a choice of licenses, VCR uses it under the permissive option (MIT or Apache-2.0). MPL-2.0 crates are used unmodified.
+RAD is built from the components below. Each keeps its own license; full texts are in each crate's source (`~/.cargo/registry/src`) and upstream repository. The crate list is a superset: it also includes dependencies that are only compiled for other platforms. Where a crate offers a choice of licenses, RAD uses it under the permissive option (MIT or Apache-2.0). MPL-2.0 crates are used unmodified.
 
 ## Bundled components that are not separate crates
 
@@ -10,7 +10,7 @@ VCR (Vibe Control Review) is built from the components below. Each keeps its own
 | Lucide icons | 1.43.0 | ISC | embedded SVGs through `gpui-kit-assets` |
 | Tree-sitter Java / Kotlin grammars | see crates below | MIT | statically linked |
 
-Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs VCR runs but does not ship: Git, the user's shell, JDT LS (EPL-2.0), Kotlin LSP (Apache-2.0).
+Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs RAD runs but does not ship: Git, the user's shell, JDT LS (EPL-2.0), Kotlin LSP (Apache-2.0).
 
 ## License summary
 

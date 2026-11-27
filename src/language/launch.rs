@@ -1,4 +1,4 @@
-//! How VCR starts each language server, kept free of UI code so it can be tested headless.
+//! How RAD starts each language server, kept free of UI code so it can be tested headless.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -188,7 +188,7 @@ pub fn initialize_params(key: &ServerKey, init_options: &Value) -> Value {
     let root_uri = file_uri(&key.build.root).map(|u| u.as_str().to_string());
     json!({
         "processId": std::process::id(),
-        "clientInfo": {"name": "VCR", "version": env!("CARGO_PKG_VERSION")},
+        "clientInfo": {"name": "RAD", "version": env!("CARGO_PKG_VERSION")},
         "rootUri": root_uri,
         "rootPath": key.build.root.display().to_string(),
         "workspaceFolders": [{"uri": root_uri, "name": key.build.label()}],

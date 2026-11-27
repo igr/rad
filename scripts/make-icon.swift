@@ -1,4 +1,4 @@
-// Renders the VCR app icon into an .iconset folder.
+// Renders the RAD app icon into an .iconset folder.
 // Usage: swift scripts/make-icon.swift <out.iconset> && iconutil -c icns <out.iconset> -o assets/AppIcon.icns
 import AppKit
 
@@ -26,7 +26,7 @@ func render(_ size: Int) -> Data {
         c.withAlphaComponent(0.9).setFill()
         bar.fill()
     }
-    let text = NSAttributedString(string: "VCR", attributes: [
+    let text = NSAttributedString(string: "RAD", attributes: [
         .font: NSFont.systemFont(ofSize: s * 0.14, weight: .heavy),
         .foregroundColor: NSColor.white,
     ])

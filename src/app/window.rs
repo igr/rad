@@ -22,7 +22,7 @@ use crate::workspace::model::{ProjectId, ViewKind, Workspace};
 use crate::workspace::persistence;
 use crate::workspace::session::{Discovery, SessionEvent, WorkspaceSession};
 
-pub struct VcrWindow {
+pub struct RadWindow {
     session: Entity<WorkspaceSession>,
     browse: Entity<BrowseView>,
     terminal: Entity<TerminalPanel>,
@@ -35,7 +35,7 @@ pub struct VcrWindow {
     _subscriptions: Vec<Subscription>,
 }
 
-impl VcrWindow {
+impl RadWindow {
     fn toggle_projects(&mut self, _: &ToggleProjects, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
             s.workspace.ui.sidebar_visible = !s.workspace.ui.sidebar_visible;
@@ -140,7 +140,7 @@ impl VcrWindow {
 
     fn update_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.session.read(cx).workspace.name.clone();
-        window.set_window_title(&format!("{name} — VCR"));
+        window.set_window_title(&format!("{name} — RAD"));
     }
 
     fn apply_view(&mut self, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -195,7 +195,7 @@ impl VcrWindow {
         let weak = cx.entity().downgrade();
         let (title, ok) = match kind {
             CloseKind::Window => ("Close the workspace window?", "Terminate and Close"),
-            CloseKind::Quit => ("Quit VCR?", "Terminate and Quit"),
+            CloseKind::Quit => ("Quit RAD?", "Terminate and Quit"),
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let weak = weak.clone();
@@ -287,11 +287,11 @@ impl VcrWindow {
             let weak = weak.clone();
             let description = if running > 0 {
                 format!(
-                    "{running} terminal session{} of this project will be terminated. Only VCR's record is removed; files on disk are not touched.",
+                    "{running} terminal session{} of this project will be terminated. Only RAD's record is removed; files on disk are not touched.",
                     if running == 1 { "" } else { "s" }
                 )
             } else {
-                "Only VCR's record is removed; files on disk are not touched.".to_string()
+                "Only RAD's record is removed; files on disk are not touched.".to_string()
             };
             alert
                 .title(format!("Remove “{name}” from the workspace?"))
@@ -781,7 +781,7 @@ enum CloseKind {
     Quit,
 }
 
-impl Render for VcrWindow {
+impl Render for RadWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = &self.session.read(cx).workspace.ui;
         let (view, sidebar_width, sidebar_visible) =
@@ -793,7 +793,7 @@ impl Render for VcrWindow {
         };
         let session = self.session.clone();
         // Always the same element tree: hiding the bar must not reset the views' scroll state.
-        let main = h_resizable("vcr-main")
+        let main = h_resizable("rad-main")
             .on_resize(move |state, _, cx| {
                 if let Some(w) = state.read(cx).sizes().first().copied() {
                     session.update(cx, |s, cx| {
@@ -816,9 +816,15 @@ impl Render for VcrWindow {
             .track_focus(&self.focus)
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .on_action(cx.listener(|this, _: &ShowBrowse, w, cx| this.apply_view(ViewKind::Browse, w, cx)))
-            .on_action(cx.listener(|this, _: &ShowTerminal, w, cx| this.apply_view(ViewKind::Terminal, w, cx)))
-            .on_action(cx.listener(|this, _: &ShowReview, w, cx| this.apply_view(ViewKind::Review, w, cx)))
+            .on_action(
+                cx.listener(|this, _: &ShowBrowse, w, cx| this.apply_view(ViewKind::Browse, w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &ShowTerminal, w, cx| {
+                this.apply_view(ViewKind::Terminal, w, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &ShowReview, w, cx| this.apply_view(ViewKind::Review, w, cx)),
+            )
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_close_window))
             .on_action(cx.listener(Self::add_project))
@@ -831,10 +837,13 @@ impl Render for VcrWindow {
             .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(Self::open_launch_settings))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.session.update(cx, |s, cx| s.request_refresh(cx))))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.session.update(cx, |s, cx| s.request_refresh(cx))
+            }))
             .on_action(cx.listener(|this, _: &NewShell, window, cx| {
                 this.apply_view(ViewKind::Terminal, window, cx);
-                this.terminal.update(cx, |t, cx| t.new_shell_for_selected(window, cx));
+                this.terminal
+                    .update(cx, |t, cx| t.new_shell_for_selected(window, cx));
             }))
             .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                 this.apply_view(ViewKind::Browse, window, cx);
@@ -842,11 +851,15 @@ impl Render for VcrWindow {
             }))
             .on_action(cx.listener(|this, _: &FindInProject, window, cx| {
                 this.apply_view(ViewKind::Browse, window, cx);
-                this.browse.update(cx, |b, cx| b.find_in_project(window, cx));
+                this.browse
+                    .update(cx, |b, cx| b.find_in_project(window, cx));
             }))
             .on_action(cx.listener(|_, _: &About, window, cx| {
                 window.push_notification(
-                    format!("VCR (Vibe Control Review) {} — native GPUI workspace for browsing, terminals and review.", env!("CARGO_PKG_VERSION")),
+                    format!(
+                        "RAD {} — native GPUI workspace for browsing, terminals and review.",
+                        env!("CARGO_PKG_VERSION")
+                    ),
                     cx,
                 );
             }))

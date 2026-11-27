@@ -198,10 +198,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let status = dir.path().join("status file");
         let mut env = BTreeMap::new();
-        env.insert("VCR_TEST".to_string(), "x y'z".to_string());
+        env.insert("RAD_TEST".to_string(), "x y'z".to_string());
         let args = vec![
             "-c".to_string(),
-            "printf '%s|' \"$VCR_TEST\" \"$@\"; exit 3".to_string(),
+            "printf '%s|' \"$RAD_TEST\" \"$@\"; exit 3".to_string(),
             "sh".to_string(),
             "a b".to_string(),
             "it's".to_string(),

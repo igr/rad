@@ -85,7 +85,7 @@ impl TerminalPanel {
                 this.select_first_for_selected_project(cx);
             }
         });
-        let status_dir = std::env::temp_dir().join(format!("vcr-{}", std::process::id()));
+        let status_dir = std::env::temp_dir().join(format!("rad-{}", std::process::id()));
         Self {
             session,
             sessions: Vec::new(),

@@ -11,8 +11,8 @@ fi
 mkdir -p "$TARGET"
 TARGET=$(cd "$TARGET" && pwd -P)
 
-export GIT_AUTHOR_NAME="VCR Fixture" GIT_AUTHOR_EMAIL="fixture@example.invalid"
-export GIT_COMMITTER_NAME="VCR Fixture" GIT_COMMITTER_EMAIL="fixture@example.invalid"
+export GIT_AUTHOR_NAME="RAD Fixture" GIT_AUTHOR_EMAIL="fixture@example.invalid"
+export GIT_COMMITTER_NAME="RAD Fixture" GIT_COMMITTER_EMAIL="fixture@example.invalid"
 export GIT_AUTHOR_DATE="2026-01-01T00:00:00Z" GIT_COMMITTER_DATE="2026-01-01T00:00:00Z"
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL="$TARGET/fixture.gitconfig"

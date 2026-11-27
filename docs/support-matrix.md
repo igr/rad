@@ -1,6 +1,6 @@
 # Support matrix
 
-Status words: **Verified** (checked on the test Mac with real tools), **Verified headless** (real tools through VCR's code, without the GUI), **Unverified** (implemented, not yet checked interactively), **Unsupported** (does not work, by design or because of a tool limit).
+Status words: **Verified** (checked on the test Mac with real tools), **Verified headless** (real tools through RAD's code, without the GUI), **Unverified** (implemented, not yet checked interactively), **Unsupported** (does not work, by design or because of a tool limit).
 
 Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 
@@ -14,7 +14,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Light and dark appearance | Verified (follows a system change while running) |
 | `config.json` theme (appearance, Projects bar colors, file-tree stripes), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌃⌘S) | GUI unverified |
-| Config folder `~/.config/vcr/` and the first-start copy from the old folder | Verified headless |
+| Config folder `~/.config/rad/` and the first-start copy from the old folder | Verified headless |
 | Launch from Finder (`.app`) | Verified (launchd's minimal PATH; tools found through the login shell) |
 
 ## Projects and builds
@@ -24,13 +24,13 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Java, Maven reactor (multi-module, module dir with a space) | Verified | Verified | JDT LS 1.63.0 on Java 25 |
 | Java, dependency sources (`jdt://`) | n/a | Verified | Needs the sources jar locally (download not verified) |
 | Kotlin/JVM, Gradle (Kotlin DSL), multi-module | Verified | Verified | Kotlin LSP 271.2085.0 (Alpha) |
-| Kotlin stdlib sources (`jar:` URIs) | n/a | Verified by Track B probe | Opening in VCR unverified |
+| Kotlin stdlib sources (`jar:` URIs) | n/a | Verified by Track B probe | Opening in RAD unverified |
 | Mixed Java/Kotlin Gradle: Kotlin → Java | n/a | Verified headless | Kotlin LSP |
-| Mixed Java/Kotlin Gradle: Java → Kotlin | n/a | **Unsupported** | JDT LS cannot resolve Kotlin. VCR says so instead of guessing. |
+| Mixed Java/Kotlin Gradle: Java → Kotlin | n/a | **Unsupported** | JDT LS cannot resolve Kotlin. RAD says so instead of guessing. |
 | Mixed: references to Kotlin symbols from a Java file | n/a | **Unsupported** | Ask from the Kotlin side; the Kotlin LSP lists Java call sites |
 | Java, Gradle (single language) | Verified headless (outline) | Unverified | JDT imports Gradle; not in the fixture set |
 | Kotlin, Maven | Unverified | Unverified | |
-| Non-ASCII text, emoji before a symbol, CRLF files | Verified headless | Verified headless | UTF-16 conversion by VCR |
+| Non-ASCII text, emoji before a symbol, CRLF files | Verified headless | Verified headless | UTF-16 conversion by RAD |
 | Other languages | Highlighting only (Rust, TOML, YAML, Markdown, Bash) | Unsupported | |
 | Folders without a Maven/Gradle build | Structural outline | Unsupported | Message explains why |
 
@@ -70,7 +70,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Terminate with a foreground child or background jobs | Verified (no leftover processes) |
 | Quit, window close, project removal with running sessions | Verified (Cancel keeps them; confirm stops them and the language servers) |
 | Exit status of saved commands | Verified ("Exited with status 0"); shell sessions show "Exited" only |
-| Reattaching processes after VCR quits | Unsupported by design |
+| Reattaching processes after RAD quits | Unsupported by design |
 
 ## Known limitations
 
@@ -78,6 +78,6 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 - Ghostty terminfo and shell integration are not bundled (`TERM=xterm-256color`).
 - Quitting from the Dock or at logout cannot be cancelled; running sessions stop without a prompt.
 - Both language servers create `<project>/.gradle/` when importing a never-built Gradle project.
-- Claude Code's own Java LSP plugin (if enabled) runs a second JDT LS that writes `.project`, `.classpath` and `.settings/` into the project. VCR's JDT LS keeps this metadata out of the project.
+- Claude Code's own Java LSP plugin (if enabled) runs a second JDT LS that writes `.project`, `.classpath` and `.settings/` into the project. RAD's JDT LS keeps this metadata out of the project.
 - Option acts as Alt in the terminal; dead keys and IME input are not supported (see Terminal).
 - The Kotlin LSP is Alpha and the tested build is EAP. Re-run the live tests before upgrading.

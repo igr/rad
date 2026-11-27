@@ -26,7 +26,7 @@ pub fn user_login_shell() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
 }
 
-/// Environment of a login shell, used to resolve executables when VCR was started from Finder.
+/// Environment of a login shell, used to resolve executables when RAD was started from Finder.
 #[derive(Clone, Debug, Default)]
 pub struct LoginEnvironment {
     pub vars: BTreeMap<String, String>,

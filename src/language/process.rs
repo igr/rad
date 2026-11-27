@@ -1,6 +1,6 @@
 //! Ownership of language-server processes and their state-directory locks.
 //!
-//! A server runs as the leader of its own process group. VCR signals only that group, and it
+//! A server runs as the leader of its own process group. RAD signals only that group, and it
 //! reaps the leader only after the final group kill: an unreaped leader keeps the group id from
 //! being reused, so a signal can never reach an unrelated program.
 
@@ -23,7 +23,7 @@ fn try_lock(dir: &Path) -> Result<Option<StateLock>, String> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(dir.join(".vcr-lock"))
+        .open(dir.join(".rad-lock"))
         .map_err(|e| e.to_string())?;
     // SAFETY: flock on a file descriptor we own.
     let ok = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0;
@@ -35,7 +35,7 @@ fn try_lock(dir: &Path) -> Result<Option<StateLock>, String> {
 
 impl StateLock {
     /// Locks `base`, waiting up to `wait` (a restarting server releases it shortly).
-    /// If another VCR instance keeps it, a sibling directory is used instead.
+    /// If another RAD instance keeps it, a sibling directory is used instead.
     pub fn acquire(base: &Path, wait: Duration) -> Result<StateLock, String> {
         let deadline = Instant::now() + wait;
         loop {
@@ -53,14 +53,14 @@ impl StateLock {
                 return Ok(lock);
             }
         }
-        Err("all language server state directories are in use by other VCR instances".into())
+        Err("all language server state directories are in use by other RAD instances".into())
     }
 
     /// Deletes everything in the locked directory except the lock file (re-import).
     pub fn wipe(&self) -> std::io::Result<()> {
         for entry in std::fs::read_dir(&self.dir)? {
             let entry = entry?;
-            if entry.file_name() == ".vcr-lock" {
+            if entry.file_name() == ".rad-lock" {
                 continue;
             }
             let path = entry.path();
@@ -115,7 +115,7 @@ pub fn kill_all_registered() {
         .map(|mut g| std::mem::take(&mut *g))
         .unwrap_or_default();
     for pgid in groups {
-        // SAFETY: registered leaders are unreaped, so these ids still name VCR's groups.
+        // SAFETY: registered leaders are unreaped, so these ids still name RAD's groups.
         unsafe {
             libc::killpg(pgid, libc::SIGKILL);
         }
@@ -206,7 +206,7 @@ mod tests {
             .unwrap()
             .map(|e| e.unwrap().file_name())
             .collect();
-        assert_eq!(left, vec![std::ffi::OsString::from(".vcr-lock")]);
+        assert_eq!(left, vec![std::ffi::OsString::from(".rad-lock")]);
     }
 
     #[test]
@@ -244,7 +244,7 @@ mod tests {
         }
         assert_eq!(status.as_deref(), Some("exit status 3"));
         // Peeking twice works and does not reap: the zombie keeps its pid (and group id) reserved
-        // until VCR reaps it after the final group kill.
+        // until RAD reaps it after the final group kill.
         assert_eq!(peek_exit(pid).as_deref(), Some("exit status 3"));
         assert_eq!(child.wait().unwrap().code(), Some(3));
         assert_eq!(peek_exit(pid), None);

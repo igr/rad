@@ -13,24 +13,24 @@ Plan: `VCR_DEVELOPMENT_PLAN.md`. Machine: Apple M4 Max, macOS 27.2.1, arm64.
 | M4 Terminal sessions | Done, with a terminal input limit | GUI checks #7–#17; Option/dead keys/IME unsupported by the terminal component (#24) |
 | M5 Git Review | Done | Fixture matrix test against real Git; GUI checks #2–#6, #25 |
 | M6 Integrated workflow | Done | Walkthrough with Claude Code in `docs/manual-checks.md`; JDT LS crash and restart (#21); Finder-like launch (#1) |
-| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/VCR.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
+| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/RAD.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
 
 ## Rule for GUI testing
 
-Interactive GUI checks (clicks, keystrokes) run only when the owner says they are away from the Mac. On 2026-11-26 a test keystroke went to another app. Since then a guarded helper sends keys only to VCR's process and refuses clicks unless VCR is frontmost and owns the window under the pointer (it waits out notification banners).
+Interactive GUI checks (clicks, keystrokes) run only when the owner says they are away from the Mac. On 2026-11-26 a test keystroke went to another app. Since then a guarded helper sends keys only to RAD's process and refuses clicks unless RAD is frontmost and owns the window under the pointer (it waits out notification banners).
 
 ## Decisions
 
 - Terminal: `gpui-libghostty` 0.4.1-rc.1 over Xuanwo `gpui-ghostty` (GPUI compatibility without patches). See compatibility.md.
 - Rust pinned to 1.98.1 (Zed's pin for the GPUI snapshot).
 - Zig and the Kotlin LSP are installed project-locally under `.tools/` by checksum-verified scripts; nothing is installed globally.
-- LSP positions: VCR converts all positions itself (UTF-16), because GPUI Kit's editor treats LSP `character` as Unicode scalar count.
+- LSP positions: RAD converts all positions itself (UTF-16), because GPUI Kit's editor treats LSP `character` as Unicode scalar count.
 - Editor gets byte offsets only; CRLF is kept in the editor text.
-- Language servers are started lazily, one per (backend, build root), in their own process group; VCR kills only that group.
+- Language servers are started lazily, one per (backend, build root), in their own process group; RAD kills only that group.
 - JDT metadata kept out of projects with a JVM property; autobuild off; Java 25 runtime for JDT.
 - Exit status for saved CLI launches comes from a `/bin/sh` wrapper (Ghostty cannot report it on macOS).
 - Refresh-on-focus keeps the previous discovery result while re-checking (fixes Review selection being cleared).
-- Workspace metadata: versioned JSON, atomic writes, unsupported versions are never overwritten. `VCR_DATA_DIR` overrides the location (used for tests).
+- Workspace metadata: versioned JSON, atomic writes, unsupported versions are never overwritten. `RAD_DATA_DIR` overrides the location (used for tests).
 - Diffs against working files (Unstaged, Conflicted, Branch + uncommitted) read a private copy of the index (`GIT_INDEX_FILE`). Porcelain `git diff` writes the index it reads when a file was touched but not changed, even with `GIT_OPTIONAL_LOCKS=0`; that write could make a concurrent `git add` or `git commit` fail on `index.lock`.
 
 ## Commands run (latest results)
@@ -39,9 +39,9 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 87 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the config folder and theme) |
-| `./scripts/package-app.sh` | `dist/VCR.app`, ad-hoc signed, `codesign --verify --strict` passes |
-| `cargo test --bin vcr live_ -- --ignored --test-threads=1` | 3 passed (JDT, Kotlin, mixed) |
+| `cargo test --locked` | 89 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after the rename to RAD) |
+| `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
+| `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
 | `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin <test-binary> live_finder_environment --ignored` | With Finder's minimal PATH, the login shell (fish) resolves `claude`, `jdtls`, `git` |
 
@@ -164,6 +164,19 @@ A fresh review found no critical issues and four important ones, all fixed:
 | Toggling the Projects bar reset the scroll position of the file tree and other lists | The layout keeps the same elements and only hides the bar's panel | Manual check #32 (no UI test seam) |
 
 The GUI checks #32–#37 are not run yet.
+
+## Rename to RAD (2026-11-27)
+
+The app is now **RAD** (`dist/RAD.app`, bundle identifier `dev.oblac.rad`). It was called VCR (Vibe Control Review) until 2026-11-27. Config and workspaces live in `~/.config/rad/`; logs and caches live in `~/Library/Application Support/RAD/`. The overrides are `RAD_CONFIG_DIR` and `RAD_DATA_DIR`. The app icon shows "RAD". Dated records (the original plan, the specs and plans, the dated sections above) keep the old name. Design: `docs/superpowers/specs/2026-11-27-rename-to-rad-design.md`. Plan: `docs/superpowers/plans/2026-11-27-rename-to-rad.md`.
+
+| Test | Proves |
+| --- | --- |
+| `config_dir_prefers_overrides` | `RAD_CONFIG_DIR`, then `RAD_DATA_DIR`, then `~/.config/rad` (RED→GREEN) |
+| `data_dir_prefers_the_override` | `RAD_DATA_DIR`, then `~/Library/Application Support/RAD` (RED→GREEN) |
+| `only_rads_own_debug_logs_pass` | Debug lines of the `rad` crate reach `rad.log`; other crates log from Info up (RED→GREEN) |
+| `lock_is_released_on_drop_and_waits_briefly` | Language server state folders are locked with `.rad-lock` (RED→GREEN) |
+
+After the merge, the owner's `~/Library/Application Support/VCR` is renamed to `~/Library/Application Support/RAD`. On the first start, RAD copies the workspaces, the last open workspace and the language settings from there into `~/.config/rad`. The repo folder becomes `~/prj/igr/rad`.
 
 ## Next
 

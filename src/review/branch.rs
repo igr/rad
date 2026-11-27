@@ -327,9 +327,9 @@ mod tests {
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "VCR Test")
+            .env("GIT_AUTHOR_NAME", "RAD Test")
             .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "VCR Test")
+            .env("GIT_COMMITTER_NAME", "RAD Test")
             .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
             .args(args)
             .output()
@@ -412,7 +412,7 @@ mod tests {
     }
 
     /// Porcelain `git diff` against working files rewrites the index when a tracked file was
-    /// touched but not changed, even with GIT_OPTIONAL_LOCKS=0. VCR must never write it.
+    /// touched but not changed, even with GIT_OPTIONAL_LOCKS=0. RAD must never write it.
     #[test]
     fn working_tree_diffs_never_write_the_index() {
         let dir = tempfile::tempdir().unwrap();

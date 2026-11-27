@@ -111,7 +111,7 @@ impl Notes {
 }
 
 /// Reads `config.json`. A missing file is created: its language servers come from an old
-/// `language-settings.json` in `dir` or `legacy` when there is one. A file VCR cannot read gives
+/// `language-settings.json` in `dir` or `legacy` when there is one. A file RAD cannot read gives
 /// the defaults and a note, and is never changed.
 pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
     let path = config_path(dir);
@@ -158,7 +158,7 @@ pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
 
 /// Changes the `language_servers` section and returns it as saved. Only that section is
 /// replaced; the rest of the file stays as written. Fails, without writing, when the file exists
-/// but VCR cannot read it.
+/// but RAD cannot read it.
 pub fn update_language_servers(
     dir: &Path,
     change: impl FnOnce(&mut LanguageSettings),
@@ -183,7 +183,7 @@ pub fn update_language_servers(
     Ok(servers)
 }
 
-/// A JSON object in a format this VCR supports.
+/// A JSON object in a format this RAD supports.
 fn read_value(bytes: &[u8]) -> Result<Value, String> {
     let value: Value =
         serde_json::from_slice(bytes).map_err(|e| format!("is not valid JSON ({e})"))?;
@@ -193,7 +193,7 @@ fn read_value(bytes: &[u8]) -> Result<Value, String> {
         .unwrap_or(CONFIG_SCHEMA_VERSION as u64);
     if version > CONFIG_SCHEMA_VERSION as u64 {
         return Err(format!(
-            "uses format {version}, newer than this VCR supports"
+            "uses format {version}, newer than this RAD supports"
         ));
     }
     if !value.is_object() {

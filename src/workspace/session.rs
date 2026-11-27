@@ -424,7 +424,7 @@ impl WorkspaceSession {
         cx.notify();
     }
 
-    /// Removes VCR's record of the project. Callers must stop owned sessions first.
+    /// Removes RAD's record of the project. Callers must stop owned sessions first.
     pub fn remove_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         if self.workspace.remove_project(id).is_some() {
             self.runtime.remove(&id);

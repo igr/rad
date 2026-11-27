@@ -521,7 +521,7 @@ impl ReviewView {
             self.preview = Preview::Metadata(vec![
                 format!("Unmerged path ({}).", change.kind.describe()),
                 "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then stage the result.".into(),
-                "VCR shows conflicts read-only and has no merge editor.".into(),
+                "RAD shows conflicts read-only and has no merge editor.".into(),
             ]);
             self.clear_diff(cx);
             cx.notify();

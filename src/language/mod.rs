@@ -142,7 +142,7 @@ impl Server {
 type ConnectionTask = Task<Result<Arc<Connection>, String>>;
 type PositionRequest = (ServerKey, ConnectionTask, Value);
 
-/// Documents VCR knows: text snapshot and revision.
+/// Documents RAD knows: text snapshot and revision.
 struct DocInfo {
     text: Arc<str>,
     revision: u64,
@@ -169,7 +169,7 @@ impl EventEmitter<LanguageEvent> for LanguageManager {}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
-/// Stops every language server VCR started (only their own process groups).
+/// Stops every language server RAD started (only their own process groups).
 pub fn kill_all_server_groups() {
     process::kill_all_registered();
 }
@@ -390,7 +390,7 @@ impl LanguageManager {
         }
     }
 
-    /// Sends didOpen/didChange so the server sees VCR's current snapshot.
+    /// Sends didOpen/didChange so the server sees RAD's current snapshot.
     fn sync_doc(&mut self, key: &ServerKey, uri: &DocUri) {
         let Some(doc) = self.docs.get(uri) else {
             return;
@@ -800,11 +800,11 @@ impl LanguageManager {
                         let uri = file_uri(&key.build.root).map(|u| u.as_str().to_string());
                         Ok(json!([{"uri": uri, "name": key.build.label()}]))
                     }
-                    // VCR is read-only: never apply edits requested by a server.
+                    // RAD is read-only: never apply edits requested by a server.
                     "workspace/applyEdit" => {
-                        Ok(json!({"applied": false, "failureReason": "VCR is a read-only client"}))
+                        Ok(json!({"applied": false, "failureReason": "RAD is a read-only client"}))
                     }
-                    _ => Err((-32601, format!("method not supported by VCR: {method}"))),
+                    _ => Err((-32601, format!("method not supported by RAD: {method}"))),
                 };
                 let _ = conn.respond(id, reply);
             }
@@ -1192,7 +1192,7 @@ type Launched = (
     launch::LaunchPlan,
 );
 
-/// Starts the server process in its own process group, with stderr in VCR's log directory.
+/// Starts the server process in its own process group, with stderr in RAD's log directory.
 fn spawn_process(
     log_dir: &Path,
     key: &ServerKey,

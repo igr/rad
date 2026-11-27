@@ -38,7 +38,7 @@ impl WorktreeInfo {
 }
 
 /// The `git` found through the login shell's PATH (same as in the terminal). Until it is known,
-/// `git` is looked up in VCR's own PATH.
+/// `git` is looked up in RAD's own PATH.
 static GIT_EXECUTABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 pub fn set_git_executable(path: PathBuf) {
@@ -117,7 +117,7 @@ impl PrivateIndex {
         }
         let real = PathBuf::from(OsStr::from_bytes(out.stdout.trim_ascii_end()));
         let seq = PRIVATE_INDEX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("vcr-index-{}-{seq}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rad-index-{}-{seq}", std::process::id()));
         std::fs::create_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
         let private = Self { dir };
         match std::fs::copy(&real, private.path()) {

@@ -258,7 +258,7 @@ impl Render for LanguageSettingsView {
             .child(row("Kotlin LSP executable", &self.kotlin_cmd, (kotlin_status, kotlin_ok), true, "choose-kotlin", cx))
             .child(row("JAVA_HOME for the Kotlin LSP (optional)", &self.kotlin_home, (String::new(), true), true, "choose-kotlin-home", cx))
             .child(
-                Label::new("Servers restart after saving. Their state lives in VCR's cache, not in your projects.")
+                Label::new("Servers restart after saving. Their state lives in RAD's cache, not in your projects.")
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             )

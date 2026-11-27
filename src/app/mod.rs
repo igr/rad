@@ -4,10 +4,10 @@ mod window;
 
 use gpui_kit::*;
 
-pub use window::VcrWindow;
+pub use window::RadWindow;
 
 actions!(
-    vcr,
+    rad,
     [
         ShowBrowse,
         ShowTerminal,
@@ -42,8 +42,8 @@ actions!(
     ]
 );
 
-pub const WORKSPACE_CONTEXT: &str = "VcrWorkspace";
-pub const BROWSE_CONTEXT: &str = "VcrBrowse";
+pub const WORKSPACE_CONTEXT: &str = "RadWorkspace";
+pub const BROWSE_CONTEXT: &str = "RadBrowse";
 
 /// Key context of the embedded terminal (set by the terminal component).
 pub const TERMINAL_CONTEXT: &str = "Terminal";
@@ -57,7 +57,7 @@ pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
-/// VCR's own shortcuts. Registered after GPUI Kit's, so they win at equal context depth.
+/// RAD's own shortcuts. Registered after GPUI Kit's, so they win at equal context depth.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = terminal_passthrough_bindings();
     bindings.extend([
@@ -75,7 +75,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
         // The read-only editor's "Input" context binds cmd-shift-f to Replace; project search wins in Browse.
-        KeyBinding::new("cmd-shift-f", FindInProject, Some("VcrBrowse > Input")),
+        KeyBinding::new("cmd-shift-f", FindInProject, Some("RadBrowse > Input")),
         KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
         KeyBinding::new("ctrl--", GoBack, Some(BROWSE_CONTEXT)),
@@ -92,12 +92,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
     cx.set_menus([
-        Menu::new("VCR").items([
-            MenuItem::action("About VCR", About),
+        Menu::new("RAD").items([
+            MenuItem::action("About RAD", About),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Quit VCR", Quit),
+            MenuItem::action("Quit RAD", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Workspace…", NewWorkspace),
@@ -160,9 +160,9 @@ pub fn open_main_window(cx: &mut App) {
     let mut options = gpui_kit::component::TitleBar::window_options();
     options.window_bounds = Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx));
     options.window_min_size = Some(size(px(720.), px(480.)));
-    options.app_id = Some("dev.vcr.VibeControlRoom".into());
+    options.app_id = Some("dev.oblac.rad".into());
     match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| VcrWindow::new(window, cx))
+        cx.new(|cx| RadWindow::new(window, cx))
     }) {
         Ok(_) => {}
         Err(e) => {

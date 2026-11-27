@@ -43,7 +43,7 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// Kit component icons plus the extra Lucide icons VCR uses.
+/// Kit component icons plus the extra Lucide icons RAD uses.
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {

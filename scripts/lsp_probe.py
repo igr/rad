@@ -783,7 +783,7 @@ def main():
 
     reply = server.request("initialize", {
         "processId": os.getpid(),
-        "clientInfo": {"name": "vcr-lsp-probe", "version": "1"},
+        "clientInfo": {"name": "rad-lsp-probe", "version": "1"},
         "rootUri": root_uri, "rootPath": str(root),
         "workspaceFolders": [{"uri": root_uri, "name": root.name}],
         "capabilities": capabilities, "initializationOptions": init_options,

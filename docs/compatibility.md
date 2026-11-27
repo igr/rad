@@ -23,33 +23,33 @@ Tested on: MacBook Pro, Apple M4 Max, macOS 27.2.1 (build 26B131), arm64. Date: 
 
 | Candidate | Result |
 | --- | --- |
-| `gpui-libghostty` 0.4.1-rc.1 (behzade) | **Selected.** Builds against `gpui-pre` 0.3.14 without patches through `bind_gpui!`. Real Ghostty terminal (PTY, VT, Metal renderer) in a native child view of the GPUI window. Verified in the VCR window: login shell, typing, ANSI colour, Unicode/emoji output, Ctrl-C to the foreground job (exit 130), resize propagation (98×35 → 62×27), and the session keeps running while the Terminal view is hidden. |
+| `gpui-libghostty` 0.4.1-rc.1 (behzade) | **Selected.** Builds against `gpui-pre` 0.3.14 without patches through `bind_gpui!`. Real Ghostty terminal (PTY, VT, Metal renderer) in a native child view of the GPUI window. Verified in the RAD window: login shell, typing, ANSI colour, Unicode/emoji output, Ctrl-C to the foreground job (exit 130), resize propagation (98×35 → 62×27), and the session keeps running while the Terminal view is hidden. |
 | `gpui-ghostty` (Xuanwo) | Not evaluated further. It pins Zed's GPUI from December 2025 (11 months older than GPUI Kit 0.11's snapshot), Zig 0.14.1 and Ghostty 1.2.3, and leaves the PTY to the host. It would need a port to `gpui-pre` 0.3.14. Kept as the fallback. |
 
 Known limits of the selected terminal (see also `docs/support-matrix.md`):
 
-- The surface is a native view above GPUI content. VCR hides it while a dialog or sheet is open and while another view is shown.
-- Ghostty cannot report exit codes on macOS (its `login(1)` wrapper). On macOS it runs the embedder's command as `login -flp <user> /bin/bash --noprofile --norc -c "exec -l <command>"`; the `shell:`/`direct:` prefixes of Ghostty's config file are not parsed there. VCR therefore passes one program invocation: `/usr/bin/env [overrides] /bin/sh -c '<program> <args>; printf %s "$?" > <status file>'`. `env` takes the login `-` of `exec -l`, so neither the program nor `sh` starts as a login shell. A plain login shell shows "Exited" without a code. The unit test runs the command through the same `bash -c "exec -l …"` form.
+- The surface is a native view above GPUI content. RAD hides it while a dialog or sheet is open and while another view is shown.
+- Ghostty cannot report exit codes on macOS (its `login(1)` wrapper). On macOS it runs the embedder's command as `login -flp <user> /bin/bash --noprofile --norc -c "exec -l <command>"`; the `shell:`/`direct:` prefixes of Ghostty's config file are not parsed there. RAD therefore passes one program invocation: `/usr/bin/env [overrides] /bin/sh -c '<program> <args>; printf %s "$?" > <status file>'`. `env` takes the login `-` of `exec -l`, so neither the program nor `sh` starts as a login shell. A plain login shell shows "Exited" without a code. The unit test runs the command through the same `bash -c "exec -l …"` form.
 - Keys reach Ghostty from GPUI key events without an input method handler. Option acts as Alt, so Option-composed characters (`™`, `€`) and dead keys (Option-e, e → é) do not work, and there is no IME composition. Letters that a keyboard layout produces directly (for example Serbian Latin č ć š ž đ) arrive as text. A fix needs IME support in `gpui-libghostty` (an input handler for marked text and committed text).
-- Multi-line paste into a program without bracketed paste would be refused by Ghostty's paste protection with no prompt. VCR approves user-initiated pastes and denies OSC 52 clipboard reads.
+- Multi-line paste into a program without bracketed paste would be refused by Ghostty's paste protection with no prompt. RAD approves user-initiated pastes and denies OSC 52 clipboard reads.
 - `ghostty` terminfo is not bundled; Ghostty uses `TERM=xterm-256color`. Shell integration is off.
 
 ## Language servers
 
-Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions VCR implements (`src/language/launch.rs`):
+Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions RAD implements (`src/language/launch.rs`):
 
 - JDT LS runs with `JAVA_HOME` set to Java 25 or newer (auto-detected with `/usr/libexec/java_home`, then checked against the JDK's `release` file, because `java_home` falls back silently).
 - `--jvm-arg=-Djava.import.generatesMetadataFilesAtProjectRoot=false` is always passed. Without it JDT writes `.project`, `.classpath` and `.settings/` into the user's project.
 - `java.autobuild.enabled=false`, so JDT does not rewrite `target/classes`.
 - `extendedClientCapabilities.classFileContentsSupport=true`, so library definitions return `jdt://` documents. Content comes from `workspace/textDocumentContent` when the server declares it, else `java/classFileContents`.
-- `-configuration` and `-data` live in VCR's cache, one directory per build root, guarded by VCR's own `flock` lock (JDT does not lock).
+- `-configuration` and `-data` live in RAD's cache, one directory per build root, guarded by RAD's own `flock` lock (JDT does not lock).
 - Kotlin LSP gets `--stdio`, `--system-path=<cache>/system` and `indexDir` (keeps ~310 MB per project out of `~/Library/Caches`).
 - Known unavoidable side effect: both servers create `<root>/.gradle/` when they import a Gradle project that was never built.
 - References from Java are shown only when a definition resolves at the same position (JDT returns the enclosing method for unresolved names).
 
-### Live results through VCR's client code
+### Live results through RAD's client code
 
-`cargo test --bin vcr live_ -- --ignored --test-threads=1` (2026-11-26, all pass):
+`cargo test --bin rad live_ -- --ignored --test-threads=1` (2026-11-26, all pass):
 
 | Fixture | Check | Result |
 | --- | --- | --- |
@@ -65,7 +65,7 @@ Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions VCR implemen
 | kotlin-gradle | References to the extension function | Pass |
 | mixed | Kotlin → Java definition (Kotlin LSP) | Pass |
 | mixed | Java → Java definition (JDT) | Pass |
-| mixed | Java → Kotlin definition (JDT) | **Not supported by the server** (empty). VCR shows an explanation. |
+| mixed | Java → Kotlin definition (JDT) | **Not supported by the server** (empty). RAD shows an explanation. |
 
 ## Licenses
 
