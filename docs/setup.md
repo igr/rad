@@ -87,18 +87,25 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   },
   "theme": {
     "appearance": "system",
-    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "projects_open_mark": "#16a34a" },
-    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f", "projects_open_mark": "#22c55e" }
+    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "projects_open_mark": "#16a34a",
+               "git_new": "#1A7F37", "git_modified": "#0969DA", "git_conflict": "#CF222E" },
+    "dark": { "projects_background": "#3C3F41", "projects_active": "#4B6EAF", "projects_open_mark": "#629755",
+              "git_new": "#629755", "git_modified": "#6897BB", "git_conflict": "#D5756C" }
   }
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `theme.appearance` | `system` (follow macOS), `light` or `dark` |
+| `theme.appearance` | `system` (follow macOS), `light` or `dark`; View → Appearance sets it too |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
 | `projects_open_mark` | The ● that marks an open project in the full list of the Projects bar |
+| `git_new` | Browse file tree: a new file (untracked, or added to the index) |
+| `git_modified` | Browse file tree: a changed or renamed file |
+| `git_conflict` | Browse file tree: a file with a merge conflict |
+
+The dark appearance is JetBrains' Darcula: RAD ships it as `assets/themes/darcula.json`, a theme of the UI kit (panels, text, buttons, selection, and the editor's syntax colors). The light defaults for the Git colors are GitHub's; the dark ones are Darcula's.
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null`, uses the default. RAD ignores keys it does not know, such as `file_list_stripe` from older versions. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 

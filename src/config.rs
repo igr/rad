@@ -67,20 +67,37 @@ pub struct Palette {
     /// The mark (●) of an open project in the Projects bar.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projects_open_mark: Option<String>,
+    /// File tree names of new (untracked or added) files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_new: Option<String>,
+    /// File tree names of changed files.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_modified: Option<String>,
+    /// File tree names of files with a merge conflict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_conflict: Option<String>,
 }
 
 impl Palette {
     /// The built-in colors of the light or the dark appearance.
     pub fn defaults(dark: bool) -> Self {
-        let [background, active, open_mark] = if dark {
-            ["#18181b", "#1e3a5f", "#22c55e"]
+        // Light: GitHub Primer's Git colors. Dark: JetBrains Darcula.
+        let [background, active, open_mark, new, modified, conflict] = if dark {
+            [
+                "#3C3F41", "#4B6EAF", "#629755", "#629755", "#6897BB", "#D5756C",
+            ]
         } else {
-            ["#f3f4f6", "#dbeafe", "#16a34a"]
+            [
+                "#f3f4f6", "#dbeafe", "#16a34a", "#1A7F37", "#0969DA", "#CF222E",
+            ]
         };
         Self {
             projects_background: Some(background.into()),
             projects_active: Some(active.into()),
             projects_open_mark: Some(open_mark.into()),
+            git_new: Some(new.into()),
+            git_modified: Some(modified.into()),
+            git_conflict: Some(conflict.into()),
         }
     }
 }
@@ -165,14 +182,7 @@ pub fn update_language_servers(
     change: impl FnOnce(&mut LanguageSettings),
 ) -> io::Result<LanguageSettings> {
     let path = config_path(dir);
-    let mut value = match fs::read(&path) {
-        Ok(bytes) => read_value(&bytes)
-            .map_err(|e| io::Error::other(format!("{} {e}; it was not changed", tilde(&path))))?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            serde_json::to_value(AppConfig::default()).map_err(io::Error::other)?
-        }
-        Err(e) => return Err(e),
-    };
+    let mut value = current_value(&path)?;
     let mut servers: LanguageSettings = value
         .get("language_servers")
         .and_then(|v| serde_json::from_value(v.clone()).ok())
@@ -182,6 +192,19 @@ pub fn update_language_servers(
     let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
     write_atomic(&path, &json)?;
     Ok(servers)
+}
+
+/// The file as JSON for an update; the defaults when it is missing. A file RAD cannot read is an
+/// error, so it is never overwritten.
+fn current_value(path: &Path) -> io::Result<Value> {
+    match fs::read(path) {
+        Ok(bytes) => read_value(&bytes)
+            .map_err(|e| io::Error::other(format!("{} {e}; it was not changed", tilde(path)))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            serde_json::to_value(AppConfig::default()).map_err(io::Error::other)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// A JSON object in a format this RAD supports.
@@ -269,6 +292,9 @@ fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> 
         projects_background: read("projects_background").flatten(),
         projects_active: read("projects_active").flatten(),
         projects_open_mark: read("projects_open_mark").flatten(),
+        git_new: read("git_new").flatten(),
+        git_modified: read("git_modified").flatten(),
+        git_conflict: read("git_conflict").flatten(),
     }
 }
 
@@ -281,6 +307,9 @@ pub struct Colors {
     pub projects_background: Hsla,
     pub projects_active: Hsla,
     pub projects_open_mark: Hsla,
+    pub git_new: Hsla,
+    pub git_modified: Hsla,
+    pub git_conflict: Hsla,
 }
 
 /// The colors of one appearance. A bad value uses that key's default and gives a note.
@@ -314,10 +343,27 @@ pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
         palette.projects_open_mark.as_ref(),
         defaults.projects_open_mark.as_ref(),
     );
+    let mut key = |key: &str, value: &Option<String>, default: &Option<String>| {
+        color(key, value.as_ref(), default.as_ref()).expect("default exists")
+    };
+    let git_new = key("git_new", &palette.git_new, &defaults.git_new);
+    let git_modified = key(
+        "git_modified",
+        &palette.git_modified,
+        &defaults.git_modified,
+    );
+    let git_conflict = key(
+        "git_conflict",
+        &palette.git_conflict,
+        &defaults.git_conflict,
+    );
     let colors = Colors {
         projects_background: projects_background.expect("default exists"),
         projects_active: projects_active.expect("default exists"),
         projects_open_mark: projects_open_mark.expect("default exists"),
+        git_new,
+        git_modified,
+        git_conflict,
     };
     (colors, notes)
 }
@@ -376,37 +422,59 @@ pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> Row
     }
 }
 
-/// Hover colors that RAD gives the kit's theme, per appearance: `[accent, hover]`. Ghost buttons
-/// and menu items hover in the accent (at half strength in dark mode); default buttons hover in
-/// `hover`. The kit's own colors hardly differ from RAD's backgrounds.
-fn hover_colors(dark: bool) -> [&'static str; 2] {
-    if dark {
-        ["#404040", "#404040"]
-    } else {
-        ["#e5e5e5", "#d4d4d4"]
-    }
+/// Hover colors that RAD gives the kit's light theme: `[accent, hover]`. Ghost buttons and menu
+/// items hover in the accent; default buttons hover in `hover`. The kit's own colors hardly differ
+/// from RAD's backgrounds. (Darcula brings its own.)
+fn light_hover_colors() -> [&'static str; 2] {
+    ["#e5e5e5", "#d4d4d4"]
 }
 
-/// Puts the hover colors into the kit's light and dark themes, so every button and menu item shows
-/// a hover background, also after an appearance change.
-pub fn tune_kit_theme(cx: &mut gpui_kit::App) {
+/// The kit's themes RAD uses: its light theme with visible hover colors, and Darcula as the dark
+/// theme. Later appearance changes use them too.
+pub fn install_kit_themes(cx: &mut gpui_kit::App) {
     use gpui_kit::component::{Theme, ThemeConfig};
     use std::rc::Rc;
-    let tuned = |config: &Rc<ThemeConfig>, dark: bool| {
-        let [accent, hover] = hover_colors(dark);
-        let mut config = (**config).clone();
-        config.colors.accent = Some(accent.into());
-        config.colors.secondary_hover = Some(hover.into());
-        config.colors.button_hover = Some(hover.into());
-        config.colors.button_secondary_hover = Some(hover.into());
-        Rc::new(config)
-    };
     let theme = Theme::global_mut(cx);
-    theme.light_theme = tuned(&theme.light_theme, false);
-    theme.dark_theme = tuned(&theme.dark_theme, true);
+    let [accent, hover] = light_hover_colors();
+    let mut light = (*theme.light_theme).clone();
+    light.colors.accent = Some(accent.into());
+    light.colors.secondary_hover = Some(hover.into());
+    light.colors.button_hover = Some(hover.into());
+    light.colors.button_secondary_hover = Some(hover.into());
+    theme.light_theme = Rc::new(light);
+    match serde_json::from_str::<ThemeConfig>(DARCULA) {
+        Ok(darcula) => theme.dark_theme = Rc::new(darcula),
+        Err(e) => log::error!("the Darcula theme does not parse: {e}"),
+    }
     let mode = theme.mode;
-    // Applies the tuned config of the current appearance; later changes use them too.
     Theme::change(mode, None, cx);
+}
+
+/// RAD's dark appearance: JetBrains' Darcula palette, as a theme of the UI kit.
+pub const DARCULA: &str = include_str!("../assets/themes/darcula.json");
+
+/// Sets `theme.appearance` in `config.json` and keeps everything else as written. Fails, without
+/// writing, when the file exists but RAD cannot read it.
+pub fn update_appearance(dir: &Path, appearance: Appearance) -> io::Result<()> {
+    let path = config_path(dir);
+    let mut value = current_value(&path)?;
+    match value.get_mut("theme") {
+        Some(Value::Object(theme)) => {
+            theme.insert(
+                "appearance".into(),
+                serde_json::to_value(appearance).map_err(io::Error::other)?,
+            );
+        }
+        Some(_) => {
+            return Err(io::Error::other(format!(
+                "{} theme is not an object; it was not changed",
+                tilde(&path)
+            )));
+        }
+        None => value["theme"] = serde_json::json!({ "appearance": appearance }),
+    }
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    write_atomic(&path, &json)
 }
 
 /// Follows the system, or fixes light or dark.
@@ -580,7 +648,7 @@ mod tests {
     #[test]
     fn buttons_and_menus_get_a_visible_hover() {
         let bg = |s: &str| gpui_kit::Rgba::from(parse_color(s).unwrap());
-        let [accent, hover] = hover_colors(false);
+        let [accent, hover] = light_hover_colors();
         // Light: the window, and the Projects bar.
         for base in ["#ffffff", "#f3f4f6"] {
             assert!(
@@ -593,15 +661,93 @@ mod tests {
             visible_on(parse_color(hover).unwrap(), bg("#e5e5e5")),
             "light default"
         );
-        let [accent, hover] = hover_colors(true);
-        for base in ["#0a0a0a", "#18181b"] {
-            let ghost = parse_color(accent).unwrap().opacity(0.5);
-            assert!(visible_on(ghost, bg(base)), "dark ghost on {base}");
+    }
+
+    #[test]
+    fn git_colors_are_green_blue_and_red_and_the_theme_can_change() {
+        let hue = |c: Hsla| c.h * 360.;
+        for (dark, list) in [(false, "#ffffff"), (true, "#2b2b2b")] {
+            let (c, notes) = resolve(&Palette::defaults(dark), dark);
+            assert!(notes.is_empty(), "{notes:?}");
+            let bg = gpui_kit::Rgba::from(parse_color(list).unwrap());
+            assert!(
+                (90.0..150.0).contains(&hue(c.git_new)),
+                "new is green, dark={dark}"
+            );
+            assert!(
+                (190.0..230.0).contains(&hue(c.git_modified)),
+                "modified is blue, dark={dark}"
+            );
+            assert!(
+                hue(c.git_conflict) < 15. || hue(c.git_conflict) > 345.,
+                "conflict is red"
+            );
+            for (name, color) in [
+                ("new", c.git_new),
+                ("modified", c.git_modified),
+                ("conflict", c.git_conflict),
+            ] {
+                assert!(
+                    visible_on(color, bg),
+                    "{name} visible on the file list, dark={dark}"
+                );
+            }
         }
-        assert!(
-            visible_on(parse_color(hover).unwrap(), bg("#262626")),
-            "dark default"
-        );
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"theme":{"dark":{"git_modified":"#ff00ff"}}}"##,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        let (dark, _) = resolve(&config.theme.dark, true);
+        assert_eq!(dark.git_modified, parse_color("#ff00ff").unwrap());
+    }
+
+    #[test]
+    fn darcula_is_the_dark_theme() {
+        let config: gpui_kit::component::ThemeConfig = serde_json::from_str(DARCULA).unwrap();
+        assert_eq!(config.name.as_ref(), "Darcula");
+        let raw: serde_json::Value = serde_json::from_str(DARCULA).unwrap();
+        assert_eq!(raw["mode"], "dark");
+        // JetBrains' Darcula: panels, content, text, keywords and strings.
+        assert_eq!(raw["colors"]["background"], "#2B2B2B");
+        assert_eq!(raw["colors"]["title_bar.background"], "#3C3F41");
+        assert_eq!(raw["colors"]["foreground"], "#BBBBBB");
+        assert_eq!(raw["highlight"]["editor.background"], "#2B2B2B");
+        assert_eq!(raw["highlight"]["editor.foreground"], "#A9B7C6");
+        assert_eq!(raw["highlight"]["syntax"]["keyword"]["color"], "#CC7832");
+        assert_eq!(raw["highlight"]["syntax"]["string"]["color"], "#6A8759");
+        // A ghost button hovers in the accent at half strength: visible on panels and content.
+        let ghost = parse_color(raw["colors"]["accent.background"].as_str().unwrap())
+            .unwrap()
+            .opacity(0.5);
+        for base in ["#3C3F41", "#2B2B2B"] {
+            let bg = gpui_kit::Rgba::from(parse_color(base).unwrap());
+            assert!(visible_on(ghost, bg), "ghost hover on {base}");
+        }
+    }
+
+    #[test]
+    fn update_appearance_changes_only_the_appearance() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"kls","args":["-X"]}},"theme":{"appearance":"system","dark":{"git_new":"#00ff00"}}}"##,
+        )
+        .unwrap();
+        update_appearance(dir.path(), Appearance::Dark).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(raw["theme"]["appearance"], "dark");
+        assert_eq!(raw["theme"]["dark"]["git_new"], "#00ff00");
+        assert_eq!(raw["$comment"], "mine");
+        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-X");
+        let bad = b"{ not json";
+        fs::write(config_path(dir.path()), bad).unwrap();
+        assert!(update_appearance(dir.path(), Appearance::Light).is_err());
+        assert_eq!(fs::read(config_path(dir.path())).unwrap(), bad);
     }
 
     #[test]
@@ -668,6 +814,9 @@ mod tests {
             projects_background: Some("#zzzzzz".into()),
             projects_active: None,
             projects_open_mark: None,
+            git_new: None,
+            git_modified: None,
+            git_conflict: None,
         };
         let (c, notes) = resolve(&p, false);
         assert_eq!(c.projects_background, color("#f3f4f6"));
@@ -677,7 +826,7 @@ mod tests {
 
         let (c, notes) = resolve(&Palette::default(), true);
         assert!(notes.is_empty());
-        assert_eq!(c.projects_active, color("#1e3a5f"));
+        assert_eq!(c.projects_active, color("#4B6EAF"));
 
         let mine = Palette {
             projects_active: Some("#ff000080".into()),

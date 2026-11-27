@@ -101,6 +101,10 @@ struct ProjectBrowse {
     nav_generation: u64,
     show_outline: bool,
     restored: bool,
+    /// Git state of changed files, for their color in the tree.
+    git: HashMap<PathBuf, tree::GitState>,
+    /// Increments per `git status` run; older results are dropped.
+    git_seq: u64,
 }
 
 pub struct BrowseView {
@@ -220,6 +224,22 @@ impl BrowseView {
                 self.language
                     .update(cx, |l, cx| l.files_changed(&change, cx));
                 self.load_tree_dirs(cx);
+                let ws = self.session.read(cx);
+                let touched: Vec<ProjectId> = self
+                    .projects
+                    .keys()
+                    .copied()
+                    .filter(|id| {
+                        ws.worktree(*id).is_some_and(|w| {
+                            change.touches(&w.root)
+                                || change.touches(&w.git_dir)
+                                || change.touches(&w.common_dir)
+                        })
+                    })
+                    .collect();
+                for id in touched {
+                    self.refresh_git(id, cx);
+                }
             }
             SessionEvent::RefreshRequested => {
                 for p in self.projects.values_mut() {
@@ -235,15 +255,56 @@ impl BrowseView {
                     self.load_doc(uri, window, cx);
                 }
                 self.load_tree_dirs(cx);
+                let ids: Vec<ProjectId> = self.projects.keys().copied().collect();
+                for id in ids {
+                    self.refresh_git(id, cx);
+                }
             }
             SessionEvent::SelectionChanged
             | SessionEvent::ProjectsChanged
             | SessionEvent::DiscoveryChanged => {
                 self.ensure_project(window, cx);
+                if let Some(id) = self.selected(cx) {
+                    self.refresh_git(id, cx);
+                }
             }
             SessionEvent::Notice(_) => {}
         }
         cx.notify();
+    }
+
+    /// Reads `git status` of the project's worktree in the background, for the tree colors.
+    fn refresh_git(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        let worktree = self.session.read(cx).worktree(id).map(|w| w.root.clone());
+        let Some(p) = self.projects.get_mut(&id) else {
+            return;
+        };
+        let Some(worktree) = worktree else {
+            if !p.git.is_empty() {
+                p.git.clear();
+                cx.notify();
+            }
+            return;
+        };
+        p.git_seq += 1;
+        let seq = p.git_seq;
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let states = cx
+                .background_spawn(async move {
+                    crate::review::git::status(&worktree).map(|s| tree::git_states(&s, &worktree))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let (Some(p), Ok(states)) = (this.projects.get_mut(&id), states)
+                    && p.git_seq == seq
+                    && p.git != states
+                {
+                    p.git = states;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn on_language_event(
@@ -283,6 +344,8 @@ impl BrowseView {
             nav_generation: 0,
             show_outline: true,
             restored: false,
+            git: HashMap::new(),
+            git_seq: 0,
         });
         let needs_restore = !self.projects[&id].restored;
         if needs_restore {
@@ -1159,6 +1222,16 @@ impl BrowseView {
         let danger = cx.theme().danger;
         let colors = crate::config::colors(cx);
         let row_colors = crate::config::row_colors(cx.theme(), &colors);
+        let git: Vec<Option<Hsla>> = rows
+            .iter()
+            .map(|r| {
+                p.git.get(&r.entry.path).map(|s| match s {
+                    tree::GitState::New => colors.git_new,
+                    tree::GitState::Modified => colors.git_modified,
+                    tree::GitState::Conflict => colors.git_conflict,
+                })
+            })
+            .collect();
         uniform_list("file-tree", rows.len(), move |range, _, _| {
             range
                 .map(|ix| {
@@ -1199,6 +1272,7 @@ impl BrowseView {
                             None => Label::new(row.entry.name.clone())
                                 .text_sm()
                                 .truncate()
+                                .when_some(git[ix], |l, c| l.text_color(c))
                                 .into_any_element(),
                         })
                         .when(row.note.is_none(), |d| {

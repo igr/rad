@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 119 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after outlines for more formats) |
+| `cargo test --locked` | 123 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after Git colors and Darcula) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -291,7 +291,22 @@ The outline now covers Rust, YAML, JSON, TOML, Markdown and shell files, from th
 
 Manual check #57 is not run yet.
 
+## Git colors and Darcula (2026-11-27)
+
+- **Git colors in Browse:** file names in the tree show the Git state: new (untracked or added to the index) green, changed or renamed blue, conflicted red; deleted files are not in the tree. Browse runs `git status` in the background when a project is selected, when files or the Git folder change, and on Refresh. Theme keys `git_new`, `git_modified`, `git_conflict`; light defaults are GitHub Primer's, dark ones Darcula's.
+- **Darcula dark mode:** the dark appearance is JetBrains' Darcula, shipped as `assets/themes/darcula.json` in the UI kit's theme format. UI colors are from JetBrains' `darcula.theme.json` (panel `#3C3F41`, content `#2B2B2B`, text `#BBBBBB`, separator `#515151`, selection `#2F65CA`, button `#4C5052`, default button `#365880`, link `#589DF6`); editor and syntax colors from the Darcula scheme (text `#A9B7C6`, keyword `#CC7832`, string `#6A8759`, number `#6897BB`, comment `#808080`, function `#FFC66D`, field `#9876AA`, annotation `#BBB529`). RAD's own dark defaults follow it (Projects bar `#3C3F41`, active `#4B6EAF`, open mark `#629755`).
+- **View → Appearance:** System, Light, Dark, with a checkmark; the choice is saved as `theme.appearance` in `config.json` (only that key changes; a file RAD cannot read is not changed).
+
+| Test | Proves |
+| --- | --- |
+| `git_states_mark_new_changed_and_conflicted_files` | Untracked/added → new, changed/renamed → modified, unmerged → conflict, deleted left out (RED→GREEN) |
+| `git_colors_are_green_blue_and_red_and_the_theme_can_change` | Hues, visibility on the file list, override from `config.json` (RED→GREEN) |
+| `darcula_is_the_dark_theme` | The theme file parses, has Darcula's colors, and its hover is visible (RED→GREEN) |
+| `update_appearance_changes_only_the_appearance` | Only `theme.appearance` changes; an unreadable file stays as it is (RED→GREEN) |
+
+Manual checks #58 and #59 are not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#57.
+1. Run the manual checks #27–#59.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

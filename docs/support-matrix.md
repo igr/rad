@@ -11,7 +11,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | macOS 27.2.1, Apple silicon | Verified |
 | Other macOS versions, Intel Macs | Unverified |
 | Linux, Windows | Unsupported (first release) |
-| Light and dark appearance | Verified (follows a system change while running) |
+| Light and dark appearance | Verified (follows a system change while running); Darcula dark theme and View → Appearance: GUI unverified |
+| Git colors in the Browse file tree | Verified headless (status mapping); GUI unverified |
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌃⌘S) | GUI unverified |
 | Projects bar: open projects, groups, right-click menus, drag and drop, Open Group and Close Group | GUI unverified |

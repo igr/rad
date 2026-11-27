@@ -45,6 +45,23 @@ impl RadWindow {
         cx.notify();
     }
 
+    /// View → Appearance: applies the choice and saves it in `config.json`.
+    fn set_appearance(
+        &mut self,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.session.read(cx).config_dir.clone();
+        if let Err(e) = crate::config::update_appearance(&dir, appearance) {
+            window.push_notification(format!("Could not save the appearance: {e}"), cx);
+        }
+        cx.global_mut::<UiTheme>().appearance = appearance;
+        crate::config::apply_appearance(appearance, Some(window), cx);
+        crate::app::set_menus(appearance, cx);
+        window.refresh();
+    }
+
     /// Reads config.json again, so a hand edit applies when the window becomes active.
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.session.read(cx).config_dir.clone();
@@ -57,6 +74,7 @@ impl RadWindow {
         cx.set_global(theme);
         if changed {
             crate::config::apply_appearance(appearance, Some(window), cx);
+            crate::app::set_menus(appearance, cx);
         }
         // Server settings apply only from a usable section; otherwise the running ones stay.
         let usable = loaded.file.is_none() && loaded.language_servers.is_none();
@@ -710,6 +728,15 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::remove_selected_project))
             .on_action(cx.listener(Self::new_group))
+            .on_action(cx.listener(|this, _: &AppearanceSystem, window, cx| {
+                this.set_appearance(Appearance::System, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AppearanceLight, window, cx| {
+                this.set_appearance(Appearance::Light, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &AppearanceDark, window, cx| {
+                this.set_appearance(Appearance::Dark, window, cx)
+            }))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))

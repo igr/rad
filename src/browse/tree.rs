@@ -3,6 +3,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::review::status::{EntryKind, Status};
+
 #[derive(Clone, Debug)]
 pub struct Entry {
     pub name: String,
@@ -38,6 +40,37 @@ pub struct FileTree {
 }
 
 const HIDDEN_NAMES: &[&str] = &[".git", ".DS_Store"];
+
+/// How Git sees a file, for its color in the tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GitState {
+    /// Untracked, or added to the index.
+    New,
+    /// Changed, renamed or with another type.
+    Modified,
+    /// Unmerged.
+    Conflict,
+}
+
+/// The Git state of each changed file that exists, by absolute path.
+pub fn git_states(status: &Status, worktree: &Path) -> HashMap<PathBuf, GitState> {
+    let mut states = HashMap::new();
+    for entry in &status.entries {
+        if entry.index == 'D' || entry.worktree == 'D' {
+            continue;
+        }
+        let state = match entry.kind {
+            EntryKind::Untracked => GitState::New,
+            EntryKind::Unmerged => GitState::Conflict,
+            EntryKind::Ignored => continue,
+            EntryKind::Renamed { .. } => GitState::Modified,
+            EntryKind::Ordinary if entry.index == 'A' => GitState::New,
+            EntryKind::Ordinary => GitState::Modified,
+        };
+        states.insert(worktree.join(entry.path.as_path()), state);
+    }
+    states
+}
 
 /// Lists one directory: folders first, then files, case-insensitive.
 pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
@@ -226,6 +259,40 @@ impl FileTree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_states_mark_new_changed_and_conflicted_files() {
+        let h = "1111111111111111111111111111111111111111";
+        let z = "0000000000000000000000000000000000000000";
+        let records = [
+            format!("1 .M N... 100644 100644 100644 {h} {h} src/changed.rs"),
+            format!("1 A. N... 000000 100644 100644 {z} {h} src/added.rs"),
+            format!("1 AM N... 000000 100644 100644 {z} {h} src/added then changed.rs"),
+            "? notes/new.md".to_string(),
+            format!("2 R. N... 100644 100644 100644 {h} {h} R100 src/renamed.rs"),
+            "src/old.rs".to_string(),
+            format!("u UU N... 100644 100644 100644 100644 {h} {h} {h} conflict.txt"),
+            format!("1 D. N... 100644 000000 000000 {h} {z} gone.rs"),
+            format!("1 .D N... 100644 100644 000000 {h} {h} removed.rs"),
+        ];
+        let mut out = Vec::new();
+        for r in &records {
+            out.extend_from_slice(r.as_bytes());
+            out.push(0);
+        }
+        let status = crate::review::status::parse(&out).unwrap();
+        let states = git_states(&status, Path::new("/w"));
+        let at = |p: &str| states.get(Path::new(p)).copied();
+        assert_eq!(at("/w/src/changed.rs"), Some(GitState::Modified));
+        assert_eq!(at("/w/src/added.rs"), Some(GitState::New));
+        assert_eq!(at("/w/src/added then changed.rs"), Some(GitState::New));
+        assert_eq!(at("/w/notes/new.md"), Some(GitState::New));
+        assert_eq!(at("/w/src/renamed.rs"), Some(GitState::Modified));
+        assert_eq!(at("/w/conflict.txt"), Some(GitState::Conflict));
+        assert_eq!(at("/w/gone.rs"), None, "deleted files are not in the tree");
+        assert_eq!(at("/w/removed.rs"), None);
+        assert_eq!(states.len(), 6);
+    }
 
     #[test]
     fn lists_lazily_and_flattens_expanded_dirs() {
