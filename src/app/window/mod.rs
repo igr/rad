@@ -15,6 +15,9 @@ use gpui_kit::*;
 
 mod projects_bar;
 
+/// Title bar icon buttons, as tall as the view tabs; the kit draws their icons at 18 px.
+const TITLE_ICON_BUTTON: Pixels = px(24.);
+
 use super::settings::{LanguageSettingsView, LaunchSettingsView};
 use super::*;
 use crate::browse::BrowseView;
@@ -607,7 +610,7 @@ impl RadWindow {
                 .gap_3()
                 .child(
                     Button::new("toggle-projects")
-                        .xsmall()
+                        .with_size(TITLE_ICON_BUTTON)
                         .ghost()
                         .icon(if projects_shown {
                             IconName::PanelLeftClose
@@ -679,7 +682,7 @@ impl RadWindow {
                 })
                 .child(
                     Button::new("refresh")
-                        .xsmall()
+                        .with_size(TITLE_ICON_BUTTON)
                         .ghost()
                         .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
                         .tooltip("Refresh (⌘R)")
@@ -690,7 +693,7 @@ impl RadWindow {
                 .when(outline_button, |h| {
                     h.child(
                         Button::new("toggle-outline")
-                            .xsmall()
+                            .with_size(TITLE_ICON_BUTTON)
                             .ghost()
                             .icon(if outline_shown {
                                 IconName::PanelRightClose

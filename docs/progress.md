@@ -351,7 +351,11 @@ Manual check #63 is not run yet.
 
 - Review shows one project's worktree, so the line under the worktree row (`~/path · projects: …`) is gone. The worktree row keeps the name and the branch. UI only, no new test. Manual check #65 is not run yet.
 
+## Bigger title bar icons (2026-11-27)
+
+- The title bar icon buttons (Projects, Refresh, Outline) are 24 px, as tall as the view tabs, with 18 px icons (were 20 px with 12 px icons). UI only, no new test. Manual check #66 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#65.
+1. Run the manual checks #27–#66.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

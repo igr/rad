@@ -119,6 +119,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 63 | Review with three open projects: two in one worktree, one in another, one not in Git; select a change, then select each project in the Projects bar | The header has only Uncommitted, Branch commits and the buttons on the right; Review lists only the worktree of the selected project; the open diff stays for a project in the same worktree and closes for the other one; the project not in Git shows "The selected project is not in a Git worktree." | Not run yet |
 | 64 | Open three projects; click "Project: …" in the title bar in Browse, Review and Terminal (with a running session), pick another project; then close all projects | The menu lists only the open projects, in the order of the Projects bar, with a check on the selected one; it is fully visible over the terminal; a pick selects that project in all views and the window title; after the menu closes, typing goes to the view again; with no open project the title bar says "No project selected" and has no menu | Not run yet |
 | 65 | Review, Uncommitted and Branch commits | The list starts with the worktree row (name, branch); no path and no "projects:" line under it | Not run yet |
+| 66 | The title bar in Browse, light and dark; hover each icon button | The Projects, Refresh and Outline icons are clearly bigger than before (18 px), as tall as the view tabs, and centered; the title bar height is unchanged | Not run yet |
 
 ## End-to-end walkthrough (M6)
 
