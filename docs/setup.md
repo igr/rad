@@ -87,6 +87,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   },
   "theme": {
     "appearance": "system",
+    "code_font": { "family": "Menlo", "size": 13 },
     "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "projects_open_mark": "#16a34a",
                "git_new": "#1A7F37", "git_modified": "#0969DA", "git_conflict": "#CF222E" },
     "dark": { "projects_background": "#3C3F41", "projects_active": "#4B6EAF", "projects_open_mark": "#629755",
@@ -98,12 +99,16 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | Key | Meaning |
 | --- | --- |
 | `theme.appearance` | `system` (follow macOS), `light` or `dark`; View → Appearance sets it too |
+| `theme.code_font.family` | Font of the Browse editor and the Review diff, for example `JetBrains Mono`; other code text (result lines, change letters) uses it too |
+| `theme.code_font.size` | Its size in pixels, from 6 to 72 |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
 | `projects_open_mark` | The ● that marks an open project in the full list of the Projects bar |
 | `git_new` | Browse file tree: a new file (untracked, or added to the index) |
 | `git_modified` | Browse file tree: a changed or renamed file |
 | `git_conflict` | Browse file tree: a file with a merge conflict |
+
+The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 
 The dark appearance is JetBrains' Darcula: RAD ships it as `assets/themes/darcula.json`, a theme of the UI kit (panels, text, buttons, selection, and the editor's syntax colors). The light defaults for the Git colors are GitHub's; the dark ones are Darcula's.
 

@@ -1102,7 +1102,7 @@ impl ReviewView {
                                 .child(
                                     Label::new(letter)
                                         .text_xs()
-                                        .font_family("Menlo")
+                                        .font_family(theme.mono_font_family.clone())
                                         .text_color(color),
                                 )
                                 .child(Label::new(label).text_sm().truncate().flex_1())
@@ -1204,7 +1204,7 @@ impl ReviewView {
             Preview::Metadata(lines) => {
                 let mut col = v_flex().p_3().gap_1();
                 for (i, l) in lines.iter().enumerate() {
-                    col = col.child(if i < 3 { Label::new(l.clone()).text_sm() } else { Label::new(l.clone()).text_xs().font_family("Menlo") });
+                    col = col.child(if i < 3 { Label::new(l.clone()).text_sm() } else { Label::new(l.clone()).text_xs().font_family(cx.theme().mono_font_family.clone()) });
                 }
                 div().id("meta").size_full().overflow_y_scroll().child(col).into_any_element()
             }

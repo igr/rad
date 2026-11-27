@@ -1692,8 +1692,7 @@ impl BrowseView {
                     Editor::new(&tab.editor)
                         .readonly(true)
                         .bordered(false)
-                        .size_full()
-                        .text_size(px(13.)),
+                        .size_full(),
                 ),
             ),
         };
@@ -1841,6 +1840,7 @@ impl BrowseView {
         let view = cx.entity().downgrade();
         let accent = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
+        let mono = cx.theme().mono_font_family.clone();
         Some(
             v_flex()
                 .h(px(220.))
@@ -1894,7 +1894,7 @@ impl BrowseView {
                                                 .truncate()
                                                 .when(is_header, |l| l.font_semibold())
                                                 .when(!is_header, |l| {
-                                                    l.font_family("Menlo").text_color(muted)
+                                                    l.font_family(mono.clone()).text_color(muted)
                                                 }),
                                         )
                                         .when_some(uri.zip(target), |d, (uri, t)| {

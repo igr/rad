@@ -34,6 +34,7 @@ impl Default for AppConfig {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ThemeConfig {
     pub appearance: Appearance,
+    pub code_font: CodeFont,
     pub light: Palette,
     pub dark: Palette,
 }
@@ -42,8 +43,28 @@ impl Default for ThemeConfig {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
+            code_font: CodeFont::default(),
             light: Palette::defaults(false),
             dark: Palette::defaults(true),
+        }
+    }
+}
+
+const DEFAULT_CODE_FONT: &str = "Menlo";
+
+/// The font of the Browse editor and the Review diff.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CodeFont {
+    pub family: String,
+    /// In pixels.
+    pub size: f32,
+}
+
+impl Default for CodeFont {
+    fn default() -> Self {
+        Self {
+            family: DEFAULT_CODE_FONT.into(),
+            size: 13.,
         }
     }
 }
@@ -264,6 +285,13 @@ fn theme_from(value: Option<&Value>, notes: &mut Vec<String>) -> ThemeConfig {
             )),
         }
     }
+    match obj.get("code_font") {
+        None => {}
+        Some(Value::Object(f)) => theme.code_font = code_font_from(f, notes),
+        Some(other) => notes.push(format!(
+            "config.json theme.code_font: {other} is not an object; using the defaults."
+        )),
+    }
     for (side, palette) in [("light", &mut theme.light), ("dark", &mut theme.dark)] {
         match obj.get(side) {
             None => {}
@@ -295,6 +323,70 @@ fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> 
         git_new: read("git_new").flatten(),
         git_modified: read("git_modified").flatten(),
         git_conflict: read("git_conflict").flatten(),
+    }
+}
+
+fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
+    let mut font = CodeFont::default();
+    match f.get("family") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(s)) if !s.trim().is_empty() => font.family = s.trim().into(),
+        Some(other) => notes.push(format!(
+            "config.json theme.code_font.family: {other} is not a font name; using {}.",
+            font.family
+        )),
+    }
+    match f.get("size") {
+        None | Some(Value::Null) => {}
+        Some(v) => match v.as_f64().map(|s| s as f32) {
+            Some(size) if (6.0..=72.0).contains(&size) => font.size = size,
+            _ => notes.push(format!(
+                "config.json theme.code_font.size: {v} is not a size from 6 to 72; using {}.",
+                font.size
+            )),
+        },
+    }
+    font
+}
+
+/// Gives the code font to the kit's monospace font, which the Browse editor and the Review diff
+/// use. GPUI cannot lay out text in a font that is not installed: such a family uses Menlo and
+/// gives a note.
+pub fn apply_code_font(font: &CodeFont, cx: &mut gpui_kit::App) -> Option<String> {
+    use gpui_kit::component::{ActiveTheme as _, Theme};
+    let (family, note) = if font.family == DEFAULT_CODE_FONT {
+        (font.family.clone(), None)
+    } else {
+        family_to_use(&font.family, installed_fonts(cx))
+    };
+    let size = gpui_kit::px(font.size);
+    let theme = cx.theme();
+    if theme.mono_font_family.as_ref() != family || theme.mono_font_size != size {
+        Theme::update(cx, |t| {
+            t.mono_font_family = family.into();
+            t.mono_font_size = size;
+        });
+    }
+    note
+}
+
+/// The font families of this Mac, listed once: listing takes about 100 ms.
+fn installed_fonts(cx: &gpui_kit::App) -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| cx.text_system().all_font_names())
+}
+
+/// `wanted` as it is installed (the case can differ); else Menlo and a note.
+fn family_to_use(wanted: &str, installed: &[String]) -> (String, Option<String>) {
+    match installed.iter().find(|n| n.eq_ignore_ascii_case(wanted)) {
+        Some(name) => (name.clone(), None),
+        None => (
+            DEFAULT_CODE_FONT.into(),
+            Some(format!(
+                "config.json theme.code_font.family: \"{wanted}\" is not installed; using \
+                 {DEFAULT_CODE_FONT}. After you install a font, restart RAD."
+            )),
+        ),
     }
 }
 
@@ -833,6 +925,82 @@ mod tests {
             ..Palette::default()
         };
         assert_eq!(resolve(&mine, true).0.projects_active, color("#ff000080"));
+    }
+
+    #[test]
+    fn the_code_font_comes_from_the_theme() {
+        let menlo = CodeFont {
+            family: "Menlo".into(),
+            size: 13.,
+        };
+        assert_eq!(CodeFont::default(), menlo);
+        let dir = tempfile::tempdir().unwrap();
+        let (config, _) = load(dir.path(), dir.path());
+        assert_eq!(config.theme.code_font, menlo);
+        let text = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(text.contains("\"family\": \"Menlo\""), "{text}");
+        fs::write(
+            config_path(dir.path()),
+            r#"{"theme":{"code_font":{"family":" JetBrains Mono ","size":14.5}}}"#,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        let mine = CodeFont {
+            family: "JetBrains Mono".into(),
+            size: 14.5,
+        };
+        assert_eq!(config.theme.code_font, mine);
+    }
+
+    #[test]
+    fn bad_code_font_values_fall_back_per_key() {
+        let dir = tempfile::tempdir().unwrap();
+        for (json, family, keys) in [
+            (
+                r#"{"family":"  ","size":200}"#,
+                "Menlo",
+                &["family", "size"][..],
+            ),
+            (
+                r#"{"family":"Fira Code","size":"big"}"#,
+                "Fira Code",
+                &["size"][..],
+            ),
+            (r#"{"family":7,"size":4}"#, "Menlo", &["family", "size"][..]),
+            (r#""Menlo""#, "Menlo", &["code_font"][..]),
+        ] {
+            let file = format!(r#"{{"theme":{{"code_font":{json}}}}}"#);
+            fs::write(config_path(dir.path()), file).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            let font = CodeFont {
+                family: family.into(),
+                size: 13.,
+            };
+            assert_eq!(config.theme.code_font, font, "{json}");
+            assert_eq!(notes.theme.len(), keys.len(), "{json}: {:?}", notes.theme);
+            for key in keys {
+                assert!(
+                    notes.theme.iter().any(|n| n.contains(key)),
+                    "{json}: {:?}",
+                    notes.theme
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_code_font_that_is_not_installed_uses_menlo() {
+        let installed = ["Menlo".to_string(), "JetBrains Mono".to_string()];
+        for wanted in ["JetBrains Mono", "jetbrains mono"] {
+            assert_eq!(
+                family_to_use(wanted, &installed),
+                ("JetBrains Mono".to_string(), None)
+            );
+        }
+        let (family, note) = family_to_use("Fira Code", &installed);
+        assert_eq!(family, "Menlo");
+        assert!(note.is_some_and(|n| n.contains("\"Fira Code\" is not installed")));
     }
 
     #[test]

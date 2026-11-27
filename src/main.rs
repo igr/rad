@@ -26,6 +26,7 @@ fn main() {
             cx.set_global(theme);
             config::apply_appearance(appearance, None, cx);
             config::install_kit_themes(cx);
+            config::apply_code_font(&config.theme.code_font, cx);
             app::init(cx);
             app::open_main_window(cx);
             cx.on_app_quit(|_| {

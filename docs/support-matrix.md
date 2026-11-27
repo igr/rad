@@ -13,6 +13,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Linux, Windows | Unsupported (first release) |
 | Light and dark appearance | Verified (follows a system change while running); Darcula dark theme and View → Appearance: GUI unverified |
 | Git colors in the Browse file tree | Verified headless (status mapping); GUI unverified |
+| Code font (`theme.code_font`) for the Browse editor and the Review diff | Verified headless (reading the keys, fallback for a missing font); GUI unverified |
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌃⌘S) | GUI unverified |
 | Projects bar: open projects, groups, right-click menus, drag and drop, Open Group and Close Group | GUI unverified |

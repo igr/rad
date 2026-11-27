@@ -69,6 +69,7 @@ impl RadWindow {
         let (theme, colors) = UiTheme::new(&config.theme);
         let mut notes = loaded.all();
         notes.extend(colors);
+        notes.extend(crate::config::apply_code_font(&config.theme.code_font, cx));
         let appearance = theme.appearance;
         let changed = cx.global::<UiTheme>().appearance != appearance;
         cx.set_global(theme);

@@ -114,6 +114,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 58 | In a Git project: edit a file, create a file, stage a new file, make a merge conflict, then commit | In the Browse tree a changed file is blue, a new file (untracked or staged) green, a conflicted file red; the colors follow each step within a second and go away after the commit; light and dark | Not run yet |
 | 59 | View → Appearance: Light, Dark, System; quit and reopen; open a Java file in Dark | The checkmark follows the choice; Dark is Darcula (gray panels, `#2B2B2B` editor, orange keywords, green strings); `config.json` has the new `theme.appearance`; the choice survives the restart | Not run yet |
 | 60 | In Browse, look at the file tree header; press ⌘⇧F, then click × in the header; click the loupe | The header has only the loupe (no Files or Search buttons); ⌘⇧F (or Edit → Find in Project…) shows the text search with "Find in Project" and × in the header; × goes back to the tree; the loupe opens Go to File | Not run yet |
+| 61 | In `config.json` set `theme.code_font` to `{"family": "Courier New", "size": 16}` and click back into RAD; then a font that is not installed; then `"size": 200` | The Browse editor, the Review diff and the Definition/References lines use Courier New at 16 px at once; a missing font or a bad size shows a note and uses Menlo or 13 px; nothing crashes; the terminal is unchanged | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

@@ -310,7 +310,19 @@ Manual checks #58 and #59 are not run yet.
 
 - The Files and Search buttons above the file tree are gone; the header has only the loupe (Go to File, ⌘P). Find in Project stays on ⌘⇧F and Edit → Find in Project…; while it shows, the header has "Find in Project" and × (back to the tree). UI only, no new test. Manual check #60 is not run yet.
 
+## Code font (2026-11-27)
+
+- `theme.code_font` in `config.json` (`family`, `size` in pixels; default Menlo, 13) sets the kit's monospace font, which the Browse editor and the Review diff use; the Definition/References lines and Review's change letters use the family too. It applies when the window becomes active, like the other keys. A family that is not installed uses Menlo and shows a note (GPUI cannot draw text in a missing font); the font list is read once per run. A bad size (not a number, or outside 6–72) uses 13. The terminal keeps its own font.
+
+| Test | Proves |
+| --- | --- |
+| `the_code_font_comes_from_the_theme` | Default Menlo 13 (also in a new `config.json`); the family and size are read, the family trimmed (RED→GREEN) |
+| `bad_code_font_values_fall_back_per_key` | An empty or non-text family, a bad size and a non-object section each use the default and give a note (RED→GREEN) |
+| `a_code_font_that_is_not_installed_uses_menlo` | An installed family is used with its own spelling; a missing one gives Menlo and a note (RED→GREEN) |
+
+Manual check #61 is not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#60.
+1. Run the manual checks #27–#61.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
