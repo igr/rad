@@ -878,11 +878,6 @@ impl ReviewView {
             });
         }
         for (ix, w) in visible {
-            let names: Vec<String> = w
-                .projects
-                .iter()
-                .filter_map(|id| ws.store.project(*id).map(|p| p.name.clone()))
-                .collect();
             let branch = match &w.status {
                 Load::Ready((b, _)) => match (&b.head, b.is_unborn()) {
                     (_, true) => format!("{} (no commits yet)", b.head.clone().unwrap_or_default()),
@@ -896,15 +891,6 @@ impl ReviewView {
                 linked: w.info.is_linked(),
                 branch,
                 refreshing: w.refreshing,
-            });
-            rows.push(Row::Note {
-                text: format!(
-                    "{}  ·  projects: {}",
-                    crate::platform::tilde(&w.info.root),
-                    names.join(", ")
-                ),
-                tone: Tone::Muted,
-                retry: None,
             });
             match (&w.status, mode) {
                 (Load::Loading, _) => rows.push(Row::Note {
