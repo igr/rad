@@ -1,0 +1,614 @@
+//! `config.json` in the config folder: language servers and theme colors.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::{Hsla, rgba};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::language::settings::LanguageSettings;
+use crate::workspace::persistence::write_atomic;
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AppConfig {
+    pub schema_version: u32,
+    pub language_servers: LanguageSettings,
+    pub theme: ThemeConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            language_servers: LanguageSettings::default(),
+            theme: ThemeConfig::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ThemeConfig {
+    pub appearance: Appearance,
+    pub light: Palette,
+    pub dark: Palette,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            appearance: Appearance::System,
+            light: Palette::defaults(false),
+            dark: Palette::defaults(true),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Colors as `#rrggbb` or `#rrggbbaa`. `None`: the built-in default.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Palette {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects_background: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projects_active: Option<String>,
+    /// `Some(None)` (`null` in the file) turns the stripes off.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_list_stripe: Option<Option<String>>,
+}
+
+impl Palette {
+    /// The built-in colors of the light or the dark appearance.
+    pub fn defaults(dark: bool) -> Self {
+        let [background, active, stripe] = if dark {
+            ["#18181b", "#1e3a5f", "#ffffff0d"]
+        } else {
+            ["#f3f4f6", "#dbeafe", "#0000000a"]
+        };
+        Self {
+            projects_background: Some(background.into()),
+            projects_active: Some(active.into()),
+            file_list_stripe: Some(Some(stripe.into())),
+        }
+    }
+}
+
+pub fn config_path(dir: &Path) -> PathBuf {
+    dir.join("config.json")
+}
+
+/// Problems found in `config.json`, by where they apply.
+#[derive(Debug, Default, PartialEq)]
+pub struct Notes {
+    /// The whole file was not used.
+    pub file: Option<String>,
+    pub language_servers: Option<String>,
+    pub theme: Vec<String>,
+}
+
+impl Notes {
+    pub fn all(&self) -> Vec<String> {
+        let mut all: Vec<String> = self
+            .file
+            .iter()
+            .chain(&self.language_servers)
+            .cloned()
+            .collect();
+        all.extend(self.theme.iter().cloned());
+        all
+    }
+}
+
+/// Reads `config.json`. A missing file is created: its language servers come from an old
+/// `language-settings.json` in `dir` or `legacy` when there is one. A file VCR cannot read gives
+/// the defaults and a note, and is never changed.
+pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
+    let path = config_path(dir);
+    let unused = |text: String| {
+        let notes = Notes {
+            file: Some(text),
+            ..Notes::default()
+        };
+        (AppConfig::default(), notes)
+    };
+    match fs::read(&path) {
+        Ok(bytes) => match read_value(&bytes) {
+            Ok(value) => from_value(&value),
+            Err(e) => unused(format!(
+                "{} {e}; using defaults without changing it.",
+                path.display()
+            )),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let mut config = AppConfig::default();
+            if let Some(servers) = [dir, legacy]
+                .iter()
+                .find_map(|d| legacy_servers(&d.join("language-settings.json")))
+            {
+                config.language_servers = servers;
+            }
+            let file = serde_json::to_vec_pretty(&config)
+                .map_err(io::Error::other)
+                .and_then(|json| write_atomic(&path, &json))
+                .err()
+                .map(|e| format!("Could not write {}: {e}", path.display()));
+            let notes = Notes {
+                file,
+                ..Notes::default()
+            };
+            (config, notes)
+        }
+        Err(e) => unused(format!(
+            "Could not read {}: {e}; using defaults.",
+            path.display()
+        )),
+    }
+}
+
+/// Changes the `language_servers` section and returns it as saved. Only that section is
+/// replaced; the rest of the file stays as written. Fails, without writing, when the file exists
+/// but VCR cannot read it.
+pub fn update_language_servers(
+    dir: &Path,
+    change: impl FnOnce(&mut LanguageSettings),
+) -> io::Result<LanguageSettings> {
+    let path = config_path(dir);
+    let mut value = match fs::read(&path) {
+        Ok(bytes) => read_value(&bytes)
+            .map_err(|e| io::Error::other(format!("{} {e}; it was not changed", path.display())))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            serde_json::to_value(AppConfig::default()).map_err(io::Error::other)?
+        }
+        Err(e) => return Err(e),
+    };
+    let mut servers: LanguageSettings = value
+        .get("language_servers")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    change(&mut servers);
+    value["language_servers"] = serde_json::to_value(&servers).map_err(io::Error::other)?;
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    write_atomic(&path, &json)?;
+    Ok(servers)
+}
+
+/// A JSON object in a format this VCR supports.
+fn read_value(bytes: &[u8]) -> Result<Value, String> {
+    let value: Value =
+        serde_json::from_slice(bytes).map_err(|e| format!("is not valid JSON ({e})"))?;
+    let version = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(CONFIG_SCHEMA_VERSION as u64);
+    if version > CONFIG_SCHEMA_VERSION as u64 {
+        return Err(format!(
+            "uses format {version}, newer than this VCR supports"
+        ));
+    }
+    if !value.is_object() {
+        return Err("is not a JSON object".into());
+    }
+    Ok(value)
+}
+
+/// Reads each section on its own: a mistake in one keeps the others.
+fn from_value(value: &Value) -> (AppConfig, Notes) {
+    let mut notes = Notes::default();
+    let language_servers = match value.get("language_servers") {
+        None => LanguageSettings::default(),
+        Some(v) => serde_json::from_value(v.clone()).unwrap_or_else(|e| {
+            notes.language_servers = Some(format!(
+                "config.json language_servers is invalid ({e}); using the defaults."
+            ));
+            LanguageSettings::default()
+        }),
+    };
+    let theme = theme_from(value.get("theme"), &mut notes.theme);
+    let config = AppConfig {
+        schema_version: CONFIG_SCHEMA_VERSION,
+        language_servers,
+        theme,
+    };
+    (config, notes)
+}
+
+fn theme_from(value: Option<&Value>, notes: &mut Vec<String>) -> ThemeConfig {
+    let mut theme = ThemeConfig::default();
+    let Some(value) = value else {
+        return theme;
+    };
+    let Some(obj) = value.as_object() else {
+        notes.push("config.json theme is not an object; using the defaults.".into());
+        return theme;
+    };
+    if let Some(a) = obj.get("appearance") {
+        match serde_json::from_value::<Appearance>(a.clone()) {
+            Ok(a) => theme.appearance = a,
+            Err(_) => notes.push(format!(
+                "config.json theme.appearance: {a} is not \"system\", \"light\" or \"dark\"."
+            )),
+        }
+    }
+    for (side, palette) in [("light", &mut theme.light), ("dark", &mut theme.dark)] {
+        match obj.get(side) {
+            None => {}
+            Some(Value::Object(p)) => *palette = palette_from(side, p, notes),
+            Some(other) => notes.push(format!(
+                "config.json theme.{side}: {other} is not an object; using the defaults."
+            )),
+        }
+    }
+    theme
+}
+
+fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> Palette {
+    let mut read = |key: &str| match p.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(other) => {
+            notes.push(format!(
+                "config.json theme.{side}.{key}: {other} is not a color; using the default."
+            ));
+            None
+        }
+    };
+    Palette {
+        projects_background: read("projects_background").flatten(),
+        projects_active: read("projects_active").flatten(),
+        file_list_stripe: read("file_list_stripe"),
+    }
+}
+
+fn legacy_servers(path: &Path) -> Option<LanguageSettings> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub projects_background: Hsla,
+    pub projects_active: Hsla,
+    pub file_list_stripe: Option<Hsla>,
+}
+
+/// The colors of one appearance. A bad value uses that key's default and gives a note.
+pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
+    let defaults = Palette::defaults(dark);
+    let mut notes = Vec::new();
+    let mut color = |key: &str, value: Option<&String>, default: Option<&String>| {
+        let default = default.map(|d| parse_color(d).expect("valid default"));
+        match value.map(|v| parse_color(v)) {
+            Some(Ok(c)) => Some(c),
+            Some(Err(e)) => {
+                let side = if dark { "dark" } else { "light" };
+                notes.push(format!("config.json theme.{side}.{key}: {e}"));
+                default
+            }
+            None => default,
+        }
+    };
+    let default_stripe = defaults.file_list_stripe.clone().flatten();
+    let projects_background = color(
+        "projects_background",
+        palette.projects_background.as_ref(),
+        defaults.projects_background.as_ref(),
+    );
+    let projects_active = color(
+        "projects_active",
+        palette.projects_active.as_ref(),
+        defaults.projects_active.as_ref(),
+    );
+    let file_list_stripe = match &palette.file_list_stripe {
+        Some(None) => None,
+        Some(Some(v)) => color("file_list_stripe", Some(v), default_stripe.as_ref()),
+        None => color("file_list_stripe", None, default_stripe.as_ref()),
+    };
+    let colors = Colors {
+        projects_background: projects_background.expect("default exists"),
+        projects_active: projects_active.expect("default exists"),
+        file_list_stripe,
+    };
+    (colors, notes)
+}
+
+/// The theme the views draw with, built from `config.json`.
+pub struct UiTheme {
+    pub appearance: Appearance,
+    pub light: Colors,
+    pub dark: Colors,
+}
+
+impl gpui_kit::Global for UiTheme {}
+
+impl UiTheme {
+    pub fn new(theme: &ThemeConfig) -> (Self, Vec<String>) {
+        let (light, mut notes) = resolve(&theme.light, false);
+        let (dark, dark_notes) = resolve(&theme.dark, true);
+        notes.extend(dark_notes);
+        let ui = Self {
+            appearance: theme.appearance,
+            light,
+            dark,
+        };
+        (ui, notes)
+    }
+}
+
+/// The colors of the current appearance.
+pub fn colors(cx: &gpui_kit::App) -> Colors {
+    use gpui_kit::component::ActiveTheme as _;
+    let theme = cx.global::<UiTheme>();
+    if cx.theme().is_dark() {
+        theme.dark
+    } else {
+        theme.light
+    }
+}
+
+/// Colors drawn over a file-tree row (stripe or not) and over the Projects bar.
+#[derive(Clone, Copy, Debug)]
+pub struct RowColors {
+    pub selected: Hsla,
+    pub selected_border: Hsla,
+    pub hover: Hsla,
+    pub projects_hover: Hsla,
+}
+
+/// Selection uses the kit's list selection (tinted, with a border), hover a faint overlay of the
+/// text color: both stay visible on plain and striped rows.
+pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> RowColors {
+    RowColors {
+        selected: kit.list_active,
+        selected_border: kit.list_active_border,
+        hover: kit.foreground.opacity(0.06),
+        projects_hover: colors.projects_active.opacity(0.5),
+    }
+}
+
+/// Follows the system, or fixes light or dark.
+pub fn apply_appearance(
+    appearance: Appearance,
+    window: Option<&mut gpui_kit::Window>,
+    cx: &mut gpui_kit::App,
+) {
+    use gpui_kit::component::{Theme, ThemeMode};
+    match appearance {
+        Appearance::System => Theme::sync_system_appearance(window, cx),
+        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
+        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
+    }
+}
+
+/// Parses `#rrggbb` or `#rrggbbaa`.
+pub fn parse_color(s: &str) -> Result<Hsla, String> {
+    let hex = s
+        .strip_prefix('#')
+        .filter(|h| matches!(h.len(), 6 | 8) && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("\"{s}\" is not a color; use #rrggbb or #rrggbbaa"))?;
+    let value = u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?;
+    Ok(rgba(if hex.len() == 6 {
+        value << 8 | 0xff
+    } else {
+        value
+    })
+    .into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    #[test]
+    fn missing_config_is_written_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        assert_eq!(config, AppConfig::default());
+        let written = from_value(&read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap());
+        assert_eq!(written, (AppConfig::default(), Notes::default()));
+        let text = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(text.contains("\"projects_active\": \"#dbeafe\""), "{text}");
+        assert!(text.contains("\"appearance\": \"system\""), "{text}");
+    }
+
+    #[test]
+    fn legacy_language_settings_become_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let (new, old) = (dir.path().join("new"), dir.path().join("old"));
+        fs::create_dir_all(&old).unwrap();
+        fs::write(
+            old.join("language-settings.json"),
+            r#"{"schema_version":1,"java":{"command":"/opt/jdtls"},"kotlin":{"command":"kls"}}"#,
+        )
+        .unwrap();
+        let (config, notes) = load(&new, &old);
+        assert_eq!(notes, Notes::default());
+        assert_eq!(config.language_servers.java.command, "/opt/jdtls");
+        assert_eq!(config.language_servers.kotlin.command, "kls");
+        assert_eq!(config.theme, ThemeConfig::default());
+        assert!(config_path(&new).exists());
+        assert!(old.join("language-settings.json").exists());
+    }
+
+    #[test]
+    fn invalid_config_is_never_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        for bad in [&b"{ not json"[..], br#"{"schema_version": 99}"#] {
+            fs::write(config_path(dir.path()), bad).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            assert_eq!(config, AppConfig::default());
+            assert!(
+                notes
+                    .file
+                    .is_some_and(|n| n.contains("without changing it"))
+            );
+            assert!(update_language_servers(dir.path(), |s| s.java.command = "x".into()).is_err());
+            assert_eq!(fs::read(config_path(dir.path())).unwrap(), bad);
+        }
+    }
+
+    #[test]
+    fn saving_language_servers_keeps_the_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"schema_version":1,"theme":{"appearance":"dark","light":{"projects_active":"#ff0000","file_list_stripe":null}}}"##,
+        )
+        .unwrap();
+        update_language_servers(dir.path(), |s| s.java.command = "/opt/jdtls".into()).unwrap();
+        let (config, _) = load(dir.path(), dir.path());
+        assert_eq!(config.language_servers.java.command, "/opt/jdtls");
+        assert_eq!(config.theme.appearance, Appearance::Dark);
+        assert_eq!(
+            config.theme.light.projects_active.as_deref(),
+            Some("#ff0000")
+        );
+        assert_eq!(config.theme.light.file_list_stripe, Some(None));
+        assert_eq!(config.theme.light.projects_background, None);
+    }
+
+    /// `top` painted over the opaque `bottom`.
+    fn over(top: Hsla, bottom: gpui_kit::Rgba) -> gpui_kit::Rgba {
+        let t = gpui_kit::Rgba::from(top);
+        let mix = |a: f32, b: f32| a * t.a + b * (1. - t.a);
+        gpui_kit::Rgba {
+            r: mix(t.r, bottom.r),
+            g: mix(t.g, bottom.g),
+            b: mix(t.b, bottom.b),
+            a: 1.,
+        }
+    }
+
+    fn visible_on(top: Hsla, bottom: gpui_kit::Rgba) -> bool {
+        let c = over(top, bottom);
+        [c.r - bottom.r, c.g - bottom.g, c.b - bottom.b]
+            .iter()
+            .any(|d| d.abs() >= 0.03)
+    }
+
+    #[test]
+    fn selection_and_hover_stay_visible_on_stripes_and_the_projects_bar() {
+        use gpui_kit::component::ThemeColor;
+        for (kit, dark) in [(ThemeColor::light(), false), (ThemeColor::dark(), true)] {
+            let (colors, _) = resolve(&Palette::defaults(dark), dark);
+            let rows = row_colors(&kit, &colors);
+            let plain = gpui_kit::Rgba::from(kit.background);
+            let striped = over(colors.file_list_stripe.unwrap(), plain);
+            for (name, base) in [("plain", plain), ("striped", striped)] {
+                assert!(
+                    visible_on(rows.selected, base),
+                    "selection on {name} row, dark={dark}"
+                );
+                assert!(
+                    visible_on(rows.hover, base),
+                    "hover on {name} row, dark={dark}"
+                );
+            }
+            let bar = gpui_kit::Rgba::from(colors.projects_background);
+            assert!(
+                visible_on(colors.projects_active, bar),
+                "active project, dark={dark}"
+            );
+            assert!(
+                visible_on(rows.projects_hover, bar),
+                "project hover, dark={dark}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_type_in_theme_keeps_the_language_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"language_servers":{"kotlin":{"command":"/my/kls"}},
+                "theme":{"appearance":"Dark","light":{"projects_active":"#ff0000","file_list_stripe":false,"projects_background":7}}}"##,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes.file, None);
+        assert_eq!(notes.language_servers, None);
+        assert_eq!(config.language_servers.kotlin.command, "/my/kls");
+        assert_eq!(config.theme.appearance, Appearance::System);
+        assert_eq!(
+            config.theme.light.projects_active.as_deref(),
+            Some("#ff0000")
+        );
+        assert_eq!(config.theme.light.file_list_stripe, None);
+        assert_eq!(config.theme.light.projects_background, None);
+        let all = notes.theme.join("\n");
+        for key in ["appearance", "file_list_stripe", "projects_background"] {
+            assert!(all.contains(key), "{key} missing in: {all}");
+        }
+    }
+
+    #[test]
+    fn saving_server_fields_keeps_args_and_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"old","args":["-Xmx4G"]}},
+                "theme":{"light":{"file_list_stripe":false}}}"##,
+        )
+        .unwrap();
+        let saved =
+            update_language_servers(dir.path(), |s| s.kotlin.command = "new".into()).unwrap();
+        assert_eq!(saved.kotlin.command, "new");
+        assert_eq!(saved.kotlin.args, ["-Xmx4G"]);
+        let raw: serde_json::Value =
+            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(raw["$comment"], "mine");
+        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-Xmx4G");
+        assert_eq!(raw["theme"]["light"]["file_list_stripe"], false);
+    }
+
+    #[test]
+    fn bad_colors_fall_back_per_key() {
+        let color = |s: &str| parse_color(s).unwrap();
+        let p = Palette {
+            projects_background: Some("#zzzzzz".into()),
+            projects_active: None,
+            file_list_stripe: Some(None),
+        };
+        let (c, notes) = resolve(&p, false);
+        assert_eq!(c.projects_background, color("#f3f4f6"));
+        assert_eq!(c.projects_active, color("#dbeafe"));
+        assert_eq!(c.file_list_stripe, None);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("projects_background"), "{notes:?}");
+
+        let (c, notes) = resolve(&Palette::default(), true);
+        assert!(notes.is_empty());
+        assert_eq!(c.projects_active, color("#1e3a5f"));
+        assert_eq!(c.file_list_stripe, Some(color("#ffffff0d")));
+
+        let mine = Palette {
+            projects_active: Some("#ff000080".into()),
+            ..Palette::default()
+        };
+        assert_eq!(resolve(&mine, true).0.projects_active, color("#ff000080"));
+    }
+
+    #[test]
+    fn colors_parse_six_and_eight_digit_hex() {
+        assert_eq!(parse_color("#dbeafe").unwrap(), rgba(0xdbeafeff).into());
+        assert_eq!(parse_color("#DBEAFE").unwrap(), rgba(0xdbeafeff).into());
+        assert_eq!(parse_color("#0000000a").unwrap(), rgba(0x0000000a).into());
+        for bad in ["dbeafe", "#abc", "#gggggg", "", "#dbeafe0"] {
+            assert!(parse_color(bad).is_err(), "{bad}");
+        }
+    }
+}

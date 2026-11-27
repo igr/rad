@@ -107,24 +107,24 @@ fn next_save_seq() -> u64 {
 }
 
 /// Writes a workspace snapshot unless a newer snapshot was already written.
-fn write_snapshot(data_dir: &Path, workspace: &Workspace, seq: u64) -> std::io::Result<()> {
+fn write_snapshot(config_dir: &Path, workspace: &Workspace, seq: u64) -> std::io::Result<()> {
     let mut last = LAST_WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
     if seq < *last {
         return Ok(());
     }
-    persistence::save_workspace(data_dir, workspace)?;
+    persistence::save_workspace(config_dir, workspace)?;
     let state = AppState {
         schema_version: persistence::APP_STATE_SCHEMA_VERSION,
         last_workspace: Some(workspace.id),
     };
-    persistence::save_app_state(data_dir, &state)?;
+    persistence::save_app_state(config_dir, &state)?;
     *last = seq;
     Ok(())
 }
 
 pub struct WorkspaceSession {
     pub workspace: Workspace,
-    pub data_dir: PathBuf,
+    pub config_dir: PathBuf,
     /// Problems found while loading saved state. Shown once, never written back.
     pub notices: Vec<String>,
     pub runtime: HashMap<ProjectId, ProjectRuntime>,
@@ -144,12 +144,12 @@ impl EventEmitter<SessionEvent> for WorkspaceSession {}
 impl WorkspaceSession {
     /// Opens the last workspace, or a new one when none can be loaded.
     pub fn load_or_create(cx: &mut Context<Self>) -> Self {
-        let data_dir = persistence::data_dir();
-        let mut notices = Vec::new();
-        let app_state = persistence::load_app_state(&data_dir);
+        let config_dir = persistence::config_dir();
+        let mut notices = persistence::copy_legacy(&persistence::data_dir(), &config_dir);
+        let app_state = persistence::load_app_state(&config_dir);
         let mut workspace = None;
         if let Some(id) = app_state.last_workspace {
-            let path = persistence::workspace_path(&data_dir, id);
+            let path = persistence::workspace_path(&config_dir, id);
             match persistence::load_workspace(&path) {
                 Ok(ws) => workspace = Some(ws),
                 Err(LoadError::Missing) => {}
@@ -160,18 +160,18 @@ impl WorkspaceSession {
             }
         }
         let workspace = workspace.unwrap_or_else(|| {
-            let (existing, _) = persistence::list_workspaces(&data_dir);
+            let (existing, _) = persistence::list_workspaces(&config_dir);
             existing
                 .first()
                 .and_then(|e| persistence::load_workspace(&e.path).ok())
                 .unwrap_or_else(|| Workspace::new("My Workspace"))
         });
-        Self::new(workspace, data_dir, notices, cx)
+        Self::new(workspace, config_dir, notices, cx)
     }
 
     pub fn new(
         workspace: Workspace,
-        data_dir: PathBuf,
+        config_dir: PathBuf,
         notices: Vec<String>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -203,7 +203,7 @@ impl WorkspaceSession {
         });
         let mut this = Self {
             workspace,
-            data_dir,
+            config_dir,
             notices,
             runtime: HashMap::new(),
             login_shell,
@@ -477,9 +477,9 @@ impl WorkspaceSession {
                     .timer(Duration::from_millis(400))
                     .await;
                 // Snapshot on the UI thread; write (with fsync) in the background.
-                let Ok((data_dir, workspace, seq)) = this.update(cx, |this, _| {
+                let Ok((config_dir, workspace, seq)) = this.update(cx, |this, _| {
                     (
-                        this.data_dir.clone(),
+                        this.config_dir.clone(),
                         this.workspace.clone(),
                         next_save_seq(),
                     )
@@ -487,7 +487,7 @@ impl WorkspaceSession {
                     return;
                 };
                 let result = cx
-                    .background_spawn(async move { write_snapshot(&data_dir, &workspace, seq) })
+                    .background_spawn(async move { write_snapshot(&config_dir, &workspace, seq) })
                     .await;
                 if let Err(e) = result {
                     let _ = this.update(cx, |_, cx| {
@@ -503,7 +503,7 @@ impl WorkspaceSession {
     /// Writes synchronously (used on quit and when switching workspaces).
     pub fn save_now(&mut self) {
         self.save_task = None;
-        if let Err(e) = write_snapshot(&self.data_dir, &self.workspace, next_save_seq()) {
+        if let Err(e) = write_snapshot(&self.config_dir, &self.workspace, next_save_seq()) {
             log::error!("saving workspace failed: {e}");
             self.notices
                 .push(format!("Saving the workspace failed: {e}"));

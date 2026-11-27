@@ -9,7 +9,64 @@ use super::model::{WORKSPACE_SCHEMA_VERSION, Workspace, WorkspaceId};
 
 pub const APP_STATE_SCHEMA_VERSION: u32 = 1;
 
-/// Where VCR keeps workspace metadata. `VCR_DATA_DIR` overrides the macOS default.
+/// Where VCR keeps its config and workspaces: `VCR_CONFIG_DIR`, else `VCR_DATA_DIR` (one folder
+/// for everything, so test runs never touch the user's config), else `~/.config/vcr`.
+pub fn config_dir() -> PathBuf {
+    config_dir_from(
+        std::env::var_os("VCR_CONFIG_DIR").map(PathBuf::from),
+        std::env::var_os("VCR_DATA_DIR").map(PathBuf::from),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+fn config_dir_from(
+    config: Option<PathBuf>,
+    data: Option<PathBuf>,
+    home: Option<PathBuf>,
+) -> PathBuf {
+    config.or(data).unwrap_or_else(|| {
+        home.unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(".config/vcr")
+    })
+}
+
+/// Copies workspaces and the last-workspace state from the old folder, once. The old files stay.
+/// Returns a note for each file that could not be copied.
+pub fn copy_legacy(old: &Path, new: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    if old == new {
+        return notes;
+    }
+    let mut copy = |from: &Path, to: &Path| {
+        let result = to
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|_| fs::copy(from, to));
+        if let Err(e) = result {
+            notes.push(format!(
+                "Could not copy {} to {}: {e}",
+                from.display(),
+                to.display()
+            ));
+        }
+    };
+    if !workspaces_dir(new).exists()
+        && let Ok(entries) = fs::read_dir(workspaces_dir(old))
+    {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                copy(&path, &workspaces_dir(new).join(entry.file_name()));
+            }
+        }
+    }
+    if !app_state_path(new).exists() && app_state_path(old).exists() {
+        copy(&app_state_path(old), &app_state_path(new));
+    }
+    notes
+}
+
+/// Where VCR keeps logs and language-server caches. `VCR_DATA_DIR` overrides the macOS default.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("VCR_DATA_DIR") {
         return PathBuf::from(dir);
@@ -228,6 +285,47 @@ mod tests {
             },
         );
         ws
+    }
+
+    #[test]
+    fn config_dir_prefers_overrides() {
+        let p = |s: &str| Some(PathBuf::from(s));
+        assert_eq!(
+            config_dir_from(p("/c"), p("/d"), p("/h")),
+            PathBuf::from("/c")
+        );
+        assert_eq!(config_dir_from(None, p("/d"), p("/h")), PathBuf::from("/d"));
+        assert_eq!(
+            config_dir_from(None, None, p("/h")),
+            PathBuf::from("/h/.config/vcr")
+        );
+    }
+
+    #[test]
+    fn legacy_files_are_copied_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
+        fs::create_dir_all(old.join("workspaces")).unwrap();
+        fs::write(old.join("workspaces/a.json"), "{\"a\":1}").unwrap();
+        fs::write(old.join("app-state.json"), "{\"s\":1}").unwrap();
+
+        assert!(copy_legacy(&old, &new).is_empty());
+        assert_eq!(
+            fs::read(new.join("workspaces/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
+        assert_eq!(fs::read(new.join("app-state.json")).unwrap(), b"{\"s\":1}");
+        assert!(old.join("workspaces/a.json").exists());
+
+        fs::write(new.join("workspaces/a.json"), "edited").unwrap();
+        copy_legacy(&old, &new);
+        assert_eq!(fs::read(new.join("workspaces/a.json")).unwrap(), b"edited");
+
+        assert!(copy_legacy(&old, &old).is_empty());
+        assert_eq!(
+            fs::read(old.join("workspaces/a.json")).unwrap(),
+            b"{\"a\":1}"
+        );
     }
 
     #[test]

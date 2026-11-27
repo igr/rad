@@ -176,8 +176,9 @@ pub fn kill_all_server_groups() {
 
 impl LanguageManager {
     pub fn new(session: Entity<WorkspaceSession>, cx: &mut Context<Self>) -> Self {
-        let data_dir = session.read(cx).data_dir.clone();
-        let (settings, settings_note) = LanguageSettings::load(&data_dir);
+        let data_dir = crate::workspace::persistence::data_dir();
+        let config_dir = session.read(cx).config_dir.clone();
+        let (settings, settings_note) = LanguageSettings::load(&config_dir);
         let log_dir = data_dir.join("logs");
         let _ = std::fs::create_dir_all(&log_dir);
         let env_watch = cx.observe(&session, |this: &mut Self, session, cx| {
@@ -218,34 +219,45 @@ impl LanguageManager {
         cx.notify();
     }
 
-    pub fn settings(&self) -> &LanguageSettings {
-        &self.settings
-    }
-
-    /// Saves new server settings and restarts running servers so they take effect.
+    /// Changes the server settings in config.json (keeping what `change` leaves alone) and
+    /// applies the result.
     pub fn update_settings(
         &mut self,
-        settings: LanguageSettings,
+        change: impl FnOnce(&mut LanguageSettings),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let data_dir = self.session.read(cx).data_dir.clone();
-        settings.save(&data_dir).map_err(|e| {
-            format!(
-                "Could not save {}: {e}",
-                settings::settings_path(&data_dir).display()
-            )
-        })?;
-        self.settings = settings;
-        self.settings_note = None;
-        let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
-        for key in keys {
-            if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s, false);
+        let config_dir = self.session.read(cx).config_dir.clone();
+        let settings =
+            crate::config::update_language_servers(&config_dir, change).map_err(|e| {
+                format!(
+                    "Could not save {}: {e}",
+                    settings::settings_path(&config_dir).display()
+                )
+            })?;
+        self.apply_settings(Some(settings), None, cx);
+        Ok(())
+    }
+
+    /// Takes settings read from config.json (`None`: keep the current ones) and the note about
+    /// them. Running servers restart only when the settings changed.
+    pub fn apply_settings(
+        &mut self,
+        settings: Option<LanguageSettings>,
+        note: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_note = note;
+        if let Some(settings) = settings.filter(|s| *s != self.settings) {
+            self.settings = settings;
+            let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+            for key in keys {
+                if let Some(mut s) = self.servers.remove(&key) {
+                    Self::stop_server(&mut s, false);
+                }
+                self.ensure_server(&key, cx);
             }
-            self.ensure_server(&key, cx);
         }
         cx.notify();
-        Ok(())
     }
 
     pub fn log_path(&self) -> PathBuf {

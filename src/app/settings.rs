@@ -80,7 +80,8 @@ impl LanguageSettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let s = language.read(cx).settings().clone();
+        // From the file, not the copy loaded at startup: it may have been edited since.
+        let (s, _) = LanguageSettings::load(&session.read(cx).config_dir);
         let home = |h: &Option<PathBuf>| {
             h.as_ref()
                 .map(|p| p.display().to_string())
@@ -177,31 +178,36 @@ impl LanguageSettingsView {
         cx.notify();
     }
 
+    /// The fields of the dialog. `args` are not edited here and stay as in config.json.
     fn read(&self, cx: &App) -> LanguageSettings {
         let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
         let opt =
             |i: &Entity<InputState>| Some(text(i)).filter(|s| !s.is_empty()).map(PathBuf::from);
-        let old = self.language.read(cx).settings().clone();
         LanguageSettings {
-            schema_version: 1,
             java: ServerCommand {
                 command: text(&self.java_cmd),
-                args: old.java.args,
+                args: Vec::new(),
                 java_home: opt(&self.java_home),
             },
             kotlin: ServerCommand {
                 command: text(&self.kotlin_cmd),
-                args: old.kotlin.args,
+                args: Vec::new(),
                 java_home: opt(&self.kotlin_home),
             },
         }
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
-        let settings = self.read(cx);
+        let fields = self.read(cx);
+        let change = move |s: &mut LanguageSettings| {
+            s.java.command = fields.java.command;
+            s.java.java_home = fields.java.java_home;
+            s.kotlin.command = fields.kotlin.command;
+            s.kotlin.java_home = fields.kotlin.java_home;
+        };
         match self
             .language
-            .update(cx, |l, cx| l.update_settings(settings, cx))
+            .update(cx, |l, cx| l.update_settings(change, cx))
         {
             Ok(()) => true,
             Err(e) => {

@@ -38,9 +38,9 @@ ws = {"schema_version": 1, "id": wid, "name": "Fixture Workspace", "projects": p
 json.dump(ws, open(os.path.join(data, "workspaces", f"{wid}.json"), "w"), indent=2)
 json.dump({"schema_version": 1, "last_workspace": wid}, open(os.path.join(data, "app-state.json"), "w"))
 kotlin = os.path.join(root, ".tools/kotlin-lsp/271.2085.0/bin/intellij-server")
-settings = {"schema_version": 1,
-            "java": {"command": "jdtls", "args": []},
-            "kotlin": {"command": kotlin if os.path.exists(kotlin) else "kotlin-lsp", "args": []}}
-json.dump(settings, open(os.path.join(data, "language-settings.json"), "w"), indent=2)
+config = {"schema_version": 1, "language_servers": {
+    "java": {"command": "jdtls", "args": []},
+    "kotlin": {"command": kotlin if os.path.exists(kotlin) else "kotlin-lsp", "args": []}}}
+json.dump(config, open(os.path.join(data, "config.json"), "w"), indent=2)
 print(data)
 EOF

@@ -1,5 +1,6 @@
 mod app;
 mod browse;
+mod config;
 mod language;
 mod logging;
 mod platform;
@@ -9,12 +10,24 @@ mod workspace;
 
 fn main() {
     logging::init();
-    log::info!("Vibe Control Room {} starting", env!("CARGO_PKG_VERSION"));
+    log::info!(
+        "VCR (Vibe Control Review) {} starting",
+        env!("CARGO_PKG_VERSION")
+    );
     gpui_kit::application()
         .with_assets(app::assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            gpui_kit::component::Theme::sync_system_appearance(None, cx);
+            // First: turns an old language-settings.json into config.json before anyone reads it.
+            // Notes about the file appear when the window becomes active and reloads it.
+            let (config, _) = config::load(
+                &workspace::persistence::config_dir(),
+                &workspace::persistence::data_dir(),
+            );
+            let (theme, _) = config::UiTheme::new(&config.theme);
+            let appearance = theme.appearance;
+            cx.set_global(theme);
+            config::apply_appearance(appearance, None, cx);
             app::init(cx);
             app::open_main_window(cx);
             cx.on_app_quit(|_| {

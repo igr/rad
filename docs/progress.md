@@ -13,7 +13,7 @@ Plan: `VCR_DEVELOPMENT_PLAN.md`. Machine: Apple M4 Max, macOS 27.2.1, arm64.
 | M4 Terminal sessions | Done, with a terminal input limit | GUI checks #7–#17; Option/dead keys/IME unsupported by the terminal component (#24) |
 | M5 Git Review | Done | Fixture matrix test against real Git; GUI checks #2–#6, #25 |
 | M6 Integrated workflow | Done | Walkthrough with Claude Code in `docs/manual-checks.md`; JDT LS crash and restart (#21); Finder-like launch (#1) |
-| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/Vibe Control Room.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
+| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/VCR.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
 
 ## Rule for GUI testing
 
@@ -39,8 +39,8 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 75 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the branch views) |
-| `./scripts/package-app.sh` | `dist/Vibe Control Room.app`, ad-hoc signed, `codesign --verify --strict` passes |
+| `cargo test --locked` | 87 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-26, after the config folder and theme) |
+| `./scripts/package-app.sh` | `dist/VCR.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin vcr live_ -- --ignored --test-threads=1` | 3 passed (JDT, Kotlin, mixed) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
 | `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin <test-binary> live_finder_environment --ignored` | With Finder's minimal PATH, the login shell (fish) resolves `claude`, `jdtls`, `git` |
@@ -138,7 +138,34 @@ A fresh review found no critical issues and three important ones, all fixed with
 
 The GUI checks #27–#31 in `docs/manual-checks.md` are not run yet (the owner was at the Mac).
 
+## Config folder, theme and Projects bar (2026-11-26)
+
+The app is now **VCR (Vibe Control Review)** (`dist/VCR.app`; the bundle identifier is unchanged). Config and workspaces live in `~/.config/vcr/`: `config.json` holds the language servers and a `theme` section (appearance, Projects bar colors, file-tree stripe), and VCR reads it again when its window becomes active. On the first start VCR copies the old workspaces and turns `language-settings.json` into `config.json`. The Projects bar can be hidden (title-bar button, View → Toggle Projects, ⌃⌘S); the active project has a clear background; every second file-tree row has a soft background. Design: `docs/superpowers/specs/2026-11-26-config-theme-projects-bar-design.md`. Plan: `docs/superpowers/plans/2026-11-26-config-theme-projects-bar.md`.
+
+| Test | Proves |
+| --- | --- |
+| `config_dir_prefers_overrides` | `VCR_CONFIG_DIR`, then `VCR_DATA_DIR`, then `~/.config/vcr` |
+| `legacy_files_are_copied_once` | Old workspaces and app state are copied once; old files stay; later edits are kept |
+| `missing_config_is_written_with_defaults` | A first start writes a complete `config.json` |
+| `legacy_language_settings_become_config` | Old language settings move into `config.json` |
+| `invalid_config_is_never_overwritten` | Invalid JSON or a newer format: defaults and a note; the file stays byte-identical |
+| `saving_language_servers_keeps_the_theme` | The Language Settings dialog keeps hand-edited theme values |
+| `bad_colors_fall_back_per_key` | One bad color falls back alone, with a note; `null` turns stripes off |
+| `colors_parse_six_and_eight_digit_hex` | `#rrggbb` and `#rrggbbaa` only |
+| `sidebar_visible_defaults_to_true` | Old workspaces show the bar; the hidden state persists |
+
+A fresh review found no critical issues and four important ones, all fixed:
+
+| Finding | Fix | Test |
+| --- | --- | --- |
+| In light mode the selected file had the stripe's color; hover replaced the stripe; the Projects hover was invisible | Kit list selection (tint and border), a faint text-color hover over a striped wrapper, Projects hover from `projects_active` | `selection_and_hover_stay_visible_on_stripes_and_the_projects_bar` |
+| A wrong type in `theme` rejected the whole file, so custom language servers fell back to the defaults | Each section and key is read on its own | `a_wrong_type_in_theme_keeps_the_language_servers` |
+| Language Settings saved stale values (including `args` it cannot edit) over hand edits; reload ignored server changes | Save changes only the dialog's fields in the file's current section; the dialog opens with the file's values; reload applies changed servers | `saving_server_fields_keeps_args_and_the_rest_of_the_file` |
+| Toggling the Projects bar reset the scroll position of the file tree and other lists | The layout keeps the same elements and only hides the bar's panel | Manual check #32 (no UI test seam) |
+
+The GUI checks #32–#37 are not run yet.
+
 ## Next
 
-1. Run the manual checks #27–#31 for the branch views.
+1. Run the manual checks #27–#37.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Vibe Control Room is built from the components below. Each keeps its own license; full texts are in each crate's source (`~/.cargo/registry/src`) and upstream repository. The crate list is a superset: it also includes dependencies that are only compiled for other platforms. Where a crate offers a choice of licenses, VCR uses it under the permissive option (MIT or Apache-2.0). MPL-2.0 crates are used unmodified.
+VCR (Vibe Control Review) is built from the components below. Each keeps its own license; full texts are in each crate's source (`~/.cargo/registry/src`) and upstream repository. The crate list is a superset: it also includes dependencies that are only compiled for other platforms. Where a crate offers a choice of licenses, VCR uses it under the permissive option (MIT or Apache-2.0). MPL-2.0 crates are used unmodified.
 
 ## Bundled components that are not separate crates
 

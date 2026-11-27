@@ -3,7 +3,7 @@ name = "vcr"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.98"
-description = "Vibe Control Room: browse code, run an AI CLI, and review its changes"
+description = "VCR (Vibe Control Review): browse code, run an AI CLI, and review its changes"
 license = "UNLICENSED"
 publish = false
 

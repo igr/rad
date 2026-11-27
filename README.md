@@ -1,10 +1,12 @@
-# Vibe Control Room (VCR)
+# VCR (Vibe Control Review)
 
 A native macOS workspace for three jobs on a group of local projects:
 
 - **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition, Find References, Back/Forward.
 - **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
-- **Review**: read-only staged, unstaged, untracked and conflicted Git changes, grouped by worktree, with diffs and navigation into the source.
+- **Review**: read-only Git changes grouped by worktree, with diffs and navigation into the source: uncommitted changes, the commits of the branch, or both.
+
+Settings and workspaces are in `~/.config/vcr/` (`config.json`: language servers and theme colors; see [docs/setup.md](docs/setup.md#configjson)).
 
 Built with Rust, [GPUI](https://github.com/zed-industries/zed) through [GPUI Kit](https://github.com/longbridge/gpui-kit), and an embedded [Ghostty](https://ghostty.org) terminal (`gpui-libghostty`).
 
@@ -15,8 +17,8 @@ Requirements: Apple silicon Mac, Xcode command-line tools, `rustup`, Git. Detail
 ```sh
 ./scripts/bootstrap-zig.sh          # project-local Zig 0.17.0 for the terminal build
 cargo run --release                 # development run
-./scripts/package-app.sh            # builds dist/Vibe Control Room.app (ad-hoc signed)
-open "dist/Vibe Control Room.app"
+./scripts/package-app.sh            # builds dist/VCR.app (ad-hoc signed)
+open "dist/VCR.app"
 ```
 
 With [just](https://github.com/casey/just): `just build` (the app bundle), `just run` (build, then open), `just clean` (remove `target/` and `dist/`).
@@ -37,7 +39,7 @@ cargo build --release --locked
 
 | Document | Content |
 | --- | --- |
-| [docs/setup.md](docs/setup.md) | Install, build, language servers, data locations |
+| [docs/setup.md](docs/setup.md) | Install, build, language servers, data locations, `config.json` |
 | [docs/support-matrix.md](docs/support-matrix.md) | What is verified, unsupported, or not yet verified |
 | [docs/compatibility.md](docs/compatibility.md) | Dependency versions and technical decisions |
 | [docs/lsp-track-b.md](docs/lsp-track-b.md) | Language server evidence |

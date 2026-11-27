@@ -170,6 +170,9 @@ pub struct WorkspaceUi {
     pub selected_project: Option<ProjectId>,
     #[serde(default = "default_sidebar_width")]
     pub sidebar_width: f32,
+    /// The Projects bar is shown.
+    #[serde(default = "default_true")]
+    pub sidebar_visible: bool,
     #[serde(default = "default_outline_width")]
     pub outline_width: f32,
     #[serde(default = "default_file_panel_width")]
@@ -205,6 +208,9 @@ pub enum ReviewMode {
 fn default_sidebar_width() -> f32 {
     220.
 }
+fn default_true() -> bool {
+    true
+}
 fn default_outline_width() -> f32 {
     240.
 }
@@ -221,6 +227,7 @@ impl Default for WorkspaceUi {
             active_view: ViewKind::Browse,
             selected_project: None,
             sidebar_width: default_sidebar_width(),
+            sidebar_visible: true,
             outline_width: default_outline_width(),
             file_panel_width: default_file_panel_width(),
             review_list_width: default_review_list_width(),
@@ -281,6 +288,18 @@ mod tests {
         assert_eq!(ws.ui.selected_project, Some(b));
         assert!(!ws.ui.projects.contains_key(&a));
         assert!(ws.remove_project(a).is_none());
+    }
+
+    #[test]
+    fn sidebar_visible_defaults_to_true() {
+        let old = r#"{"schema_version":1,"id":"6f1c2a52-6c0e-4d2f-9a4f-0a1b2c3d4e5f","name":"w","ui":{"sidebar_width":200.0}}"#;
+        let mut ws: Workspace = serde_json::from_str(old).unwrap();
+        assert!(ws.ui.sidebar_visible);
+        assert_eq!(ws.ui.sidebar_width, 200.0);
+        ws.ui.sidebar_visible = false;
+        let back: Workspace = serde_json::from_str(&serde_json::to_string(&ws).unwrap()).unwrap();
+        assert!(!back.ui.sidebar_visible);
+        assert_eq!(back.ui.sidebar_width, 200.0);
     }
 
     #[test]

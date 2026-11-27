@@ -15,6 +15,7 @@ use gpui_kit::*;
 use super::settings::{LanguageSettingsView, LaunchSettingsView};
 use super::*;
 use crate::browse::BrowseView;
+use crate::config::{Appearance, UiTheme};
 use crate::review::view::ReviewView;
 use crate::terminal::panel::TerminalPanel;
 use crate::workspace::model::{ProjectId, ViewKind, Workspace};
@@ -29,10 +30,48 @@ pub struct VcrWindow {
     focus: FocusHandle,
     /// Set after the user confirmed closing; lets the next close request through.
     closing_confirmed: bool,
+    /// Problems in config.json already shown; shown again only when they change.
+    config_notes: Vec<String>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl VcrWindow {
+    fn toggle_projects(&mut self, _: &ToggleProjects, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| {
+            s.workspace.ui.sidebar_visible = !s.workspace.ui.sidebar_visible;
+            s.mark_dirty(cx);
+        });
+        cx.notify();
+    }
+
+    /// Reads config.json again, so a hand edit applies when the window becomes active.
+    fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dir = self.session.read(cx).config_dir.clone();
+        let (config, loaded) = crate::config::load(&dir, &dir);
+        let (theme, colors) = UiTheme::new(&config.theme);
+        let mut notes = loaded.all();
+        notes.extend(colors);
+        let appearance = theme.appearance;
+        let changed = cx.global::<UiTheme>().appearance != appearance;
+        cx.set_global(theme);
+        if changed {
+            crate::config::apply_appearance(appearance, Some(window), cx);
+        }
+        // Server settings apply only from a usable section; otherwise the running ones stay.
+        let usable = loaded.file.is_none() && loaded.language_servers.is_none();
+        let servers = usable.then(|| config.language_servers.clone());
+        let note = loaded.file.clone().or(loaded.language_servers.clone());
+        let language = self.browse.read(cx).language.clone();
+        language.update(cx, |l, cx| l.apply_settings(servers, note, cx));
+        if notes != self.config_notes {
+            for n in &notes {
+                window.push_notification(n.clone(), cx);
+            }
+            self.config_notes = notes;
+        }
+        window.refresh();
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let session = cx.new(WorkspaceSession::load_or_create);
         let browse = cx.new(|cx| BrowseView::new(session.clone(), window, cx));
@@ -58,11 +97,14 @@ impl VcrWindow {
                 // Refresh on focus recovers from missed or coalesced file events.
                 if window.is_window_active() {
                     this.session.update(cx, |s, cx| s.request_refresh(cx));
+                    this.reload_config(window, cx);
                 }
             }),
             // Follow light/dark changes of the system while running, not only at launch.
             cx.observe_window_appearance(window, |_, window, cx| {
-                gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+                if cx.global::<UiTheme>().appearance == Appearance::System {
+                    gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+                }
             }),
         ];
         let weak = cx.entity().downgrade();
@@ -77,6 +119,7 @@ impl VcrWindow {
             review,
             focus: cx.focus_handle(),
             closing_confirmed: false,
+            config_notes: Vec::new(),
             _subscriptions: subs,
         };
         this.update_title(window, cx);
@@ -152,7 +195,7 @@ impl VcrWindow {
         let weak = cx.entity().downgrade();
         let (title, ok) = match kind {
             CloseKind::Window => ("Close the workspace window?", "Terminate and Close"),
-            CloseKind::Quit => ("Quit Vibe Control Room?", "Terminate and Quit"),
+            CloseKind::Quit => ("Quit VCR?", "Terminate and Quit"),
         };
         window.open_alert_dialog(cx, move |alert, _, _| {
             let weak = weak.clone();
@@ -329,9 +372,9 @@ impl VcrWindow {
     }
 
     fn open_workspace(&mut self, _: &OpenWorkspace, window: &mut Window, cx: &mut Context<Self>) {
-        let data_dir = self.session.read(cx).data_dir.clone();
+        let config_dir = self.session.read(cx).config_dir.clone();
         let current = self.session.read(cx).workspace.id;
-        let (list, failed) = persistence::list_workspaces(&data_dir);
+        let (list, failed) = persistence::list_workspaces(&config_dir);
         let weak = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let mut body = v_flex().gap_1();
@@ -506,6 +549,8 @@ impl VcrWindow {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = crate::config::colors(cx);
+        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
         let ws = self.session.read(cx);
         let selected = ws.selected_project();
         let terminal = self.terminal.read(cx);
@@ -559,8 +604,8 @@ impl VcrWindow {
                     .py_1()
                     .rounded(cx.theme().radius)
                     .cursor_pointer()
-                    .when(is_selected, |d| d.bg(cx.theme().accent))
-                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
+                    .when(is_selected, |d| d.bg(colors.projects_active))
+                    .when(!is_selected, |d| d.hover(|d| d.bg(hover)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.session.update(cx, |s, cx| s.select_project(id, cx));
                     }))
@@ -592,7 +637,7 @@ impl VcrWindow {
         }
         v_flex()
             .size_full()
-            .bg(cx.theme().sidebar)
+            .bg(colors.projects_background)
             .child(
                 h_flex()
                     .px_2()
@@ -654,11 +699,30 @@ impl VcrWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.apply_view(kind, window, cx)))
         };
         let status = self.browse.read(cx).status_summary(cx);
+        let projects_shown = ws.workspace.ui.sidebar_visible;
         TitleBar::new().child(
             h_flex()
                 .w_full()
                 .pr_2()
                 .gap_3()
+                .child(
+                    Button::new("toggle-projects")
+                        .xsmall()
+                        .ghost()
+                        .icon(if projects_shown {
+                            IconName::PanelLeftClose
+                        } else {
+                            IconName::PanelLeftOpen
+                        })
+                        .tooltip(if projects_shown {
+                            "Hide Projects (⌃⌘S)"
+                        } else {
+                            "Show Projects (⌃⌘S)"
+                        })
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.toggle_projects(&ToggleProjects, cx)),
+                        ),
+                )
                 .child(
                     div()
                         .id("workspace-name")
@@ -719,14 +783,33 @@ enum CloseKind {
 
 impl Render for VcrWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.session.read(cx).workspace.ui.active_view;
-        let sidebar_width = self.session.read(cx).workspace.ui.sidebar_width;
+        let ui = &self.session.read(cx).workspace.ui;
+        let (view, sidebar_width, sidebar_visible) =
+            (ui.active_view, ui.sidebar_width, ui.sidebar_visible);
         let content: AnyElement = match view {
             ViewKind::Browse => self.browse.clone().into_any_element(),
             ViewKind::Terminal => self.terminal.clone().into_any_element(),
             ViewKind::Review => self.review.clone().into_any_element(),
         };
         let session = self.session.clone();
+        // Always the same element tree: hiding the bar must not reset the views' scroll state.
+        let main = h_resizable("vcr-main")
+            .on_resize(move |state, _, cx| {
+                if let Some(w) = state.read(cx).sizes().first().copied() {
+                    session.update(cx, |s, cx| {
+                        s.workspace.ui.sidebar_width = f32::from(w);
+                        s.mark_dirty(cx);
+                    });
+                }
+            })
+            .child(
+                resizable_panel()
+                    .visible(sidebar_visible)
+                    .size(px(sidebar_width))
+                    .size_range(px(160.)..px(420.))
+                    .child(self.render_sidebar(cx)),
+            )
+            .child(resizable_panel().child(div().size_full().min_w_0().child(content)));
         v_flex()
             .size_full()
             .key_context(WORKSPACE_CONTEXT)
@@ -747,6 +830,7 @@ impl Render for VcrWindow {
             .on_action(cx.listener(Self::set_build_root))
             .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(Self::open_launch_settings))
+            .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.session.update(cx, |s, cx| s.request_refresh(cx))))
             .on_action(cx.listener(|this, _: &NewShell, window, cx| {
                 this.apply_view(ViewKind::Terminal, window, cx);
@@ -762,30 +846,11 @@ impl Render for VcrWindow {
             }))
             .on_action(cx.listener(|_, _: &About, window, cx| {
                 window.push_notification(
-                    format!("Vibe Control Room {} — native GPUI workspace for browsing, terminals and review.", env!("CARGO_PKG_VERSION")),
+                    format!("VCR (Vibe Control Review) {} — native GPUI workspace for browsing, terminals and review.", env!("CARGO_PKG_VERSION")),
                     cx,
                 );
             }))
             .child(self.render_title_bar(cx))
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("vcr-main")
-                        .on_resize(move |state, _, cx| {
-                            if let Some(w) = state.read(cx).sizes().first().copied() {
-                                session.update(cx, |s, cx| {
-                                    s.workspace.ui.sidebar_width = f32::from(w);
-                                    s.mark_dirty(cx);
-                                });
-                            }
-                        })
-                        .child(
-                            resizable_panel()
-                                .size(px(sidebar_width))
-                                .size_range(px(160.)..px(420.))
-                                .child(self.render_sidebar(cx)),
-                        )
-                        .child(resizable_panel().child(div().size_full().min_w_0().child(content))),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(main))
     }
 }

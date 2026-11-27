@@ -25,8 +25,8 @@ cargo run --release
 Or build the app bundle:
 
 ```sh
-./scripts/package-app.sh          # -> dist/Vibe Control Room.app
-open "dist/Vibe Control Room.app"
+./scripts/package-app.sh          # -> dist/VCR.app
+open "dist/VCR.app"
 ```
 
 The bundle is ad-hoc signed for this Mac. It is not notarized. To distribute it, sign it with a Developer ID certificate and notarize it (`codesign --options runtime`, `xcrun notarytool submit`); this was not done.
@@ -63,15 +63,45 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 
 | What | Where |
 | --- | --- |
-| Workspaces | `~/Library/Application Support/VCR/workspaces/<id>.json` |
-| Last open workspace | `~/Library/Application Support/VCR/app-state.json` |
-| Language settings | `~/Library/Application Support/VCR/language-settings.json` |
+| App config (language servers, theme) | `~/.config/vcr/config.json` |
+| Workspaces | `~/.config/vcr/workspaces/<id>.json` |
+| Last open workspace | `~/.config/vcr/app-state.json` |
 | Language server state and indexes | `~/Library/Application Support/VCR/cache/` (safe to delete; rebuilt) |
 | Logs | `~/Library/Application Support/VCR/logs/` (`vcr.log`, one file per language server) |
 
-Set `VCR_DATA_DIR=/some/dir` to use another location (useful for tests).
+Set `VCR_CONFIG_DIR=/some/dir` to use another config folder. Set `VCR_DATA_DIR=/some/dir` to keep everything (config, workspaces, logs, caches) in one other folder (useful for tests).
+
+On the first start, VCR copies the workspaces and the last open workspace from `~/Library/Application Support/VCR` and turns an old `language-settings.json` into `config.json`. The old files stay there.
 
 Workspace files are versioned JSON written atomically. A file from a newer VCR version is never overwritten.
+
+### config.json
+
+VCR writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file VCR cannot read (invalid JSON, newer format) is never overwritten: VCR uses the defaults and shows a note. A wrong value in one section (for example a number where a color belongs) only affects that value: the rest of the file still applies.
+
+```json
+{
+  "schema_version": 1,
+  "language_servers": {
+    "java": { "command": "jdtls", "args": [], "java_home": null },
+    "kotlin": { "command": "kotlin-lsp", "args": [], "java_home": null }
+  },
+  "theme": {
+    "appearance": "system",
+    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "file_list_stripe": "#0000000a" },
+    "dark": { "projects_background": "#18181b", "projects_active": "#1e3a5f", "file_list_stripe": "#ffffff0d" }
+  }
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `theme.appearance` | `system` (follow macOS), `light` or `dark` |
+| `projects_background` | Background of the Projects bar |
+| `projects_active` | Background of the active project in the Projects bar |
+| `file_list_stripe` | Background of every second row in the Browse file tree; `null` turns stripes off |
+
+Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null` for the two Projects colors, uses the default. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 
 ## 5 Terminal notes
 

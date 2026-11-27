@@ -9,7 +9,7 @@ F=$(mktemp -d) && tests/fixtures/make-test-workspace.sh "$F"
 # Finder-like launch: LaunchServices, launchd's minimal environment
 env -i HOME="$HOME" USER="$USER" LOGNAME="$USER" SHELL="$SHELL" TMPDIR="$TMPDIR" \
   PATH=/usr/bin:/bin:/usr/sbin:/sbin \
-  open --env VCR_DATA_DIR="$F/data" "dist/Vibe Control Room.app"
+  open --env VCR_DATA_DIR="$F/data" "dist/VCR.app"
 ```
 
 `open` passes its own environment to the app, so a plain `open` from a terminal is not a Finder launch. The `env -i` form gives the same environment that Finder gives.
@@ -58,6 +58,17 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 | 29 | Commit in the Terminal while Branch commits shows a diff; then move the base: `git -C <fx>/branch branch -f main feature~1` | The count goes up and the list and the open diff update; after the move "1 commit since main" (plus the new commit) and the diff follows | Not run yet |
 | 30 | Change base to `-x`, then `^main`, then empty; Open in Browse on the base, HEAD and working sides | A "Not a valid base" note, a "not found" note (each with Change base…), then `main` again; read-only base and HEAD snapshots; the real file in Branch + uncommitted | Not run yet |
 | 31 | Narrow window (about 720 px wide) in Review | The header buttons stay readable and do not overlap | Not run yet |
+
+## Config, theme and Projects bar (added 2026-11-26, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 32 | Hide and show the Projects bar with the title-bar button, View → Toggle Projects and ⌃⌘S, in Browse (file tree scrolled down), Terminal (a shell running) and Review; quit and reopen while hidden | The bar hides and shows; the file tree keeps its scroll position; the terminal surface follows the new layout; the bar stays hidden after reopen; when shown again it has its old width | Not run yet |
+| 33 | Select projects in the Projects bar, light and dark | The active project has a clear blue background; other rows highlight on hover only | Not run yet |
+| 34 | Browse file tree with many rows, light and dark; select a file on a striped row and on a plain row | Every second row has a soft background; the selected row (blue tint and border) and the hovered row are clear on both kinds of rows | Not run yet |
+| 35 | Edit `config.json` while VCR runs (another `projects_active`, `file_list_stripe: null`, `appearance: dark`, an `args` entry for a language server), then click back into VCR; then open Language Settings and save | The theme changes apply without a restart; the language server restarts; the dialog shows the file's values and Save keeps the `args` entry | Not run yet |
+| 36 | Put an invalid color, then `"file_list_stripe": false`, then invalid JSON into `config.json`, each time clicking back into VCR (also from the Terminal view with a shell running) | A bad color or a wrong type: a note names the key, all other values (including the language servers) still apply; invalid JSON: a note names the file and VCR uses the defaults; the file is never changed | Not run yet |
+| 37 | First start with an empty config folder (`VCR_CONFIG_DIR=<new dir>`) and, in the data folder (`VCR_DATA_DIR`), a workspace and a hand-made `language-settings.json` (the fixture no longer writes one) | The workspace opens; `config.json` has the old language servers; the old files are still there | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

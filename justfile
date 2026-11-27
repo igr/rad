@@ -1,6 +1,6 @@
-# Vibe Control Room on this Mac. `just` lists the recipes.
+# VCR (Vibe Control Review) on this Mac. `just` lists the recipes.
 
-app := "dist/Vibe Control Room.app"
+app := "dist/VCR.app"
 
 _default:
     @just --list

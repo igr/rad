@@ -1,11 +1,11 @@
-//! User-configurable language server commands, stored next to workspace metadata.
+//! User-configurable language server commands: the `language_servers` section of `config.json`.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config;
 use crate::platform;
-use crate::workspace::persistence::write_atomic;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServerCommand {
@@ -22,7 +22,6 @@ pub struct ServerCommand {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LanguageSettings {
-    pub schema_version: u32,
     #[serde(default)]
     pub java: ServerCommand,
     #[serde(default)]
@@ -32,7 +31,6 @@ pub struct LanguageSettings {
 impl Default for LanguageSettings {
     fn default() -> Self {
         Self {
-            schema_version: 1,
             java: ServerCommand {
                 command: "jdtls".into(),
                 args: Vec::new(),
@@ -47,44 +45,17 @@ impl Default for LanguageSettings {
     }
 }
 
-pub fn settings_path(data_dir: &Path) -> PathBuf {
-    data_dir.join("language-settings.json")
+pub fn settings_path(config_dir: &Path) -> PathBuf {
+    config::config_path(config_dir)
 }
 
 impl LanguageSettings {
-    /// Loads settings, writing defaults when the file does not exist yet.
-    pub fn load(data_dir: &Path) -> (Self, Option<String>) {
-        let path = settings_path(data_dir);
-        match std::fs::read(&path) {
-            Ok(bytes) => match serde_json::from_slice::<Self>(&bytes) {
-                Ok(s) if s.schema_version <= 1 => (s, None),
-                Ok(s) => (
-                    Self::default(),
-                    Some(format!(
-                        "{} uses format {}, newer than supported; using defaults without changing it.",
-                        path.display(),
-                        s.schema_version
-                    )),
-                ),
-                Err(e) => (
-                    Self::default(),
-                    Some(format!(
-                        "{} is invalid ({e}); using defaults without changing it.",
-                        path.display()
-                    )),
-                ),
-            },
-            Err(_) => {
-                let s = Self::default();
-                let _ = s.save(data_dir);
-                (s, None)
-            }
-        }
-    }
-
-    pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
-        let json = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        write_atomic(&settings_path(data_dir), &json)
+    pub fn load(config_dir: &Path) -> (Self, Option<String>) {
+        let (config, notes) = config::load(config_dir, config_dir);
+        (
+            config.language_servers,
+            notes.file.or(notes.language_servers),
+        )
     }
 }
 

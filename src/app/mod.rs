@@ -29,6 +29,7 @@ actions!(
         FindReferences,
         NewShell,
         ToggleOutline,
+        ToggleProjects,
         ToggleDiffLayout,
         RestartLanguageServer,
         ReimportProject,
@@ -68,6 +69,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-o", AddProject, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("cmd-r", Refresh, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("cmd-t", NewShell, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("ctrl-cmd-s", ToggleProjects, Some(WORKSPACE_CONTEXT)),
         // Browse-only shortcuts, so they never take keys from a focused terminal.
         KeyBinding::new("cmd-p", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
@@ -91,11 +93,11 @@ pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
     cx.set_menus([
         Menu::new("VCR").items([
-            MenuItem::action("About Vibe Control Room", About),
+            MenuItem::action("About VCR", About),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Quit Vibe Control Room", Quit),
+            MenuItem::action("Quit VCR", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Workspace…", NewWorkspace),
@@ -124,6 +126,7 @@ pub fn init(cx: &mut App) {
             MenuItem::action("Terminal", ShowTerminal),
             MenuItem::action("Review", ShowReview),
             MenuItem::separator(),
+            MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),
             MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),

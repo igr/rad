@@ -1097,9 +1097,11 @@ impl BrowseView {
         let rows = p.tree.rows();
         let selected = p.tree.selected.clone();
         let view = cx.entity().downgrade();
-        let theme_accent = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
+        let colors = crate::config::colors(cx);
+        let stripe = colors.file_list_stripe;
+        let row_colors = crate::config::row_colors(cx.theme(), &colors);
         uniform_list("file-tree", rows.len(), move |range, _, _| {
             range
                 .map(|ix| {
@@ -1119,13 +1121,20 @@ impl BrowseView {
                     } else {
                         Some(gpui_kit::assets::IconName::File)
                     };
-                    h_flex()
+                    // The stripe sits on a wrapper so hover and selection draw over it.
+                    let line = h_flex()
                         .id(("tree-row", ix))
                         .h(px(22.))
                         .pl(px(8. + row.depth as f32 * 14.))
                         .gap_1()
-                        .when(is_selected, |d| d.bg(theme_accent))
-                        .hover(|d| d.bg(theme_accent.opacity(0.5)))
+                        .border_1()
+                        .border_color(if is_selected {
+                            row_colors.selected_border
+                        } else {
+                            transparent_black()
+                        })
+                        .when(is_selected, |d| d.bg(row_colors.selected))
+                        .when(!is_selected, |d| d.hover(|d| d.bg(row_colors.hover)))
                         .when_some(icon, |d, i| d.child(Icon::new(i).xsmall()))
                         .child(match &row.note {
                             Some(n) => Label::new(n.clone())
@@ -1165,7 +1174,10 @@ impl BrowseView {
                                     }
                                 });
                             })
-                        })
+                        });
+                    div()
+                        .when_some(stripe.filter(|_| ix % 2 == 1), |d, s| d.bg(s))
+                        .child(line)
                 })
                 .collect::<Vec<_>>()
         })
