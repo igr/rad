@@ -8,7 +8,7 @@ A native macOS app for three jobs on your local projects:
 - **Review**: Git changes in the worktree of the selected project, with diffs and navigation into the source: uncommitted changes, or the commits of the branch. In Uncommitted mode, check files and click Stage or Commit (a commit message is required); Generate writes the message with a command you choose, for example Codex.
 - **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
 
-The Projects bar lists the open projects at the top, and all projects and groups below. Settings and the project list are in `~/.config/rad/`: `config.json` holds the language servers and theme colors (see [docs/setup.md](docs/setup.md#configjson)), and `projects.json` holds the projects, the groups and what is open.
+The Projects bar lists the open projects at the top, and all projects and groups below. Settings and the project list are in `~/.config/rad/`: `config.json` holds the language servers, the theme name and the code font; `themes/` holds your own themes (see [docs/setup.md](docs/setup.md#configjson)), and `projects.json` holds the projects, the groups and what is open.
 
 Built with Rust, [GPUI](https://github.com/zed-industries/zed) through [GPUI Kit](https://github.com/longbridge/gpui-kit), and an embedded [Ghostty](https://ghostty.org) terminal (`gpui-libghostty`).
 

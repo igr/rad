@@ -1,11 +1,12 @@
-//! `config.json` in the config folder: language servers, theme colors and the commit message
-//! command.
+//! `config.json` in the config folder: language servers, the theme, the code font and the
+//! commit message command. Themes are JSON files: built-in ones, and more in `<config>/themes`.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::{Hsla, rgba};
+use gpui_libghostty::{TerminalColor, TerminalTheme};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -19,7 +20,9 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub struct AppConfig {
     pub schema_version: u32,
     pub language_servers: LanguageSettings,
-    pub theme: ThemeConfig,
+    /// The file name of the theme, without `.json`.
+    pub theme: String,
+    pub code_font: CodeFont,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_message: Option<MessageCommand>,
 }
@@ -29,7 +32,8 @@ impl Default for AppConfig {
         Self {
             schema_version: CONFIG_SCHEMA_VERSION,
             language_servers: LanguageSettings::default(),
-            theme: ThemeConfig::default(),
+            theme: DEFAULT_THEME.into(),
+            code_font: CodeFont::default(),
             commit_message: None,
         }
     }
@@ -48,24 +52,19 @@ pub struct CommitMessage(pub Option<MessageCommand>);
 
 impl gpui_kit::Global for CommitMessage {}
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ThemeConfig {
-    pub appearance: Appearance,
-    pub code_font: CodeFont,
-    pub light: Palette,
-    pub dark: Palette,
-}
+pub const DEFAULT_THEME: &str = "default-light";
 
-impl Default for ThemeConfig {
-    fn default() -> Self {
-        Self {
-            appearance: Appearance::System,
-            code_font: CodeFont::default(),
-            light: Palette::defaults(false),
-            dark: Palette::defaults(true),
-        }
-    }
-}
+/// The themes that RAD ships, by file name.
+pub const BUILT_IN_THEMES: [(&str, &str); 2] = [
+    (
+        "default-light",
+        include_str!("../assets/themes/default-light.json"),
+    ),
+    (
+        "default-dark",
+        include_str!("../assets/themes/default-dark.json"),
+    ),
+];
 
 const DEFAULT_CODE_FONT: &str = "Menlo";
 
@@ -82,60 +81,6 @@ impl Default for CodeFont {
         Self {
             family: DEFAULT_CODE_FONT.into(),
             size: 13.,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Appearance {
-    #[default]
-    System,
-    Light,
-    Dark,
-}
-
-/// Colors as `#rrggbb` or `#rrggbbaa`. `None`: the built-in default.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct Palette {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects_background: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects_active: Option<String>,
-    /// The mark (●) of an open project in the Projects bar.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub projects_open_mark: Option<String>,
-    /// File tree names of new (untracked or added) files.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_new: Option<String>,
-    /// File tree names of changed files.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_modified: Option<String>,
-    /// File tree names of files with a merge conflict.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_conflict: Option<String>,
-}
-
-impl Palette {
-    /// The built-in colors of the light or the dark appearance.
-    pub fn defaults(dark: bool) -> Self {
-        // Light: GitHub Primer's Git colors. Dark: JetBrains Darcula.
-        let [background, active, open_mark, new, modified, conflict] = if dark {
-            [
-                "#3C3F41", "#4B6EAF", "#629755", "#629755", "#6897BB", "#D5756C",
-            ]
-        } else {
-            [
-                "#f3f4f6", "#dbeafe", "#16a34a", "#1A7F37", "#0969DA", "#CF222E",
-            ]
-        };
-        Self {
-            projects_background: Some(background.into()),
-            projects_active: Some(active.into()),
-            projects_open_mark: Some(open_mark.into()),
-            git_new: Some(new.into()),
-            git_modified: Some(modified.into()),
-            git_conflict: Some(conflict.into()),
         }
     }
 }
@@ -278,7 +223,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
             LanguageSettings::default()
         }),
     };
-    let theme = theme_from(value.get("theme"), &mut notes.theme);
+    let (theme, code_font) = theme_and_font_from(value, &mut notes.theme);
     let mut off = |reason: String| {
         notes.commit_message = Some(format!(
             "config.json commit_message is invalid ({reason}); Generate is off."
@@ -297,67 +242,60 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
         theme,
+        code_font,
         commit_message,
     };
     (config, notes)
 }
 
-fn theme_from(value: Option<&Value>, notes: &mut Vec<String>) -> ThemeConfig {
-    let mut theme = ThemeConfig::default();
-    let Some(value) = value else {
-        return theme;
-    };
-    let Some(obj) = value.as_object() else {
-        notes.push("config.json theme is not an object; using the defaults.".into());
-        return theme;
-    };
-    if let Some(a) = obj.get("appearance") {
-        match serde_json::from_value::<Appearance>(a.clone()) {
-            Ok(a) => theme.appearance = a,
-            Err(_) => notes.push(format!(
-                "config.json theme.appearance: {a} is not \"system\", \"light\" or \"dark\"."
-            )),
+/// The theme name and the code font. An old `theme` object (with `appearance`, colors and
+/// `code_font`) picks the default theme of its appearance and keeps its code font.
+fn theme_and_font_from(value: &Value, notes: &mut Vec<String>) -> (String, CodeFont) {
+    let mut old_font = None;
+    let theme = match value.get("theme") {
+        None | Some(Value::Null) => DEFAULT_THEME.into(),
+        Some(Value::String(s)) => match theme_name(s) {
+            Some(name) => name,
+            None => {
+                notes.push(format!(
+                    "config.json theme: \"{s}\" is not a theme file name; using {DEFAULT_THEME}."
+                ));
+                DEFAULT_THEME.into()
+            }
+        },
+        Some(Value::Object(old)) => {
+            old_font = old.get("code_font");
+            match old.get("appearance").and_then(Value::as_str) {
+                Some("dark") => "default-dark".into(),
+                _ => DEFAULT_THEME.into(),
+            }
         }
-    }
-    match obj.get("code_font") {
-        None => {}
-        Some(Value::Object(f)) => theme.code_font = code_font_from(f, notes),
-        Some(other) => notes.push(format!(
-            "config.json theme.code_font: {other} is not an object; using the defaults."
-        )),
-    }
-    for (side, palette) in [("light", &mut theme.light), ("dark", &mut theme.dark)] {
-        match obj.get(side) {
-            None => {}
-            Some(Value::Object(p)) => *palette = palette_from(side, p, notes),
-            Some(other) => notes.push(format!(
-                "config.json theme.{side}: {other} is not an object; using the defaults."
-            )),
-        }
-    }
-    theme
-}
-
-fn palette_from(side: &str, p: &Map<String, Value>, notes: &mut Vec<String>) -> Palette {
-    let mut read = |key: &str| match p.get(key) {
-        None => None,
-        Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => Some(Some(s.clone())),
         Some(other) => {
             notes.push(format!(
-                "config.json theme.{side}.{key}: {other} is not a color; using the default."
+                "config.json theme: {other} is not a theme file name; using {DEFAULT_THEME}."
             ));
-            None
+            DEFAULT_THEME.into()
         }
     };
-    Palette {
-        projects_background: read("projects_background").flatten(),
-        projects_active: read("projects_active").flatten(),
-        projects_open_mark: read("projects_open_mark").flatten(),
-        git_new: read("git_new").flatten(),
-        git_modified: read("git_modified").flatten(),
-        git_conflict: read("git_conflict").flatten(),
-    }
+    let font = match value.get("code_font").or(old_font) {
+        None | Some(Value::Null) => CodeFont::default(),
+        Some(Value::Object(f)) => code_font_from(f, notes),
+        Some(other) => {
+            notes.push(format!(
+                "config.json code_font: {other} is not an object; using the defaults."
+            ));
+            CodeFont::default()
+        }
+    };
+    (theme, font)
+}
+
+/// `name` without `.json`, when it is a plain file name.
+fn theme_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    let name = name.strip_suffix(".json").unwrap_or(name);
+    let plain = !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\']);
+    plain.then(|| name.into())
 }
 
 fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
@@ -366,7 +304,7 @@ fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
         None | Some(Value::Null) => {}
         Some(Value::String(s)) if !s.trim().is_empty() => font.family = s.trim().into(),
         Some(other) => notes.push(format!(
-            "config.json theme.code_font.family: {other} is not a font name; using {}.",
+            "config.json code_font.family: {other} is not a font name; using {}.",
             font.family
         )),
     }
@@ -375,7 +313,7 @@ fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
         Some(v) => match v.as_f64().map(|s| s as f32) {
             Some(size) if (6.0..=72.0).contains(&size) => font.size = size,
             _ => notes.push(format!(
-                "config.json theme.code_font.size: {v} is not a size from 6 to 72; using {}.",
+                "config.json code_font.size: {v} is not a size from 6 to 72; using {}.",
                 font.size
             )),
         },
@@ -417,7 +355,7 @@ fn family_to_use(wanted: &str, installed: &[String]) -> (String, Option<String>)
         None => (
             DEFAULT_CODE_FONT.into(),
             Some(format!(
-                "config.json theme.code_font.family: \"{wanted}\" is not installed; using \
+                "config.json code_font.family: \"{wanted}\" is not installed; using \
                  {DEFAULT_CODE_FONT}. After you install a font, restart RAD."
             )),
         ),
@@ -428,104 +366,246 @@ fn legacy_servers(path: &Path) -> Option<LanguageSettings> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+/// RAD's own colors, from the `rad` object of a theme file.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colors {
     pub projects_background: Hsla,
     pub projects_active: Hsla,
     pub projects_open_mark: Hsla,
+    /// The side panels: Browse files and outline, the Review list, the Terminal sessions.
+    pub panel_background: Hsla,
     pub git_new: Hsla,
     pub git_modified: Hsla,
     pub git_conflict: Hsla,
 }
 
-/// The colors of one appearance. A bad value uses that key's default and gives a note.
-pub fn resolve(palette: &Palette, dark: bool) -> (Colors, Vec<String>) {
-    let defaults = Palette::defaults(dark);
-    let mut notes = Vec::new();
-    let mut color = |key: &str, value: Option<&String>, default: Option<&String>| {
-        let default = default.map(|d| parse_color(d).expect("valid default"));
-        match value.map(|v| parse_color(v)) {
-            Some(Ok(c)) => Some(c),
-            Some(Err(e)) => {
-                let side = if dark { "dark" } else { "light" };
-                notes.push(format!("config.json theme.{side}.{key}: {e}"));
-                default
-            }
-            None => default,
-        }
-    };
-    let projects_background = color(
-        "projects_background",
-        palette.projects_background.as_ref(),
-        defaults.projects_background.as_ref(),
-    );
-    let projects_active = color(
-        "projects_active",
-        palette.projects_active.as_ref(),
-        defaults.projects_active.as_ref(),
-    );
-    let projects_open_mark = color(
-        "projects_open_mark",
-        palette.projects_open_mark.as_ref(),
-        defaults.projects_open_mark.as_ref(),
-    );
-    let mut key = |key: &str, value: &Option<String>, default: &Option<String>| {
-        color(key, value.as_ref(), default.as_ref()).expect("default exists")
-    };
-    let git_new = key("git_new", &palette.git_new, &defaults.git_new);
-    let git_modified = key(
-        "git_modified",
-        &palette.git_modified,
-        &defaults.git_modified,
-    );
-    let git_conflict = key(
-        "git_conflict",
-        &palette.git_conflict,
-        &defaults.git_conflict,
-    );
-    let colors = Colors {
-        projects_background: projects_background.expect("default exists"),
-        projects_active: projects_active.expect("default exists"),
-        projects_open_mark: projects_open_mark.expect("default exists"),
-        git_new,
-        git_modified,
-        git_conflict,
-    };
-    (colors, notes)
+const COLOR_KEYS: [&str; 7] = [
+    "projects_background",
+    "projects_active",
+    "projects_open_mark",
+    "panel_background",
+    "git_new",
+    "git_modified",
+    "git_conflict",
+];
+
+pub fn themes_dir(dir: &Path) -> PathBuf {
+    dir.join("themes")
 }
 
-/// The theme the views draw with, built from `config.json`.
+/// The theme file names: the built-in ones, then the `.json` files in `<config>/themes`.
+pub fn theme_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = BUILT_IN_THEMES.iter().map(|(n, _)| n.to_string()).collect();
+    let mut own: Vec<String> = fs::read_dir(themes_dir(dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let stem = path.file_stem()?.to_str()?;
+            (path.extension()? == "json").then(|| stem.to_string())
+        })
+        .filter_map(|n| theme_name(&n))
+        .filter(|n| !names.contains(n))
+        .collect();
+    own.sort();
+    names.extend(own);
+    names
+}
+
+/// A theme file: a theme of the UI kit, with RAD's colors in its `rad` object.
 pub struct UiTheme {
-    pub appearance: Appearance,
-    pub light: Colors,
-    pub dark: Colors,
+    pub name: String,
+    /// The file text, to see a change.
+    pub source: String,
+    pub kit: std::rc::Rc<gpui_kit::component::ThemeConfig>,
+    pub colors: Colors,
+    /// The terminal colors; `None`: Ghostty's own.
+    pub terminal: Option<TerminalTheme>,
+    /// The theme file names that the View → Theme menu lists.
+    pub names: Vec<String>,
 }
 
 impl gpui_kit::Global for UiTheme {}
 
 impl UiTheme {
-    pub fn new(theme: &ThemeConfig) -> (Self, Vec<String>) {
-        let (light, mut notes) = resolve(&theme.light, false);
-        let (dark, dark_notes) = resolve(&theme.dark, true);
-        notes.extend(dark_notes);
-        let ui = Self {
-            appearance: theme.appearance,
-            light,
-            dark,
+    /// Reads `<config>/themes/<name>.json`, else the built-in theme `name`. A theme that is
+    /// missing or cannot be read uses the default theme and gives a note.
+    pub fn load(dir: &Path, name: &str) -> (Self, Vec<String>) {
+        let names = theme_names(dir);
+        let path = themes_dir(dir).join(format!("{name}.json"));
+        let source = match fs::read_to_string(&path) {
+            Ok(text) => Ok((text, tilde(&path))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => built_in(name)
+                .map(|t| (t.to_string(), format!("the theme {name}")))
+                .ok_or_else(|| {
+                    format!(
+                        "config.json theme: there is no theme \"{name}\" (no {}); using \
+                         {DEFAULT_THEME}.",
+                        tilde(&path)
+                    )
+                }),
+            Err(e) => Err(format!(
+                "Could not read {}: {e}; using {DEFAULT_THEME}.",
+                tilde(&path)
+            )),
         };
-        (ui, notes)
+        let parsed = source.and_then(|(text, label)| {
+            parse_theme(&text)
+                .map(|(parsed, notes)| (text, parsed, notes))
+                .map_err(|e| format!("{label} {e}; using {DEFAULT_THEME}."))
+        });
+        match parsed {
+            Ok((source, parsed, notes)) => {
+                let theme = Self::new(name, source, parsed, names);
+                (theme, notes)
+            }
+            Err(note) => {
+                let (mut theme, _) = Self::built_in(DEFAULT_THEME);
+                theme.names = names;
+                (theme, vec![note])
+            }
+        }
+    }
+
+    fn built_in(name: &str) -> (Self, Vec<String>) {
+        let source = built_in(name).expect("a built-in theme");
+        let (parsed, notes) = parse_theme(source).expect("built-in themes parse");
+        (Self::new(name, source.into(), parsed, Vec::new()), notes)
+    }
+
+    fn new(name: &str, source: String, parsed: ParsedTheme, names: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            source,
+            kit: std::rc::Rc::new(parsed.kit),
+            colors: parsed.colors,
+            terminal: parsed.terminal,
+            names,
+        }
     }
 }
 
-/// The colors of the current appearance.
-pub fn colors(cx: &gpui_kit::App) -> Colors {
-    use gpui_kit::component::ActiveTheme as _;
-    let theme = cx.global::<UiTheme>();
-    if cx.theme().is_dark() {
-        theme.dark
-    } else {
-        theme.light
+struct ParsedTheme {
+    kit: gpui_kit::component::ThemeConfig,
+    colors: Colors,
+    terminal: Option<TerminalTheme>,
+}
+
+fn built_in(name: &str) -> Option<&'static str> {
+    BUILT_IN_THEMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, t)| *t)
+}
+
+/// The UI kit's theme, RAD's colors and the terminal colors. A missing or bad color uses the one
+/// of the default theme of the same mode; a bad one gives a note.
+fn parse_theme(text: &str) -> Result<(ParsedTheme, Vec<String>), String> {
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| format!("is not valid JSON ({e})"))?;
+    if !value.is_object() {
+        return Err("is not a JSON object".into());
     }
+    let kit: gpui_kit::component::ThemeConfig =
+        serde_json::from_value(value.clone()).map_err(|e| format!("is not a theme ({e})"))?;
+    let defaults = if kit.mode.is_dark() {
+        default_colors("default-dark")
+    } else {
+        default_colors(DEFAULT_THEME)
+    };
+    let mut notes = Vec::new();
+    let rad = value.get("rad").and_then(Value::as_object);
+    let mut color = |i: usize| {
+        let key = COLOR_KEYS[i];
+        match rad.and_then(|r| r.get(key)) {
+            None | Some(Value::Null) => defaults[i],
+            Some(v) => match v
+                .as_str()
+                .ok_or_else(|| format!("{v} is not a color"))
+                .and_then(parse_color)
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    notes.push(format!("Theme {}: rad.{key}: {e}", kit.name));
+                    defaults[i]
+                }
+            },
+        }
+    };
+    let colors = Colors {
+        projects_background: color(0),
+        projects_active: color(1),
+        projects_open_mark: color(2),
+        panel_background: color(3),
+        git_new: color(4),
+        git_modified: color(5),
+        git_conflict: color(6),
+    };
+    let terminal = match rad.and_then(|r| r.get("terminal")) {
+        None | Some(Value::Null) => None,
+        Some(t) => terminal_colors(t)
+            .map_err(|e| {
+                notes.push(format!(
+                    "Theme {}: rad.terminal: {e}; the terminal uses its own colors.",
+                    kit.name
+                ))
+            })
+            .ok(),
+    };
+    let parsed = ParsedTheme {
+        kit,
+        colors,
+        terminal,
+    };
+    Ok((parsed, notes))
+}
+
+/// `background`, `foreground` and a `palette` of 16 colors, each `#rrggbb`.
+fn terminal_colors(value: &Value) -> Result<TerminalTheme, String> {
+    let color = |key: &str, v: Option<&Value>| {
+        let s = v
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("{key} is missing or not a color"))?;
+        let [r, g, b] = parse_rgb(s).map_err(|e| format!("{key}: {e}"))?;
+        Ok::<_, String>(TerminalColor::new(r, g, b))
+    };
+    let background = color("background", value.get("background"))?;
+    let foreground = color("foreground", value.get("foreground"))?;
+    let list = value
+        .get("palette")
+        .and_then(Value::as_array)
+        .filter(|p| p.len() == 16)
+        .ok_or("palette is not a list of 16 colors")?;
+    let mut palette = [TerminalColor::new(0, 0, 0); 16];
+    for (i, v) in list.iter().enumerate() {
+        palette[i] = color(&format!("palette[{i}]"), Some(v))?;
+    }
+    Ok(TerminalTheme::new(background, foreground, palette))
+}
+
+/// The `rad` colors of a built-in theme.
+fn default_colors(name: &str) -> [Hsla; 7] {
+    let value: Value = serde_json::from_str(built_in(name).expect("a built-in theme"))
+        .expect("built-in themes parse");
+    COLOR_KEYS.map(|key| {
+        let s = value["rad"][key]
+            .as_str()
+            .expect("built-in themes have every color");
+        parse_color(s).expect("built-in colors are valid")
+    })
+}
+
+/// The colors of the current theme.
+pub fn colors(cx: &gpui_kit::App) -> Colors {
+    cx.global::<UiTheme>().colors
+}
+
+/// Gives the theme to the UI kit: its colors, its syntax colors and its light or dark mode.
+pub fn apply_theme(theme: &UiTheme, cx: &mut gpui_kit::App) {
+    use gpui_kit::component::Theme;
+    let kit = theme.kit.clone();
+    Theme::update(cx, |t| t.apply_config(&kit));
 }
 
 /// Colors drawn over a file-tree row and over the Projects bar.
@@ -548,73 +628,33 @@ pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> Row
     }
 }
 
-/// Hover colors that RAD gives the kit's light theme: `[accent, hover]`. Ghost buttons and menu
-/// items hover in the accent; default buttons hover in `hover`. The kit's own colors hardly differ
-/// from RAD's backgrounds. (Darcula brings its own.)
-fn light_hover_colors() -> [&'static str; 2] {
-    ["#e5e5e5", "#d4d4d4"]
-}
-
-/// The kit's themes RAD uses: its light theme with visible hover colors, and Darcula as the dark
-/// theme. Later appearance changes use them too.
-pub fn install_kit_themes(cx: &mut gpui_kit::App) {
-    use gpui_kit::component::{Theme, ThemeConfig};
-    use std::rc::Rc;
-    let theme = Theme::global_mut(cx);
-    let [accent, hover] = light_hover_colors();
-    let mut light = (*theme.light_theme).clone();
-    light.colors.accent = Some(accent.into());
-    light.colors.secondary_hover = Some(hover.into());
-    light.colors.button_hover = Some(hover.into());
-    light.colors.button_secondary_hover = Some(hover.into());
-    theme.light_theme = Rc::new(light);
-    match serde_json::from_str::<ThemeConfig>(DARCULA) {
-        Ok(darcula) => theme.dark_theme = Rc::new(darcula),
-        Err(e) => log::error!("the Darcula theme does not parse: {e}"),
-    }
-    let mode = theme.mode;
-    Theme::change(mode, None, cx);
-}
-
-/// RAD's dark appearance: JetBrains' Darcula palette, as a theme of the UI kit.
-pub const DARCULA: &str = include_str!("../assets/themes/darcula.json");
-
-/// Sets `theme.appearance` in `config.json` and keeps everything else as written. Fails, without
-/// writing, when the file exists but RAD cannot read it.
-pub fn update_appearance(dir: &Path, appearance: Appearance) -> io::Result<()> {
+/// Sets `theme` in `config.json` and keeps everything else as written. The code font of an old
+/// `theme` object moves to `code_font`. Fails, without writing, when the file exists but RAD
+/// cannot read it.
+pub fn update_theme(dir: &Path, name: &str) -> io::Result<()> {
     let path = config_path(dir);
     let mut value = current_value(&path)?;
-    match value.get_mut("theme") {
-        Some(Value::Object(theme)) => {
-            theme.insert(
-                "appearance".into(),
-                serde_json::to_value(appearance).map_err(io::Error::other)?,
-            );
-        }
-        Some(_) => {
-            return Err(io::Error::other(format!(
-                "{} theme is not an object; it was not changed",
-                tilde(&path)
-            )));
-        }
-        None => value["theme"] = serde_json::json!({ "appearance": appearance }),
+    let old_font = value.get("theme").and_then(|t| t.get("code_font")).cloned();
+    if let Some(font) = old_font
+        && value.get("code_font").is_none()
+    {
+        value["code_font"] = font;
     }
+    value["theme"] = Value::String(name.into());
     let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
     write_atomic(&path, &json)
 }
 
-/// Follows the system, or fixes light or dark.
-pub fn apply_appearance(
-    appearance: Appearance,
-    window: Option<&mut gpui_kit::Window>,
-    cx: &mut gpui_kit::App,
-) {
-    use gpui_kit::component::{Theme, ThemeMode};
-    match appearance {
-        Appearance::System => Theme::sync_system_appearance(window, cx),
-        Appearance::Light => Theme::change(ThemeMode::Light, window, cx),
-        Appearance::Dark => Theme::change(ThemeMode::Dark, window, cx),
-    }
+/// Parses an opaque `#rrggbb`.
+fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
+    let hex = s
+        .strip_prefix('#')
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| format!("\"{s}\" is not a color; use #rrggbb"))?;
+    let [_, r, g, b] = u32::from_str_radix(hex, 16)
+        .map_err(|e| e.to_string())?
+        .to_be_bytes();
+    Ok([r, g, b])
 }
 
 /// Parses `#rrggbb` or `#rrggbbaa`.
@@ -638,6 +678,17 @@ mod tests {
 
     use super::*;
 
+    fn write_theme(dir: &Path, name: &str, text: &str) {
+        fs::create_dir_all(themes_dir(dir)).unwrap();
+        fs::write(themes_dir(dir).join(format!("{name}.json")), text).unwrap();
+    }
+
+    fn built_in_colors(name: &str) -> Colors {
+        let (theme, notes) = UiTheme::built_in(name);
+        assert!(notes.is_empty(), "{notes:?}");
+        theme.colors
+    }
+
     #[test]
     fn missing_config_is_written_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
@@ -647,8 +698,8 @@ mod tests {
         let written = from_value(&read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap());
         assert_eq!(written, (AppConfig::default(), Notes::default()));
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
-        assert!(text.contains("\"projects_active\": \"#dbeafe\""), "{text}");
-        assert!(text.contains("\"appearance\": \"system\""), "{text}");
+        assert!(text.contains("\"theme\": \"default-light\""), "{text}");
+        assert!(!text.contains("projects_active"), "{text}");
     }
 
     #[test]
@@ -665,7 +716,7 @@ mod tests {
         assert_eq!(notes, Notes::default());
         assert_eq!(config.language_servers.java.command, "/opt/jdtls");
         assert_eq!(config.language_servers.kotlin.command, "kls");
-        assert_eq!(config.theme, ThemeConfig::default());
+        assert_eq!(config.theme, DEFAULT_THEME);
         assert!(config_path(&new).exists());
         assert!(old.join("language-settings.json").exists());
     }
@@ -683,6 +734,7 @@ mod tests {
                     .is_some_and(|n| n.contains("without changing it"))
             );
             assert!(update_language_servers(dir.path(), |s| s.java.command = "x".into()).is_err());
+            assert!(update_theme(dir.path(), "default-dark").is_err());
             assert_eq!(fs::read(config_path(dir.path())).unwrap(), bad);
         }
     }
@@ -692,18 +744,201 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
             config_path(dir.path()),
-            r##"{"schema_version":1,"theme":{"appearance":"dark","light":{"projects_active":"#ff0000"}}}"##,
+            r#"{"schema_version":1,"theme":"default-dark"}"#,
         )
         .unwrap();
         update_language_servers(dir.path(), |s| s.java.command = "/opt/jdtls".into()).unwrap();
         let (config, _) = load(dir.path(), dir.path());
         assert_eq!(config.language_servers.java.command, "/opt/jdtls");
-        assert_eq!(config.theme.appearance, Appearance::Dark);
-        assert_eq!(
-            config.theme.light.projects_active.as_deref(),
-            Some("#ff0000")
+        assert_eq!(config.theme, "default-dark");
+    }
+
+    #[test]
+    fn the_theme_is_a_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        for (theme, name) in [
+            ("default-dark", "default-dark"),
+            (" default-dark.json ", "default-dark"),
+            ("mine", "mine"),
+        ] {
+            let file = serde_json::json!({ "theme": theme }).to_string();
+            fs::write(config_path(dir.path()), file).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            assert_eq!(notes, Notes::default(), "{theme}");
+            assert_eq!(config.theme, name, "{theme}");
+        }
+        for bad in [r#""../x""#, r#""""#, "7", r#"["default-dark"]"#] {
+            fs::write(config_path(dir.path()), format!(r#"{{"theme":{bad}}}"#)).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            assert_eq!(config.theme, DEFAULT_THEME, "{bad}");
+            assert_eq!(notes.theme.len(), 1, "{bad}: {:?}", notes.theme);
+        }
+    }
+
+    #[test]
+    fn an_old_theme_object_picks_the_default_theme_of_its_appearance() {
+        let dir = tempfile::tempdir().unwrap();
+        for (appearance, name) in [
+            ("dark", "default-dark"),
+            ("light", "default-light"),
+            ("system", "default-light"),
+        ] {
+            let file = format!(
+                r##"{{"theme":{{"appearance":"{appearance}","code_font":{{"family":"Fira Code"}},
+                    "light":{{"projects_active":"#ff0000","file_list_stripe":false}},
+                    "dark":{{"git_new":7}}}}}}"##
+            );
+            fs::write(config_path(dir.path()), file).unwrap();
+            let (config, notes) = load(dir.path(), dir.path());
+            assert_eq!(notes, Notes::default(), "{appearance}");
+            assert_eq!(config.theme, name, "{appearance}");
+            assert_eq!(config.code_font.family, "Fira Code", "{appearance}");
+        }
+    }
+
+    #[test]
+    fn choosing_a_theme_changes_only_the_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"kls","args":["-X"]}},"theme":{"appearance":"system","code_font":{"family":"Fira Code"},"dark":{"git_new":"#00ff00"}}}"##,
+        )
+        .unwrap();
+        update_theme(dir.path(), "default-dark").unwrap();
+        let raw: Value =
+            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(raw["theme"], "default-dark");
+        assert_eq!(raw["code_font"]["family"], "Fira Code");
+        assert_eq!(raw["$comment"], "mine");
+        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-X");
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes, Notes::default());
+        assert_eq!(config.code_font.family, "Fira Code");
+        update_theme(dir.path(), "default-light").unwrap();
+        let (config, _) = load(dir.path(), dir.path());
+        assert_eq!(config.theme, "default-light");
+    }
+
+    #[test]
+    fn a_wrong_type_in_theme_keeps_the_language_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r#"{"language_servers":{"kotlin":{"command":"/my/kls"}},"theme":7}"#,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path(), dir.path());
+        assert_eq!(notes.file, None);
+        assert_eq!(notes.language_servers, None);
+        assert_eq!(config.language_servers.kotlin.command, "/my/kls");
+        assert_eq!(config.theme, DEFAULT_THEME);
+        assert!(notes.theme.iter().any(|n| n.contains("theme")), "{notes:?}");
+    }
+
+    #[test]
+    fn saving_server_fields_keeps_args_and_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"old","args":["-Xmx4G"]}},
+                "theme":"mine"}"##,
+        )
+        .unwrap();
+        let saved =
+            update_language_servers(dir.path(), |s| s.kotlin.command = "new".into()).unwrap();
+        assert_eq!(saved.kotlin.command, "new");
+        assert_eq!(saved.kotlin.args, ["-Xmx4G"]);
+        let raw: Value =
+            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(raw["$comment"], "mine");
+        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-Xmx4G");
+        assert_eq!(raw["theme"], "mine");
+    }
+
+    #[test]
+    fn the_built_in_themes_parse_and_have_their_mode() {
+        for (name, dark) in [("default-light", false), ("default-dark", true)] {
+            let dir = tempfile::tempdir().unwrap();
+            let (theme, notes) = UiTheme::load(dir.path(), name);
+            assert!(notes.is_empty(), "{notes:?}");
+            assert_eq!(theme.name, name);
+            assert_eq!(theme.kit.mode.is_dark(), dark, "{name}");
+            assert!(theme.kit.highlight.is_some(), "{name} has syntax colors");
+            let raw: Value = serde_json::from_str(&theme.source).unwrap();
+            for key in COLOR_KEYS {
+                assert!(raw["rad"][key].is_string(), "{name}: {key}");
+            }
+        }
+    }
+
+    #[test]
+    fn theme_files_in_the_config_folder_are_listed_and_win() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(theme_names(dir.path()), ["default-light", "default-dark"]);
+        write_theme(dir.path(), "zebra", r#"{"name":"Zebra","mode":"dark"}"#);
+        write_theme(dir.path(), "apple", r#"{"name":"Apple"}"#);
+        write_theme(
+            dir.path(),
+            "default-dark",
+            r##"{"name":"Mine","mode":"dark","rad":{"git_new":"#00ff00"}}"##,
         );
-        assert_eq!(config.theme.light.projects_background, None);
+        fs::write(themes_dir(dir.path()).join("notes.txt"), "x").unwrap();
+        assert_eq!(
+            theme_names(dir.path()),
+            ["default-light", "default-dark", "apple", "zebra"]
+        );
+        let (theme, notes) = UiTheme::load(dir.path(), "default-dark");
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(theme.kit.name.as_ref(), "Mine");
+        assert_eq!(theme.colors.git_new, parse_color("#00ff00").unwrap());
+        let dark = built_in_colors("default-dark");
+        assert_eq!(theme.colors.git_modified, dark.git_modified);
+        let (zebra, _) = UiTheme::load(dir.path(), "zebra");
+        assert_eq!(zebra.colors, dark);
+        let (apple, _) = UiTheme::load(dir.path(), "apple");
+        assert_eq!(apple.colors, built_in_colors("default-light"));
+        assert_eq!(apple.names.len(), 4);
+    }
+
+    #[test]
+    fn a_missing_or_broken_theme_uses_the_default_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        write_theme(dir.path(), "broken", "{ not json");
+        write_theme(dir.path(), "list", "[]");
+        for (name, text) in [
+            ("nope", "no theme \"nope\""),
+            ("broken", "is not valid JSON"),
+            ("list", "is not a JSON object"),
+        ] {
+            let (theme, notes) = UiTheme::load(dir.path(), name);
+            assert_eq!(theme.name, DEFAULT_THEME, "{name}");
+            assert_eq!(theme.colors, built_in_colors(DEFAULT_THEME), "{name}");
+            assert_eq!(notes.len(), 1, "{name}: {notes:?}");
+            assert!(notes[0].contains(text), "{name}: {notes:?}");
+            assert_eq!(theme.names.len(), 4, "{name}");
+        }
+    }
+
+    #[test]
+    fn bad_theme_colors_fall_back_per_key() {
+        let dir = tempfile::tempdir().unwrap();
+        write_theme(
+            dir.path(),
+            "mine",
+            r##"{"name":"Mine","rad":{"projects_background":"#zzzzzz","git_new":7,"projects_active":"#ff000080","git_conflict":null}}"##,
+        );
+        let (theme, notes) = UiTheme::load(dir.path(), "mine");
+        let light = built_in_colors("default-light");
+        assert_eq!(theme.colors.projects_background, light.projects_background);
+        assert_eq!(theme.colors.git_new, light.git_new);
+        assert_eq!(theme.colors.git_conflict, light.git_conflict);
+        assert_eq!(
+            theme.colors.projects_active,
+            parse_color("#ff000080").unwrap()
+        );
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("projects_background"), "{notes:?}");
+        assert!(notes[1].contains("git_new"), "{notes:?}");
     }
 
     /// `top` painted over the opaque `bottom`.
@@ -725,244 +960,260 @@ mod tests {
             .any(|d| d.abs() >= 0.03)
     }
 
+    fn theme_color(name: &str, key: &str) -> Hsla {
+        let raw: Value = serde_json::from_str(built_in(name).unwrap()).unwrap();
+        parse_color(raw["colors"][key].as_str().unwrap()).unwrap()
+    }
+
+    /// The UI kit's theme after it applied a built-in theme.
+    fn kit_theme(name: &str) -> gpui_kit::component::Theme {
+        let (theme, notes) = UiTheme::built_in(name);
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut kit = gpui_kit::component::Theme::default();
+        kit.apply_config(&theme.kit);
+        kit
+    }
+
+    fn rgb(c: TerminalColor) -> Hsla {
+        rgba(u32::from_be_bytes([c.r, c.g, c.b, 0xff])).into()
+    }
+
     #[test]
-    fn selection_and_hover_stay_visible_on_file_rows_and_the_projects_bar() {
-        use gpui_kit::component::ThemeColor;
-        for (kit, dark) in [(ThemeColor::light(), false), (ThemeColor::dark(), true)] {
-            let (colors, _) = resolve(&Palette::defaults(dark), dark);
+    fn selection_and_hover_stay_visible_on_side_panels_and_the_projects_bar() {
+        for name in ["default-light", "default-dark"] {
+            let kit = kit_theme(name);
+            let colors = built_in_colors(name);
             let rows = row_colors(&kit, &colors);
-            let row = gpui_kit::Rgba::from(kit.background);
-            assert!(visible_on(rows.selected, row), "selection, dark={dark}");
-            assert!(visible_on(rows.hover, row), "hover, dark={dark}");
+            let panel = gpui_kit::Rgba::from(colors.panel_background);
+            assert!(visible_on(rows.selected, panel), "selection, {name}");
+            assert!(visible_on(rows.hover, panel), "hover, {name}");
+            // Review and Terminal rows select in the accent.
+            assert!(visible_on(kit.accent, panel), "selected row, {name}");
             let bar = gpui_kit::Rgba::from(colors.projects_background);
             assert!(
                 visible_on(colors.projects_active, bar),
-                "active project, dark={dark}"
+                "active project, {name}"
             );
             assert!(
                 visible_on(rows.projects_hover, bar),
-                "project hover, dark={dark}"
+                "project hover, {name}"
             );
         }
     }
 
     #[test]
-    fn open_projects_get_a_green_mark_that_the_theme_can_change() {
-        for dark in [false, true] {
-            let (colors, notes) = resolve(&Palette::defaults(dark), dark);
-            assert!(notes.is_empty(), "{notes:?}");
+    fn the_dark_center_is_darker_than_the_panels_around_it() {
+        let kit = kit_theme("default-dark");
+        let colors = built_in_colors("default-dark");
+        let (theme, _) = UiTheme::built_in("default-dark");
+        // The editor, the diff (on the kit's background) and the terminal.
+        let center = kit.highlight_theme.style.editor_background.unwrap();
+        assert_eq!(kit.background, center);
+        assert_eq!(rgb(theme.terminal.unwrap().background), center);
+        for (name, around) in [
+            ("side panels", colors.panel_background),
+            ("Projects bar", colors.projects_background),
+            ("title bar", kit.title_bar),
+        ] {
+            assert!(
+                around.l - center.l >= 0.04,
+                "{name}: {around:?} vs {center:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn open_projects_get_a_green_mark() {
+        for name in ["default-light", "default-dark"] {
+            let colors = built_in_colors(name);
             let mark = colors.projects_open_mark;
             assert!(
                 (0.25..0.45).contains(&mark.h),
-                "green hue, dark={dark}: {mark:?}"
+                "green hue, {name}: {mark:?}"
             );
             let bar = gpui_kit::Rgba::from(colors.projects_background);
-            assert!(visible_on(mark, bar), "visible on the bar, dark={dark}");
+            assert!(visible_on(mark, bar), "visible on the bar, {name}");
         }
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"theme":{"light":{"projects_open_mark":"#ff0000"}}}"##,
-        )
-        .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
-        assert_eq!(notes, Notes::default());
-        let (light, _) = resolve(&config.theme.light, false);
-        assert_eq!(light.projects_open_mark, parse_color("#ff0000").unwrap());
     }
 
     #[test]
     fn buttons_and_menus_get_a_visible_hover() {
         let bg = |s: &str| gpui_kit::Rgba::from(parse_color(s).unwrap());
-        let [accent, hover] = light_hover_colors();
+        let accent = theme_color("default-light", "accent.background");
         // Light: the window, and the Projects bar.
         for base in ["#ffffff", "#f3f4f6"] {
-            assert!(
-                visible_on(parse_color(accent).unwrap(), bg(base)),
-                "light ghost on {base}"
-            );
+            assert!(visible_on(accent, bg(base)), "light ghost on {base}");
         }
         // A default button's own color (the kit's neutral-200).
-        assert!(
-            visible_on(parse_color(hover).unwrap(), bg("#e5e5e5")),
-            "light default"
-        );
+        for key in [
+            "button.hover.background",
+            "secondary.hover.background",
+            "button.secondary.hover.background",
+        ] {
+            let hover = theme_color("default-light", key);
+            assert!(visible_on(hover, bg("#e5e5e5")), "light {key}");
+        }
+        // Dark: a ghost button hovers in the accent at half strength, on panels and the center.
+        let ghost = theme_color("default-dark", "accent.background").opacity(0.5);
+        for base in ["#26282C", "#191A1C"] {
+            assert!(visible_on(ghost, bg(base)), "dark ghost hover on {base}");
+        }
     }
 
     #[test]
-    fn git_colors_are_green_blue_and_red_and_the_theme_can_change() {
+    fn git_colors_are_green_blue_and_red() {
         let hue = |c: Hsla| c.h * 360.;
-        for (dark, list) in [(false, "#ffffff"), (true, "#2b2b2b")] {
-            let (c, notes) = resolve(&Palette::defaults(dark), dark);
-            assert!(notes.is_empty(), "{notes:?}");
-            let bg = gpui_kit::Rgba::from(parse_color(list).unwrap());
+        for name in ["default-light", "default-dark"] {
+            let c = built_in_colors(name);
+            let bg = gpui_kit::Rgba::from(c.panel_background);
             assert!(
                 (90.0..150.0).contains(&hue(c.git_new)),
-                "new is green, dark={dark}"
+                "new is green, {name}"
             );
             assert!(
                 (190.0..230.0).contains(&hue(c.git_modified)),
-                "modified is blue, dark={dark}"
+                "modified is blue, {name}"
             );
             assert!(
                 hue(c.git_conflict) < 15. || hue(c.git_conflict) > 345.,
-                "conflict is red"
+                "conflict is red, {name}"
             );
-            for (name, color) in [
+            for (key, color) in [
                 ("new", c.git_new),
                 ("modified", c.git_modified),
                 ("conflict", c.git_conflict),
             ] {
                 assert!(
                     visible_on(color, bg),
-                    "{name} visible on the file list, dark={dark}"
+                    "{key} visible on the file tree, {name}"
                 );
             }
         }
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"theme":{"dark":{"git_modified":"#ff00ff"}}}"##,
-        )
-        .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
-        assert_eq!(notes, Notes::default());
-        let (dark, _) = resolve(&config.theme.dark, true);
-        assert_eq!(dark.git_modified, parse_color("#ff00ff").unwrap());
     }
 
     #[test]
-    fn darcula_is_the_dark_theme() {
-        let config: gpui_kit::component::ThemeConfig = serde_json::from_str(DARCULA).unwrap();
-        assert_eq!(config.name.as_ref(), "Darcula");
-        let raw: serde_json::Value = serde_json::from_str(DARCULA).unwrap();
+    fn default_dark_follows_intellij_islands_dark() {
+        let raw: Value = serde_json::from_str(built_in("default-dark").unwrap()).unwrap();
         assert_eq!(raw["mode"], "dark");
-        // JetBrains' Darcula: panels, content, text, keywords and strings.
-        assert_eq!(raw["colors"]["background"], "#2B2B2B");
-        assert_eq!(raw["colors"]["title_bar.background"], "#3C3F41");
-        assert_eq!(raw["colors"]["foreground"], "#BBBBBB");
-        assert_eq!(raw["highlight"]["editor.background"], "#2B2B2B");
-        assert_eq!(raw["highlight"]["editor.foreground"], "#A9B7C6");
-        assert_eq!(raw["highlight"]["syntax"]["keyword"]["color"], "#CC7832");
-        assert_eq!(raw["highlight"]["syntax"]["string"]["color"], "#6A8759");
-        // A ghost button hovers in the accent at half strength: visible on panels and content.
-        let ghost = parse_color(raw["colors"]["accent.background"].as_str().unwrap())
-            .unwrap()
-            .opacity(0.5);
-        for base in ["#3C3F41", "#2B2B2B"] {
-            let bg = gpui_kit::Rgba::from(parse_color(base).unwrap());
-            assert!(visible_on(ghost, bg), "ghost hover on {base}");
+        // JetBrains' Islands Dark: islands, the main window, text and the brand blue.
+        assert_eq!(raw["colors"]["background"], "#191A1C");
+        assert_eq!(raw["colors"]["title_bar.background"], "#26282C");
+        assert_eq!(raw["colors"]["foreground"], "#D1D3D9");
+        assert_eq!(raw["colors"]["primary.background"], "#3871E1");
+        assert_eq!(raw["rad"]["panel_background"], "#26282C");
+        // Its editor scheme.
+        assert_eq!(raw["highlight"]["editor.background"], "#191A1C");
+        assert_eq!(raw["highlight"]["editor.foreground"], "#BCBEC4");
+        for (token, color) in [
+            ("keyword", "#CF8E6D"),
+            ("string", "#6AAB73"),
+            ("number", "#2AACB8"),
+            ("function", "#56A8F5"),
+            ("comment", "#7A7E85"),
+            ("attribute", "#B3AE60"),
+        ] {
+            assert_eq!(raw["highlight"]["syntax"][token]["color"], color, "{token}");
         }
     }
 
     #[test]
-    fn update_appearance_changes_only_the_appearance() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"kls","args":["-X"]}},"theme":{"appearance":"system","dark":{"git_new":"#00ff00"}}}"##,
-        )
-        .unwrap();
-        update_appearance(dir.path(), Appearance::Dark).unwrap();
-        let raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
-        assert_eq!(raw["theme"]["appearance"], "dark");
-        assert_eq!(raw["theme"]["dark"]["git_new"], "#00ff00");
-        assert_eq!(raw["$comment"], "mine");
-        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-X");
-        let bad = b"{ not json";
-        fs::write(config_path(dir.path()), bad).unwrap();
-        assert!(update_appearance(dir.path(), Appearance::Light).is_err());
-        assert_eq!(fs::read(config_path(dir.path())).unwrap(), bad);
+    fn built_in_themes_use_only_keys_the_kit_knows() {
+        for (name, text) in BUILT_IN_THEMES {
+            let raw: Value = serde_json::from_str(text).unwrap();
+            let kit: gpui_kit::component::ThemeConfig = serde_json::from_str(text).unwrap();
+            let known = serde_json::to_value(&kit).unwrap();
+            for section in ["colors", "highlight"] {
+                for key in raw[section].as_object().unwrap().keys() {
+                    assert!(known[section].get(key).is_some(), "{name}: {section}.{key}");
+                }
+            }
+            for key in raw["highlight"]["syntax"].as_object().unwrap().keys() {
+                assert!(
+                    known["highlight"]["syntax"].get(key).is_some(),
+                    "{name}: highlight.syntax.{key}"
+                );
+            }
+        }
     }
 
     #[test]
-    fn a_wrong_type_in_theme_keeps_the_language_servers() {
+    fn terminal_colors_come_from_the_theme() {
+        let (dark, _) = UiTheme::built_in("default-dark");
+        let terminal = dark.terminal.expect("default-dark has terminal colors");
+        assert_eq!(terminal.background, TerminalColor::new(0x19, 0x1A, 0x1C));
+        assert_eq!(terminal.foreground, TerminalColor::new(0xBC, 0xBE, 0xC4));
+        assert_eq!(terminal.palette[1], TerminalColor::new(0xF0, 0x52, 0x4F));
+        let (light, _) = UiTheme::built_in("default-light");
+        assert_eq!(light.terminal, None, "Ghostty's own colors");
+
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"language_servers":{"kotlin":{"command":"/my/kls"}},
-                "theme":{"appearance":"Dark","light":{"projects_active":"#ff0000","projects_background":7}}}"##,
-        )
-        .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
-        assert_eq!(notes.file, None);
-        assert_eq!(notes.language_servers, None);
-        assert_eq!(config.language_servers.kotlin.command, "/my/kls");
-        assert_eq!(config.theme.appearance, Appearance::System);
-        assert_eq!(
-            config.theme.light.projects_active.as_deref(),
-            Some("#ff0000")
+        let palette = |n: usize, last: &str| {
+            let mut p = vec!["\"#000000\""; n];
+            if let Some(l) = p.last_mut() {
+                *l = last;
+            }
+            p.join(",")
+        };
+        let ok = format!(
+            r##"{{"background":"#101010","foreground":"#eeeeee","palette":[{}]}}"##,
+            palette(16, "\"#ffffff\"")
         );
-        assert_eq!(config.theme.light.projects_background, None);
-        let all = notes.theme.join("\n");
-        for key in ["appearance", "projects_background"] {
-            assert!(all.contains(key), "{key} missing in: {all}");
+        write_theme(
+            dir.path(),
+            "mine",
+            &format!(r#"{{"name":"Mine","mode":"dark","rad":{{"terminal":{ok}}}}}"#),
+        );
+        let (mine, notes) = UiTheme::load(dir.path(), "mine");
+        assert!(notes.is_empty(), "{notes:?}");
+        let t = mine.terminal.unwrap();
+        assert_eq!(t.background, TerminalColor::new(0x10, 0x10, 0x10));
+        assert_eq!(t.palette[15], TerminalColor::new(0xff, 0xff, 0xff));
+        for (terminal, problem) in [
+            (
+                format!(
+                    r##"{{"foreground":"#eeeeee","palette":[{}]}}"##,
+                    palette(16, "\"#000000\"")
+                ),
+                "background",
+            ),
+            (
+                format!(
+                    r##"{{"background":"#12345","foreground":"#eeeeee","palette":[{}]}}"##,
+                    palette(16, "\"#000000\"")
+                ),
+                "background",
+            ),
+            (
+                format!(
+                    r##"{{"background":"#101010","foreground":"#eeeeee","palette":[{}]}}"##,
+                    palette(15, "\"#000000\"")
+                ),
+                "palette",
+            ),
+            (
+                format!(
+                    r##"{{"background":"#101010","foreground":"#eeeeee","palette":[{}]}}"##,
+                    palette(16, "\"#00000080\"")
+                ),
+                "palette[15]",
+            ),
+            ("7".to_string(), "background"),
+        ] {
+            write_theme(
+                dir.path(),
+                "bad",
+                &format!(r#"{{"name":"Bad","rad":{{"terminal":{terminal}}}}}"#),
+            );
+            let (bad, notes) = UiTheme::load(dir.path(), "bad");
+            assert_eq!(bad.terminal, None, "{terminal}");
+            assert_eq!(notes.len(), 1, "{terminal}: {notes:?}");
+            assert!(notes[0].contains(problem), "{terminal}: {notes:?}");
+            assert_eq!(bad.colors, built_in_colors("default-light"), "{terminal}");
         }
     }
 
     #[test]
-    fn old_file_list_stripe_entries_are_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"theme":{"light":{"file_list_stripe":false},"dark":{"file_list_stripe":"#ffffff0d"}}}"##,
-        )
-        .unwrap();
-        let (_, notes) = load(dir.path(), dir.path());
-        assert_eq!(notes, Notes::default());
-    }
-
-    #[test]
-    fn saving_server_fields_keeps_args_and_the_rest_of_the_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r##"{"$comment":"mine","language_servers":{"kotlin":{"command":"old","args":["-Xmx4G"]}},
-                "theme":{"light":{"projects_active":false}}}"##,
-        )
-        .unwrap();
-        let saved =
-            update_language_servers(dir.path(), |s| s.kotlin.command = "new".into()).unwrap();
-        assert_eq!(saved.kotlin.command, "new");
-        assert_eq!(saved.kotlin.args, ["-Xmx4G"]);
-        let raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(config_path(dir.path())).unwrap()).unwrap();
-        assert_eq!(raw["$comment"], "mine");
-        assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-Xmx4G");
-        assert_eq!(raw["theme"]["light"]["projects_active"], false);
-    }
-
-    #[test]
-    fn bad_colors_fall_back_per_key() {
-        let color = |s: &str| parse_color(s).unwrap();
-        let p = Palette {
-            projects_background: Some("#zzzzzz".into()),
-            projects_active: None,
-            projects_open_mark: None,
-            git_new: None,
-            git_modified: None,
-            git_conflict: None,
-        };
-        let (c, notes) = resolve(&p, false);
-        assert_eq!(c.projects_background, color("#f3f4f6"));
-        assert_eq!(c.projects_active, color("#dbeafe"));
-        assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("projects_background"), "{notes:?}");
-
-        let (c, notes) = resolve(&Palette::default(), true);
-        assert!(notes.is_empty());
-        assert_eq!(c.projects_active, color("#4B6EAF"));
-
-        let mine = Palette {
-            projects_active: Some("#ff000080".into()),
-            ..Palette::default()
-        };
-        assert_eq!(resolve(&mine, true).0.projects_active, color("#ff000080"));
-    }
-
-    #[test]
-    fn the_code_font_comes_from_the_theme() {
+    fn the_code_font_is_read_from_config() {
         let menlo = CodeFont {
             family: "Menlo".into(),
             size: 13.,
@@ -970,12 +1221,12 @@ mod tests {
         assert_eq!(CodeFont::default(), menlo);
         let dir = tempfile::tempdir().unwrap();
         let (config, _) = load(dir.path(), dir.path());
-        assert_eq!(config.theme.code_font, menlo);
+        assert_eq!(config.code_font, menlo);
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
         assert!(text.contains("\"family\": \"Menlo\""), "{text}");
         fs::write(
             config_path(dir.path()),
-            r#"{"theme":{"code_font":{"family":" JetBrains Mono ","size":14.5}}}"#,
+            r#"{"code_font":{"family":" JetBrains Mono ","size":14.5}}"#,
         )
         .unwrap();
         let (config, notes) = load(dir.path(), dir.path());
@@ -984,7 +1235,7 @@ mod tests {
             family: "JetBrains Mono".into(),
             size: 14.5,
         };
-        assert_eq!(config.theme.code_font, mine);
+        assert_eq!(config.code_font, mine);
     }
 
     #[test]
@@ -1004,14 +1255,14 @@ mod tests {
             (r#"{"family":7,"size":4}"#, "Menlo", &["family", "size"][..]),
             (r#""Menlo""#, "Menlo", &["code_font"][..]),
         ] {
-            let file = format!(r#"{{"theme":{{"code_font":{json}}}}}"#);
+            let file = format!(r#"{{"code_font":{json}}}"#);
             fs::write(config_path(dir.path()), file).unwrap();
             let (config, notes) = load(dir.path(), dir.path());
             let font = CodeFont {
                 family: family.into(),
                 size: 13.,
             };
-            assert_eq!(config.theme.code_font, font, "{json}");
+            assert_eq!(config.code_font, font, "{json}");
             assert_eq!(notes.theme.len(), keys.len(), "{json}: {:?}", notes.theme);
             for key in keys {
                 assert!(

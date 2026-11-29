@@ -17,17 +17,13 @@ fn main() {
             gpui_kit::init(cx);
             // First: turns an old language-settings.json into config.json before anyone reads it.
             // Notes about the file appear when the window becomes active and reloads it.
-            let (config, _) = config::load(
-                &projects::persistence::config_dir(),
-                &projects::persistence::data_dir(),
-            );
+            let dir = projects::persistence::config_dir();
+            let (config, _) = config::load(&dir, &projects::persistence::data_dir());
             cx.set_global(config::CommitMessage(config.commit_message.clone()));
-            let (theme, _) = config::UiTheme::new(&config.theme);
-            let appearance = theme.appearance;
+            let (theme, _) = config::UiTheme::load(&dir, &config.theme);
+            config::apply_theme(&theme, cx);
             cx.set_global(theme);
-            config::apply_appearance(appearance, None, cx);
-            config::install_kit_themes(cx);
-            config::apply_code_font(&config.theme.code_font, cx);
+            config::apply_code_font(&config.code_font, cx);
             app::init(cx);
             app::open_main_window(cx);
             cx.on_app_quit(|_| {

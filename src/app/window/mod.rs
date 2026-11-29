@@ -21,7 +21,7 @@ const TITLE_ICON_BUTTON: Pixels = px(24.);
 use super::settings::{LanguageSettingsView, LaunchSettingsView};
 use super::*;
 use crate::browse::BrowseView;
-use crate::config::{Appearance, UiTheme};
+use crate::config::UiTheme;
 use crate::projects::model::{ProjectId, ViewKind, group_name};
 use crate::projects::session::{Discovery, Session, SessionEvent};
 use crate::review::view::ReviewView;
@@ -49,39 +49,48 @@ impl RadWindow {
         cx.notify();
     }
 
-    /// View → Appearance: applies the choice and saves it in `config.json`.
-    fn set_appearance(
-        &mut self,
-        appearance: Appearance,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// View → Theme: applies the theme and saves its name in `config.json`.
+    fn set_theme(&mut self, action: &SetTheme, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.session.read(cx).config_dir.clone();
-        if let Err(e) = crate::config::update_appearance(&dir, appearance) {
-            window.push_notification(format!("Could not save the appearance: {e}"), cx);
+        if let Err(e) = crate::config::update_theme(&dir, &action.name) {
+            window.push_notification(format!("Could not save the theme: {e}"), cx);
         }
-        cx.global_mut::<UiTheme>().appearance = appearance;
-        crate::config::apply_appearance(appearance, Some(window), cx);
-        crate::app::set_menus(appearance, cx);
+        let (theme, notes) = UiTheme::load(&dir, &action.name);
+        for n in notes {
+            window.push_notification(n, cx);
+        }
+        self.use_theme(theme, cx);
         window.refresh();
+    }
+
+    /// Applies `theme` when it differs from the current one, and lists the themes in the menu.
+    fn use_theme(&mut self, theme: UiTheme, cx: &mut Context<Self>) {
+        let current = cx.global::<UiTheme>();
+        let menus = current.name != theme.name || current.names != theme.names;
+        let changed = current.name != theme.name || current.source != theme.source;
+        let terminal = (current.terminal != theme.terminal).then_some(theme.terminal);
+        if changed {
+            crate::config::apply_theme(&theme, cx);
+        }
+        if let Some(colors) = terminal {
+            self.terminal.update(cx, |t, cx| t.apply_theme(colors, cx));
+        }
+        cx.set_global(theme);
+        if menus {
+            crate::app::set_menus(cx);
+        }
     }
 
     /// Reads config.json again, so a hand edit applies when the window becomes active.
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.session.read(cx).config_dir.clone();
         let (config, loaded) = crate::config::load(&dir, &dir);
-        let (theme, colors) = UiTheme::new(&config.theme);
+        let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         let mut notes = loaded.all();
-        notes.extend(colors);
-        notes.extend(crate::config::apply_code_font(&config.theme.code_font, cx));
-        let appearance = theme.appearance;
-        let changed = cx.global::<UiTheme>().appearance != appearance;
-        cx.set_global(theme);
-        if changed {
-            crate::config::apply_appearance(appearance, Some(window), cx);
-            crate::app::set_menus(appearance, cx);
-        }
+        notes.extend(theme_notes);
+        self.use_theme(theme, cx);
+        notes.extend(crate::config::apply_code_font(&config.code_font, cx));
         // Server settings apply only from a usable section; otherwise the running ones stay.
         let usable = loaded.file.is_none() && loaded.language_servers.is_none();
         let servers = usable.then(|| config.language_servers.clone());
@@ -123,12 +132,6 @@ impl RadWindow {
                 if window.is_window_active() {
                     this.session.update(cx, |s, cx| s.request_refresh(cx));
                     this.reload_config(window, cx);
-                }
-            }),
-            // Follow light/dark changes of the system while running, not only at launch.
-            cx.observe_window_appearance(window, |_, window, cx| {
-                if cx.global::<UiTheme>().appearance == Appearance::System {
-                    gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
                 }
             }),
         ];
@@ -770,15 +773,7 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::remove_selected_project))
             .on_action(cx.listener(Self::new_group))
-            .on_action(cx.listener(|this, _: &AppearanceSystem, window, cx| {
-                this.set_appearance(Appearance::System, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &AppearanceLight, window, cx| {
-                this.set_appearance(Appearance::Light, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &AppearanceDark, window, cx| {
-                this.set_appearance(Appearance::Dark, window, cx)
-            }))
+            .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))

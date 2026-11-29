@@ -1582,6 +1582,7 @@ impl Render for ReviewView {
                                 .child(
                                     v_flex()
                                         .size_full()
+                                        .bg(crate::config::colors(cx).panel_background)
                                         .border_r_1()
                                         .border_color(cx.theme().border)
                                         .child(div().flex_1().min_h_0().child(self.render_list(cx)))

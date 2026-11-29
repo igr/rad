@@ -29,9 +29,6 @@ actions!(
         NewShell,
         ToggleOutline,
         ToggleProjects,
-        AppearanceSystem,
-        AppearanceLight,
-        AppearanceDark,
         ToggleDiffLayout,
         RestartLanguageServer,
         ReimportProject,
@@ -43,6 +40,13 @@ actions!(
         About
     ]
 );
+
+/// View → Theme: use the theme file `name`.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct SetTheme {
+    pub name: String,
+}
 
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
@@ -93,13 +97,20 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 
 pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
-    let appearance = cx.global::<crate::config::UiTheme>().appearance;
-    set_menus(appearance, cx);
+    set_menus(cx);
 }
 
-/// The app menus; View → Appearance marks the current choice.
-pub fn set_menus(appearance: crate::config::Appearance, cx: &mut App) {
-    use crate::config::Appearance;
+/// The app menus; View → Theme lists the themes and marks the current one.
+pub fn set_menus(cx: &mut App) {
+    let theme = cx.global::<crate::config::UiTheme>();
+    let themes: Vec<MenuItem> = theme
+        .names
+        .iter()
+        .map(|name| {
+            MenuItem::action(name.clone(), SetTheme { name: name.clone() })
+                .checked(*name == theme.name)
+        })
+        .collect();
     cx.set_menus([
         Menu::new("RAD").items([
             MenuItem::action("About RAD", About),
@@ -134,16 +145,7 @@ pub fn set_menus(appearance: crate::config::Appearance, cx: &mut App) {
             MenuItem::action("Review", ShowReview),
             MenuItem::action("Terminal", ShowTerminal),
             MenuItem::separator(),
-            MenuItem::submenu(
-                Menu::new("Appearance").items([
-                    MenuItem::action("System", AppearanceSystem)
-                        .checked(appearance == Appearance::System),
-                    MenuItem::action("Light", AppearanceLight)
-                        .checked(appearance == Appearance::Light),
-                    MenuItem::action("Dark", AppearanceDark)
-                        .checked(appearance == Appearance::Dark),
-                ]),
-            ),
+            MenuItem::submenu(Menu::new("Theme").items(themes)),
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),

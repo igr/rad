@@ -1924,6 +1924,15 @@ impl BrowseView {
     }
 }
 
+/// A side panel (files, outline) on the theme's panel color.
+fn side_panel(content: AnyElement, cx: &App) -> AnyElement {
+    v_flex()
+        .size_full()
+        .bg(crate::config::colors(cx).panel_background)
+        .child(content)
+        .into_any_element()
+}
+
 fn render_language_status(status: LanguageStatus, cx: &App) -> AnyElement {
     let (text, color) = match &status {
         LanguageStatus::NotApplicable => return div().into_any_element(),
@@ -2027,7 +2036,7 @@ impl Render for BrowseView {
                 resizable_panel()
                     .size(px(ui.file_panel_width))
                     .size_range(px(160.)..px(600.))
-                    .child(self.render_left(id, cx)),
+                    .child(side_panel(self.render_left(id, cx), cx)),
             )
             .child(resizable_panel().child(center));
         if show_outline {
@@ -2035,7 +2044,7 @@ impl Render for BrowseView {
                 resizable_panel()
                     .size(px(ui.outline_width))
                     .size_range(px(140.)..px(520.))
-                    .child(self.render_outline(id, cx)),
+                    .child(side_panel(self.render_outline(id, cx), cx)),
             );
         }
         div()

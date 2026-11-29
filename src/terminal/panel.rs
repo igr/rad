@@ -13,7 +13,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_libghostty::{ClipboardOperation, TerminalOptions};
+use gpui_libghostty::{
+    ClipboardOperation, TerminalColor, TerminalConfiguration, TerminalOptions, TerminalTheme,
+};
 
 use super::launch::{LaunchSpec, read_status_file, terminal_command};
 use crate::platform;
@@ -68,7 +70,53 @@ pub struct TerminalPanel {
     _subscriptions: Vec<Subscription>,
 }
 
+/// Ghostty's own colors, for a running terminal when the new theme has no terminal colors.
+/// New terminals then use Ghostty's defaults directly.
+const GHOSTTY_COLORS: TerminalTheme = {
+    const fn rgb(v: u32) -> TerminalColor {
+        TerminalColor::new((v >> 16) as u8, (v >> 8) as u8, v as u8)
+    }
+    TerminalTheme::new(
+        rgb(0x282C34),
+        rgb(0xFFFFFF),
+        [
+            rgb(0x1D1F21),
+            rgb(0xCC6666),
+            rgb(0xB5BD68),
+            rgb(0xF0C674),
+            rgb(0x81A2BE),
+            rgb(0xB294BB),
+            rgb(0x8ABEB7),
+            rgb(0xC5C8C6),
+            rgb(0x666666),
+            rgb(0xD54E53),
+            rgb(0xB9CA4A),
+            rgb(0xE7C547),
+            rgb(0x7AA6DA),
+            rgb(0xC397D8),
+            rgb(0x70C0B1),
+            rgb(0xEAEAEA),
+        ],
+    )
+};
+
+/// The terminal colors of the current theme.
+fn theme_colors(cx: &App) -> Option<TerminalTheme> {
+    cx.try_global::<crate::config::UiTheme>()
+        .and_then(|t| t.terminal)
+}
+
 impl TerminalPanel {
+    /// Gives the running terminals the colors of a new theme.
+    pub fn apply_theme(&mut self, theme: Option<TerminalTheme>, cx: &mut Context<Self>) {
+        let theme = theme.unwrap_or(GHOSTTY_COLORS);
+        for s in &self.sessions {
+            if let Err(e) = s.terminal.update(cx, |t, _| t.update_theme(theme)) {
+                log::warn!("terminal {:?}: the theme colors did not apply: {e}", s.id);
+            }
+        }
+    }
+
     pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
         let poll = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
@@ -299,6 +347,10 @@ impl TerminalPanel {
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
         options.focus_on_spawn = self.shown;
         options.quiet_login = true;
+        options.configuration = match theme_colors(cx) {
+            Some(theme) => TerminalConfiguration::Custom(theme),
+            None => TerminalConfiguration::Default,
+        };
         // User-initiated pastes are allowed; programs reading the clipboard (OSC 52) are not.
         options.clipboard_approval = Some(Arc::new(|request| {
             request.operation == ClipboardOperation::Paste
@@ -432,6 +484,7 @@ impl TerminalPanel {
             .p_2()
             .w(px(230.))
             .h_full()
+            .bg(crate::config::colors(cx).panel_background)
             .border_r_1()
             .border_color(cx.theme().border);
         if let Some(project) = selected_project.and_then(|id| ws.store.project(id)) {

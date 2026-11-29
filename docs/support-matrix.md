@@ -11,7 +11,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | macOS 27.2.1, Apple silicon | Verified |
 | Other macOS versions, Intel Macs | Unverified |
 | Linux, Windows | Unsupported (first release) |
-| Light and dark appearance | Verified (follows a system change while running); Darcula dark theme and View → Appearance: GUI unverified |
+| Themes (`default-light`, `default-dark`, own files) | Unit-tested; View → Theme: GUI unverified |
 | Git colors in the Browse file tree | Verified headless (status mapping); GUI unverified |
 | Code font (`theme.code_font`) for the Browse editor and the Review diff | Verified headless (reading the keys, fallback for a missing font); GUI unverified |
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |

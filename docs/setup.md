@@ -63,7 +63,8 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 
 | What | Where |
 | --- | --- |
-| App config (language servers, theme) | `~/.config/rad/config.json` |
+| App config (language servers, theme, code font) | `~/.config/rad/config.json` |
+| Your own themes | `~/.config/rad/themes/*.json` |
 | Projects, groups, open projects, window layout | `~/.config/rad/projects.json` |
 | Language server state and indexes | `~/Library/Application Support/RAD/cache/` (safe to delete; rebuilt) |
 | Logs | `~/Library/Application Support/RAD/logs/` (`rad.log`, one file per language server) |
@@ -76,7 +77,7 @@ On the first start, RAD copies old files from `~/Library/Application Support/RAD
 
 ### config.json
 
-RAD writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a color belongs) only affects that value: the rest of the file still applies.
+RAD writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a font name belongs) only affects that value: the rest of the file still applies.
 
 ```json
 {
@@ -85,39 +86,46 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
     "java": { "command": "jdtls", "args": [], "java_home": null },
     "kotlin": { "command": "kotlin-lsp", "args": [], "java_home": null }
   },
-  "theme": {
-    "appearance": "system",
-    "code_font": { "family": "Menlo", "size": 13 },
-    "light": { "projects_background": "#f3f4f6", "projects_active": "#dbeafe", "projects_open_mark": "#16a34a",
-               "git_new": "#1A7F37", "git_modified": "#0969DA", "git_conflict": "#CF222E" },
-    "dark": { "projects_background": "#3C3F41", "projects_active": "#4B6EAF", "projects_open_mark": "#629755",
-              "git_new": "#629755", "git_modified": "#6897BB", "git_conflict": "#D5756C" }
-  },
+  "theme": "default-light",
+  "code_font": { "family": "Menlo", "size": 13 },
   "commit_message": { "command": "~/prj/igr/rad/scripts/commit-message-codex.sh", "args": [] }
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `theme.appearance` | `system` (follow macOS), `light` or `dark`; View → Appearance sets it too |
-| `theme.code_font.family` | Font of the Browse editor and the Review diff, for example `JetBrains Mono`; other code text (result lines, change letters) uses it too |
-| `theme.code_font.size` | Its size in pixels, from 6 to 72 |
-| `projects_background` | Background of the Projects bar |
-| `projects_active` | Background of the active project in the Projects bar |
-| `projects_open_mark` | The dot that marks an open project in the full list of the Projects bar, and a running session in Terminal |
-| `git_new` | Browse file tree: a new file (untracked, or added to the index) |
-| `git_modified` | Browse file tree: a changed or renamed file |
-| `git_conflict` | Browse file tree: a file with a merge conflict |
+| `theme` | The file name of the theme, without `.json`: `default-light` (the default), `default-dark`, or a file of your own in `~/.config/rad/themes/`. View → Theme sets it too |
+| `code_font.family` | Font of the Browse editor and the Review diff, for example `JetBrains Mono`; other code text (result lines, change letters) uses it too |
+| `code_font.size` | Its size in pixels, from 6 to 72 |
 | `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off |
 | `commit_message.args` | Arguments for that command |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 
-The dark appearance is JetBrains' Darcula: RAD ships it as `assets/themes/darcula.json`, a theme of the UI kit (panels, text, buttons, selection, and the editor's syntax colors). The light defaults for the Git colors are GitHub's; the dark ones are Darcula's.
+An older `config.json` with a `theme` object (`appearance` and colors) still works: `"appearance": "dark"` uses `default-dark`, anything else `default-light`, and its `code_font` applies. RAD ignores its colors. View → Theme writes the new form and moves `code_font` out of the old object.
+
+#### Theme files
+
+A theme is a JSON file in the UI kit's theme format (`name`, `mode`, `colors`, `highlight`), with RAD's own colors in a `rad` object. RAD ships two: `default-light` (the kit's light theme, with visible hover colors) and `default-dark` (JetBrains' Islands Dark, the default dark theme of current IntelliJ IDEA, with its editor colors), in `assets/themes/`. A file `~/.config/rad/themes/<name>.json` adds a theme, or replaces the built-in one with the same name. View → Theme lists them all, and the theme's `mode` (`light` or `dark`) sets the light or dark look. Start a new theme from a copy of a built-in file.
+
+| `rad` key | Meaning |
+| --- | --- |
+| `projects_background` | Background of the Projects bar |
+| `projects_active` | Background of the active project in the Projects bar |
+| `projects_open_mark` | The dot that marks an open project in the full list of the Projects bar, and a running session in Terminal |
+| `panel_background` | Background of the side panels: Browse files and outline, the Review list, the Terminal sessions. The center (editor, diff, terminal) uses the kit's `background` and `highlight.editor.background` |
+| `git_new` | Browse file tree: a new file (untracked, or added to the index) |
+| `git_modified` | Browse file tree: a changed or renamed file |
+| `git_conflict` | Browse file tree: a file with a merge conflict |
+| `terminal` | The terminal colors: `background`, `foreground`, and a `palette` of the 16 ANSI colors, each `#rrggbb`. Without it the terminal uses Ghostty's own colors (as `default-light` does). A theme change recolors running terminals |
+
+In `default-dark` the title bar, the Projects bar and the side panels use Islands' main-window color (`#26282C`), and the center uses the darker island color (`#191A1C`). Its terminal uses IntelliJ's console colors.
+
+Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing `rad` key, or `null`, uses the color of the built-in theme with the same mode. An invalid color does the same and shows a note; invalid `terminal` colors give a note and Ghostty's colors. A theme that is missing or cannot be read uses `default-light` and shows a note. The light Git colors are GitHub's; the dark ones are IntelliJ's.
 
 **Generate (commit message).** Review's Generate button runs `commit_message.command` in the worktree folder, with your login shell's environment. Its input (stdin) is the diff of the checked files as Commit would commit them (each file as it is on disk against HEAD), cut at 200 KB. It also gets `RAD_WORKTREE` (the folder) and `RAD_FILES` (the checked files, one per line). What it prints (stdout) becomes the commit message. An exit code other than 0, no output, or more than 2 minutes keeps your message and shows the error. When the command ends, RAD stops the helpers it left running in its process group; after 2 minutes it stops the whole group. RAD writes nothing to Git while it generates (not even to `.git/objects`). The new text replaces the message, and ⌘Z brings your text back. The example `scripts/commit-message-codex.sh` asks Codex (`codex exec`, read-only, nothing saved) for a summary line of at most 72 characters and short bullet points.
 
-Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing key, or `null`, uses the default. RAD ignores keys it does not know, such as `file_list_stripe` from older versions. An invalid color uses its default and shows a note. Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
+Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
 
 ## 5 Terminal notes
 

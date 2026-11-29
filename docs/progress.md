@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 123 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-27, after Git colors and Darcula) |
+| `cargo test --locked` | 161 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after themes and Islands Dark) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -405,6 +405,24 @@ Manual checks #68–#71 are not run yet.
 | `the_codex_script_prints_the_message_or_a_short_error` | Final review: the example script with a stand-in `codex`: the message, or the last lines of the error without the banner (RED→GREEN) |
 
 The Codex script was not run (it would send a diff to OpenAI); its flags were checked with `codex exec --help`. Manual checks #72–#73 are not run yet.
+
+## Themes and Islands Dark (2026-11-29)
+
+- `config.json` names a theme file (`"theme": "default-dark"`) instead of holding colors; the code font moved to `code_font`. A theme is a UI kit theme file with RAD's colors in a `rad` object. RAD ships `default-light` and `default-dark` and reads more from `~/.config/rad/themes/`. View → Theme replaced View → Appearance; RAD no longer follows the macOS light/dark switch. An old `theme` object picks the default theme of its appearance and keeps its code font.
+- `default-dark` follows JetBrains' Islands Dark, IntelliJ IDEA's current default dark theme (colors from `intellij-community`: `ManyIslandsDark.theme.json`, `IslandSchemeDark.xml`, and the console colors of its Darcula parent scheme). The center (editor, diff, terminal) is `#191A1C`; the title bar, the Projects bar and the side panels are `#26282C`. Side panels use the new `rad.panel_background`; the terminal uses the new `rad.terminal` colors, or Ghostty's own when a theme has none (as in `default-light`).
+- The built-in theme files hold only keys the kit reads: the keys that the kit's own light theme carries but ignores were removed (no visible change), and the doc-comment key is `comment_doc` (the kit ignored `comment.doc`).
+
+| Test | Proves |
+| --- | --- |
+| `the_theme_is_a_file_name`, `an_old_theme_object_picks_the_default_theme_of_its_appearance`, `choosing_a_theme_changes_only_the_theme` | The `theme` key, the old format, and View → Theme saving |
+| `theme_files_in_the_config_folder_are_listed_and_win`, `a_missing_or_broken_theme_uses_the_default_theme`, `bad_theme_colors_fall_back_per_key` | Own theme files, and fallbacks with notes |
+| `the_dark_center_is_darker_than_the_panels_around_it` | Editor, diff and terminal are darker than the title bar, the Projects bar and the side panels |
+| `default_dark_follows_intellij_islands_dark` | The Islands Dark UI and editor colors |
+| `built_in_themes_use_only_keys_the_kit_knows` | No ignored key in the built-in theme files |
+| `terminal_colors_come_from_the_theme` | Terminal colors read, missing (Ghostty's colors) and invalid (a note) |
+| `selection_and_hover_stay_visible_on_side_panels_and_the_projects_bar` | Selection and hover with the kit colors of each built-in theme |
+
+Not checked in the GUI yet: manual check #59.
 
 ## Next
 
