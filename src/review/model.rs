@@ -78,6 +78,11 @@ pub(crate) fn blob(hash: &str, mode: &str) -> Option<String> {
     usable.then(|| hash.to_string())
 }
 
+/// Old and new octal modes when they differ and the file is on both sides.
+pub(crate) fn mode_change(old: &str, new: &str) -> Option<(String, String)> {
+    (old != new && old != "000000" && new != "000000").then(|| (old.to_string(), new.to_string()))
+}
+
 fn kind_for(code: char, entry: &StatusEntry, staged: bool) -> ChangeKind {
     if entry.submodule.is_some() || entry.mode_head == "160000" || entry.mode_index == "160000" {
         return ChangeKind::Submodule;
@@ -161,10 +166,7 @@ pub fn changes(status: &Status) -> Vec<Change> {
                         path: entry.path.clone(),
                         orig_path: orig,
                         kind: kind_for(entry.index, entry, true),
-                        mode_change: (entry.mode_head != entry.mode_index
-                            && entry.mode_head != "000000"
-                            && entry.mode_index != "000000")
-                            .then(|| (entry.mode_head.clone(), entry.mode_index.clone())),
+                        mode_change: mode_change(&entry.mode_head, &entry.mode_index),
                         submodule_note: None,
                         old_blob: blob(&entry.hash_head, &entry.mode_head),
                         new_blob: blob(&entry.hash_index, &entry.mode_index),
@@ -176,10 +178,7 @@ pub fn changes(status: &Status) -> Vec<Change> {
                         path: entry.path.clone(),
                         orig_path: None,
                         kind: kind_for(entry.worktree, entry, false),
-                        mode_change: (entry.mode_index != entry.mode_worktree
-                            && entry.mode_index != "000000"
-                            && entry.mode_worktree != "000000")
-                            .then(|| (entry.mode_index.clone(), entry.mode_worktree.clone())),
+                        mode_change: mode_change(&entry.mode_index, &entry.mode_worktree),
                         submodule_note: submodule_note(entry),
                         old_blob: blob(&entry.hash_index, &entry.mode_index),
                         new_blob: None,

@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use gpui_kit::component::{
     ActiveTheme as _, WindowExt as _,
-    input::{Input, InputEvent, InputState},
+    input::{Input, InputEvent, InputState, MoveDown, MoveUp},
     label::Label,
     v_flex,
 };
@@ -25,8 +25,7 @@ pub struct QuickOpen {
     files: Option<Arc<FileList>>,
     results: Vec<PathBuf>,
     selected: usize,
-    /// Ranking runs in the background; only the newest query's result is shown.
-    rank_generation: u64,
+    scroll: ScrollHandle,
     _rank_task: Option<Task<()>>,
     _task: Task<()>,
     _sub: Subscription,
@@ -69,7 +68,7 @@ impl QuickOpen {
             files: None,
             results: Vec::new(),
             selected: 0,
-            rank_generation: 0,
+            scroll: ScrollHandle::new(),
             _rank_task: None,
             _task: task,
             _sub: sub,
@@ -87,22 +86,25 @@ impl QuickOpen {
             cx.notify();
             return;
         };
-        self.rank_generation += 1;
-        let generation = self.rank_generation;
         self._rank_task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let results = cx
                     .background_spawn(async move { search::rank_files(&files.files, &query, 50) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if this.rank_generation == generation {
-                        this.results = results;
-                        this.selected = 0;
-                        cx.notify();
-                    }
+                    this.results = results;
+                    this.selected = 0;
+                    this.scroll.scroll_to_item(0);
+                    cx.notify();
                 });
             }),
         );
+    }
+
+    fn select_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.selected = moved_selection(self.selected, delta, self.results.len());
+        self.scroll.scroll_to_item(self.selected);
+        cx.notify();
     }
 
     fn open(&mut self, rel: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -128,7 +130,12 @@ impl Render for QuickOpen {
             Some(f) if f.truncated => format!("{} files listed (limit reached)", f.files.len()),
             Some(f) => format!("{} files", f.files.len()),
         };
-        let mut list = v_flex().gap_0p5();
+        let mut list = v_flex()
+            .id("qo-list")
+            .max_h(px(380.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .gap_0p5();
         for (ix, rel) in self.results.iter().enumerate() {
             let rel2 = rel.clone();
             list = list.child(
@@ -148,18 +155,35 @@ impl Render for QuickOpen {
         }
         v_flex()
             .gap_2()
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.select_by(-1, cx)))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.select_by(1, cx)))
             .child(Input::new(&self.input))
             .child(
                 Label::new(status)
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(
-                div()
-                    .id("qo-list")
-                    .max_h(px(380.))
-                    .overflow_y_scroll()
-                    .child(list),
-            )
+            .child(list)
+    }
+}
+
+/// `selected` moved by `delta`, kept within `len` rows.
+fn moved_selection(selected: usize, delta: isize, len: usize) -> usize {
+    selected
+        .saturating_add_signed(delta)
+        .min(len.saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::moved_selection;
+
+    #[test]
+    fn arrow_keys_move_the_selection_and_stop_at_both_ends() {
+        assert_eq!(moved_selection(0, 1, 3), 1);
+        assert_eq!(moved_selection(2, 1, 3), 2);
+        assert_eq!(moved_selection(1, -1, 3), 0);
+        assert_eq!(moved_selection(0, -1, 3), 0);
+        assert_eq!(moved_selection(0, 1, 0), 0);
     }
 }

@@ -71,7 +71,7 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 
 Set `RAD_CONFIG_DIR=/some/dir` to use another config folder. Set `RAD_DATA_DIR=/some/dir` to keep everything (config, project list, logs, caches) in one other folder (useful for tests).
 
-On the first start, RAD copies old files from `~/Library/Application Support/RAD` when they are only there, and turns an old `language-settings.json` into `config.json`. When `projects.json` does not exist yet, RAD moves the old workspace files (`workspaces/*.json`, `app-state.json`) into it: each workspace becomes a group with the same name, and the projects of the last open workspace are open. A folder that was in several workspaces becomes one project with all its saved commands. RAD never changes or deletes the old files.
+A missing `projects.json` starts with an empty project list, and a missing `config.json` is written with the defaults. RAD no longer reads files from earlier versions (`workspaces/`, `app-state.json`, `language-settings.json`); you can delete them.
 
 `projects.json` is versioned JSON written atomically. A file that RAD cannot read (invalid JSON, newer format) is never overwritten: RAD shows a note, starts with an empty list and saves nothing in that run.
 

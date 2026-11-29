@@ -82,8 +82,6 @@ pub struct OutlineItem {
     pub name: String,
     pub kind: SymbolKind,
     pub detail: String,
-    /// Whole declaration (byte offsets).
-    pub range: Range<usize>,
     /// The declared name (byte offsets).
     pub selection: Range<usize>,
     pub children: Vec<OutlineItem>,
@@ -177,18 +175,11 @@ fn named_children(node: Node) -> Vec<Node> {
 }
 
 /// An item whose name is given as text (data keys, list items, headings).
-fn named(
-    name: String,
-    decl: Node,
-    selection: Node,
-    kind: SymbolKind,
-    detail: String,
-) -> OutlineItem {
+fn named(name: String, selection: Node, kind: SymbolKind, detail: String) -> OutlineItem {
     OutlineItem {
         name,
         kind,
         detail,
-        range: decl.byte_range(),
         selection: selection.byte_range(),
         children: Vec::new(),
     }
@@ -230,13 +221,7 @@ fn yaml_pair(pair: Node, text: &str) -> OutlineItem {
     let key = pair.child_by_field_name("key");
     let value = pair.child_by_field_name("value");
     let name = key.map(|k| unquote(text_of(k, text))).unwrap_or_default();
-    let mut it = named(
-        name,
-        pair,
-        key.unwrap_or(pair),
-        SymbolKind::Key,
-        String::new(),
-    );
+    let mut it = named(name, key.unwrap_or(pair), SymbolKind::Key, String::new());
     match value {
         Some(v) if yaml_block(v) => yaml_items(v, text, &mut it.children),
         Some(v) => it.detail = one_line(text_of(v, text)),
@@ -248,7 +233,7 @@ fn yaml_pair(pair: Node, text: &str) -> OutlineItem {
 /// `- …`: a scalar shows its text; a mapping shows its first `key: value` and lists the rest.
 fn yaml_list_item(entry: Node, text: &str) -> OutlineItem {
     let dash = entry.child(0).unwrap_or(entry);
-    let mut it = named(String::new(), entry, dash, SymbolKind::Item, String::new());
+    let mut it = named(String::new(), dash, SymbolKind::Item, String::new());
     let Some(value) = named_children(entry)
         .into_iter()
         .find(|c| c.kind() != "comment")
@@ -292,13 +277,7 @@ fn json_members(container: Node, text: &str, out: &mut Vec<OutlineItem>) {
             ("object", "pair") => {
                 let key = child.child_by_field_name("key");
                 let name = key.map(|k| unquote(text_of(k, text))).unwrap_or_default();
-                let mut it = named(
-                    name,
-                    child,
-                    key.unwrap_or(child),
-                    SymbolKind::Key,
-                    String::new(),
-                );
+                let mut it = named(name, key.unwrap_or(child), SymbolKind::Key, String::new());
                 if let Some(v) = child.child_by_field_name("value") {
                     json_value(v, text, &mut it);
                 }
@@ -307,13 +286,7 @@ fn json_members(container: Node, text: &str, out: &mut Vec<OutlineItem>) {
             ("array", "comment") | ("object", _) => {}
             ("array", kind) => {
                 if matches!(kind, "object" | "array") {
-                    let mut it = named(
-                        format!("[{index}]"),
-                        child,
-                        child,
-                        SymbolKind::Key,
-                        String::new(),
-                    );
+                    let mut it = named(format!("[{index}]"), child, SymbolKind::Key, String::new());
                     json_members(child, text, &mut it.children);
                     out.push(it);
                 }
@@ -355,7 +328,7 @@ fn toml_items(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
                     ("[[", "]]")
                 };
                 let name = format!("{open}{}{close}", one_line(text_of(*key, text)));
-                let mut it = named(name, child, *key, SymbolKind::Table, String::new());
+                let mut it = named(name, *key, SymbolKind::Table, String::new());
                 for pair in parts.iter().skip(1).filter(|p| p.kind() == "pair") {
                     it.children.extend(toml_pair(*pair, text));
                 }
@@ -375,7 +348,6 @@ fn toml_pair(pair: Node, text: &str) -> Option<OutlineItem> {
         .unwrap_or_default();
     Some(named(
         one_line(text_of(key, text)),
-        pair,
         key,
         SymbolKind::Key,
         detail,
@@ -413,7 +385,6 @@ fn collect_headings(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
                     .unwrap_or_default();
                 out.push(named(
                     name,
-                    child,
                     content.copied().unwrap_or(child),
                     SymbolKind::Heading(level),
                     String::new(),
@@ -432,7 +403,6 @@ fn collect_headings(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
                     .unwrap_or_default();
                 out.push(named(
                     name,
-                    child,
                     content.copied().unwrap_or(child),
                     SymbolKind::Heading(level),
                     String::new(),
@@ -477,44 +447,25 @@ fn rust_item(node: Node, text: &str) -> Option<OutlineItem> {
             .unwrap_or_default()
     };
     let mut it = match node.kind() {
-        "mod_item" => item(name?, node, SymbolKind::Module, String::new(), text),
-        "struct_item" | "union_item" => item(name?, node, SymbolKind::Struct, String::new(), text),
-        "enum_item" => item(name?, node, SymbolKind::Enum, String::new(), text),
-        "trait_item" => item(name?, node, SymbolKind::Trait, String::new(), text),
+        "mod_item" => item(name?, SymbolKind::Module, String::new(), text),
+        "struct_item" | "union_item" => item(name?, SymbolKind::Struct, String::new(), text),
+        "enum_item" => item(name?, SymbolKind::Enum, String::new(), text),
+        "trait_item" => item(name?, SymbolKind::Trait, String::new(), text),
         "function_item" | "function_signature_item" => {
             let ret = detail_of("return_type", " -> ");
             item(
                 name?,
-                node,
                 SymbolKind::Fn,
                 format!("{}{ret}", detail_of("parameters", "")),
                 text,
             )
         }
-        "const_item" => item(
-            name?,
-            node,
-            SymbolKind::Const,
-            detail_of("type", ": "),
-            text,
-        ),
-        "static_item" => item(
-            name?,
-            node,
-            SymbolKind::Static,
-            detail_of("type", ": "),
-            text,
-        ),
-        "type_item" | "associated_type" => item(name?, node, SymbolKind::Type, String::new(), text),
-        "macro_definition" => item(name?, node, SymbolKind::Macro, String::new(), text),
-        "field_declaration" => item(
-            name?,
-            node,
-            SymbolKind::Field,
-            detail_of("type", ": "),
-            text,
-        ),
-        "enum_variant" => item(name?, node, SymbolKind::Variant, String::new(), text),
+        "const_item" => item(name?, SymbolKind::Const, detail_of("type", ": "), text),
+        "static_item" => item(name?, SymbolKind::Static, detail_of("type", ": "), text),
+        "type_item" | "associated_type" => item(name?, SymbolKind::Type, String::new(), text),
+        "macro_definition" => item(name?, SymbolKind::Macro, String::new(), text),
+        "field_declaration" => item(name?, SymbolKind::Field, detail_of("type", ": "), text),
+        "enum_variant" => item(name?, SymbolKind::Variant, String::new(), text),
         "impl_item" => {
             let ty = node.child_by_field_name("type")?;
             let name = match node.child_by_field_name("trait") {
@@ -525,7 +476,7 @@ fn rust_item(node: Node, text: &str) -> Option<OutlineItem> {
                 ),
                 None => one_line(text_of(ty, text)),
             };
-            named(name, node, ty, SymbolKind::Impl, String::new())
+            named(name, ty, SymbolKind::Impl, String::new())
         }
         _ => return None,
     };
@@ -548,7 +499,7 @@ fn bash_items(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
         if child.kind() == "function_definition"
             && let Some(name) = child.child_by_field_name("name")
         {
-            let mut it = item(name, child, SymbolKind::ShellFunction, String::new(), text);
+            let mut it = item(name, SymbolKind::ShellFunction, String::new(), text);
             if let Some(body) = child.child_by_field_name("body") {
                 bash_items(body, text, &mut it.children);
             }
@@ -583,12 +534,11 @@ fn one_line(s: &str) -> String {
     out
 }
 
-fn item(name_node: Node, decl: Node, kind: SymbolKind, detail: String, text: &str) -> OutlineItem {
+fn item(name_node: Node, kind: SymbolKind, detail: String, text: &str) -> OutlineItem {
     OutlineItem {
         name: text_of(name_node, text).to_string(),
         kind,
         detail,
-        range: decl.byte_range(),
         selection: name_node.byte_range(),
         children: Vec::new(),
     }
@@ -614,7 +564,7 @@ fn java_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
         let Some(name) = node.child_by_field_name("name") else {
             return;
         };
-        let mut it = item(name, node, kind, String::new(), text);
+        let mut it = item(name, kind, String::new(), text);
         if let Some(body) = node.child_by_field_name("body") {
             java_children(body, text, &mut it.children);
         }
@@ -639,7 +589,7 @@ fn java_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
             } else {
                 SymbolKind::Constructor
             };
-            let mut it = item(name, node, kind, format!("{params}{ret}"), text);
+            let mut it = item(name, kind, format!("{params}{ret}"), text);
             // Local and anonymous classes inside method bodies.
             if let Some(body) = node.child_by_field_name("body") {
                 collect_nested_java_types(body, text, &mut it.children);
@@ -654,19 +604,13 @@ fn java_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
             let mut cursor = node.walk();
             for d in node.children_by_field_name("declarator", &mut cursor) {
                 if let Some(name) = d.child_by_field_name("name") {
-                    out.push(item(name, node, SymbolKind::Field, format!(": {ty}"), text));
+                    out.push(item(name, SymbolKind::Field, format!(": {ty}"), text));
                 }
             }
         }
         "enum_constant" => {
             if let Some(name) = node.child_by_field_name("name") {
-                out.push(item(
-                    name,
-                    node,
-                    SymbolKind::EnumConstant,
-                    String::new(),
-                    text,
-                ));
+                out.push(item(name, SymbolKind::EnumConstant, String::new(), text));
             }
         }
         "enum_body_declarations" | "class_body" | "interface_body" | "enum_body" => {
@@ -716,12 +660,11 @@ fn kotlin_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
             };
             let name = first_child_of_kind(node, &["type_identifier", "simple_identifier"]);
             let mut it = match name {
-                Some(n) => item(n, node, kind, String::new(), text),
+                Some(n) => item(n, kind, String::new(), text),
                 None => OutlineItem {
                     name: "companion object".into(),
                     kind,
                     detail: String::new(),
-                    range: node.byte_range(),
                     selection: node.start_byte()..node.start_byte(),
                     children: Vec::new(),
                 },
@@ -747,7 +690,7 @@ fn kotlin_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
                 Some(r) => format!("extension on {r} {params}"),
                 None => params,
             };
-            out.push(item(name, node, SymbolKind::Function, detail, text));
+            out.push(item(name, SymbolKind::Function, detail, text));
         }
         "secondary_constructor" => {
             let params = first_child_of_kind(node, &["function_value_parameters"])
@@ -757,7 +700,6 @@ fn kotlin_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
                 name: "constructor".into(),
                 kind: SymbolKind::Constructor,
                 detail: params,
-                range: node.byte_range(),
                 selection: node.start_byte()
                     ..node.start_byte() + "constructor".len().min(node.byte_range().len()),
                 children: Vec::new(),
@@ -767,24 +709,18 @@ fn kotlin_node(node: Node, text: &str, out: &mut Vec<OutlineItem>) {
             let var = first_child_of_kind(node, &["variable_declaration"]);
             let name = var.and_then(|v| first_child_of_kind(v, &["simple_identifier"]));
             if let Some(name) = name {
-                out.push(item(name, node, SymbolKind::Property, String::new(), text));
+                out.push(item(name, SymbolKind::Property, String::new(), text));
             }
         }
         "enum_entry" => {
             if let Some(name) = first_child_of_kind(node, &["simple_identifier"]) {
-                out.push(item(
-                    name,
-                    node,
-                    SymbolKind::EnumConstant,
-                    String::new(),
-                    text,
-                ));
+                out.push(item(name, SymbolKind::EnumConstant, String::new(), text));
             }
         }
         "type_alias" => {
             if let Some(name) = first_child_of_kind(node, &["type_identifier", "simple_identifier"])
             {
-                out.push(item(name, node, SymbolKind::TypeAlias, String::new(), text));
+                out.push(item(name, SymbolKind::TypeAlias, String::new(), text));
             }
         }
         _ => {}

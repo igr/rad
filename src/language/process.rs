@@ -107,7 +107,7 @@ pub fn kill_all_registered() {
 pub struct ServerProcess {
     pub child: Child,
     pub pgid: i32,
-    _lock: StateLock,
+    pub lock: StateLock,
 }
 
 impl ServerProcess {
@@ -116,11 +116,7 @@ impl ServerProcess {
         if let Ok(mut g) = GROUPS.lock() {
             g.push(pgid);
         }
-        Self {
-            child,
-            pgid,
-            _lock: lock,
-        }
+        Self { child, pgid, lock }
     }
 
     /// Stops the whole process group: TERM, wait up to `grace` for the leader, then drop.

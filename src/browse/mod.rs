@@ -53,7 +53,6 @@ pub struct DocEntry {
     pub content: Content,
     pub revision: u64,
     pub outline: Option<Arc<Vec<OutlineRow>>>,
-    pub outline_revision: u64,
 }
 
 struct Tab {
@@ -76,7 +75,6 @@ struct SearchPanel {
     regex: bool,
     results: Arc<Vec<TextMatch>>,
     status: String,
-    generation: u64,
     cancel: Arc<AtomicBool>,
     _task: Option<Task<()>>,
     _sub: Subscription,
@@ -102,7 +100,6 @@ struct ProjectBrowse {
     /// Increments on every navigation; late definition/reference replies for older values are dropped.
     nav_generation: u64,
     show_outline: bool,
-    restored: bool,
     /// Git state of changed files, for their color in the tree.
     git: HashMap<PathBuf, tree::GitState>,
     /// A `git status` run is in flight; `git_pending` asks for one more after it.
@@ -118,9 +115,6 @@ pub struct BrowseView {
     projects: HashMap<ProjectId, ProjectBrowse>,
     loading: HashMap<DocUri, Task<()>>,
     focus: FocusHandle,
-    quick_open: Option<Entity<QuickOpen>>,
-    /// True while saved tabs are being reopened.
-    restoring: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -149,8 +143,6 @@ impl BrowseView {
             projects: HashMap::new(),
             loading: HashMap::new(),
             focus: cx.focus_handle(),
-            quick_open: None,
-            restoring: false,
             _subscriptions: subs,
         }
     }
@@ -203,7 +195,7 @@ impl BrowseView {
                             .update(cx, |l, cx| l.document_closed(&uri, cx));
                     }
                 }
-                self.language.update(cx, |l, cx| l.project_closed(*id, cx));
+                self.language.update(cx, |l, cx| l.project_closed(cx));
             }
             SessionEvent::FsChanged(change) => {
                 let change = change.clone();
@@ -339,17 +331,20 @@ impl BrowseView {
         }
     }
 
-    /// Creates per-project state for the selected project and restores saved tabs once.
+    /// Creates per-project state for the selected project and restores its saved tabs.
     fn ensure_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
+        if self.projects.contains_key(&id) {
+            self.load_tree_dirs(cx);
+            return;
+        }
         let ws = self.session.read(cx);
         let Some(project) = ws.store.project(id) else {
             return;
         };
-        let root = project.root.clone();
         let saved = ws.store.ui.projects.get(&id).cloned().unwrap_or_default();
-        self.projects.entry(id).or_insert_with(|| ProjectBrowse {
-            tree: FileTree::new(root.clone(), saved.expanded_dirs.clone()),
+        let browse = ProjectBrowse {
+            tree: FileTree::new(project.root.clone(), saved.expanded_dirs.clone()),
             tabs: Vec::new(),
             active: None,
             history: History::default(),
@@ -358,36 +353,28 @@ impl BrowseView {
             results: None,
             nav_generation: 0,
             show_outline: true,
-            restored: false,
             git: HashMap::new(),
             git_refreshing: false,
             git_pending: false,
             _git_task: None,
-        });
-        let needs_restore = !self.projects[&id].restored;
-        if needs_restore {
-            self.projects.get_mut(&id).unwrap().restored = true;
-            // Restoring must not save: tabs are not loaded yet and would store offset 0.
-            self.restoring = true;
-            for doc in &saved.open_documents {
-                if let Some(uri) = DocUri::from_persisted(&doc.uri) {
-                    self.open_tab(
-                        id,
-                        uri,
-                        Some(Reveal::Bytes(doc.cursor_offset..doc.cursor_offset)),
-                        false,
-                        window,
-                        cx,
-                    );
-                }
+        };
+        self.projects.insert(id, browse);
+        for doc in &saved.open_documents {
+            if let Some(uri) = DocUri::from_persisted(&doc.uri) {
+                self.open_tab(
+                    id,
+                    uri,
+                    Some(Reveal::Bytes(doc.cursor_offset..doc.cursor_offset)),
+                    window,
+                    cx,
+                );
             }
-            if let Some(active) = saved.active_document
-                && let Some(p) = self.projects.get_mut(&id)
-                && active < p.tabs.len()
-            {
-                p.active = Some(active);
-            }
-            self.restoring = false;
+        }
+        if let Some(active) = saved.active_document
+            && let Some(p) = self.projects.get_mut(&id)
+            && active < p.tabs.len()
+        {
+            p.active = Some(active);
         }
         self.load_tree_dirs(cx);
     }
@@ -505,7 +492,9 @@ impl BrowseView {
         {
             p.history.push(current);
         }
-        self.open_tab(project, uri, reveal, true, window, cx);
+        self.open_tab(project, uri, reveal, window, cx);
+        self.focus_main(window, cx);
+        self.save_ui(cx);
     }
 
     fn open_tab(
@@ -513,7 +502,6 @@ impl BrowseView {
         project: ProjectId,
         uri: DocUri,
         reveal: Option<Reveal>,
-        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -558,80 +546,44 @@ impl BrowseView {
                     content: Content::Loading,
                     revision: 0,
                     outline: None,
-                    outline_revision: 0,
                 },
             );
             self.load_doc(uri.clone(), window, cx);
         } else {
             self.sync_tabs(&uri, window, cx);
         }
-        if focus {
-            let editor = self.projects[&project].tabs[ix].editor.clone();
-            editor.update(cx, |e, cx| e.focus(window, cx));
-        }
         self.load_tree_dirs(cx);
-        if !self.restoring {
-            self.save_ui(cx);
-        }
         cx.notify();
     }
 
     fn load_doc(&mut self, uri: DocUri, window: &mut Window, cx: &mut Context<Self>) {
-        match &uri {
+        let read: Box<dyn FnOnce() -> Content + Send> = match &uri {
             DocUri::File(path) => {
                 let path = path.clone();
-                let u = uri.clone();
-                let task = cx.spawn_in(
-                    window,
-                    async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-                        let content = cx
-                            .background_spawn(async move { document::read_file(&path) })
-                            .await;
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            this.loading.remove(&u);
-                            this.set_doc_content(u, content, window, cx);
-                        });
-                    },
-                );
-                self.loading.insert(uri, task);
+                Box::new(move || document::read_file(&path))
             }
             DocUri::Git { worktree, blob, .. } => {
-                let spec = blob.as_bytes().to_vec();
-                let worktree = worktree.clone();
-                let u = uri.clone();
-                let task = cx.spawn_in(
-                    window,
-                    async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
-                        let content = cx
-                            .background_spawn(async move {
-                                match crate::review::git::show_blob(
-                                    &worktree,
-                                    &spec,
-                                    document::MAX_TEXT_BYTES,
-                                ) {
-                                    Ok(bytes) => {
-                                        let size = bytes.len() as u64;
-                                        document::classify(bytes, size)
-                                    }
-                                    Err(e) => Content::Failed(format!("{e:#}")),
-                                }
-                            })
-                            .await;
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            this.loading.remove(&u);
-                            this.set_doc_content(u, content, window, cx);
-                        });
-                    },
-                );
-                self.loading.insert(uri, task);
+                let (worktree, blob) = (worktree.clone(), blob.clone());
+                Box::new(move || document::read_blob(&worktree, &blob))
             }
             DocUri::Virtual(_) => {
-                let project = self.selected(cx);
-                self.language.update(cx, |l, cx| {
-                    l.request_virtual_document(project, uri.clone(), cx)
-                });
+                self.language
+                    .update(cx, |l, cx| l.request_virtual_document(uri.clone(), cx));
+                return;
             }
-        }
+        };
+        let u = uri.clone();
+        let task = cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let content = cx.background_spawn(async move { read() }).await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.loading.remove(&u);
+                    this.set_doc_content(u, content, window, cx);
+                });
+            },
+        );
+        self.loading.insert(uri, task);
     }
 
     fn set_doc_content(
@@ -688,7 +640,6 @@ impl BrowseView {
                     && e.revision == revision
                 {
                     e.outline = Some(Arc::new(rows));
-                    e.outline_revision = revision;
                     cx.notify();
                 }
             });
@@ -773,25 +724,19 @@ impl BrowseView {
         cx.notify();
     }
 
-    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+    /// Goes back or forward: `step` is `History::back` or `History::forward`.
+    fn go(
+        &mut self,
+        step: fn(&mut History, Option<NavEntry>) -> Option<NavEntry>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(id) = self.selected(cx) else { return };
         let current = self.current_entry(id, cx);
         let target = self
             .projects
             .get_mut(&id)
-            .and_then(|p| p.history.back(current));
-        if let Some(t) = target {
-            self.restore_entry(id, t, window, cx);
-        }
-    }
-
-    fn go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected(cx) else { return };
-        let current = self.current_entry(id, cx);
-        let target = self
-            .projects
-            .get_mut(&id)
-            .and_then(|p| p.history.forward(current));
+            .and_then(|p| step(&mut p.history, current));
         if let Some(t) = target {
             self.restore_entry(id, t, window, cx);
         }
@@ -808,11 +753,12 @@ impl BrowseView {
         self.open_tab(
             project,
             entry.uri.clone(),
-            Some(Reveal::Bytes(entry.selection.clone())),
-            true,
+            Some(Reveal::Bytes(entry.selection)),
             window,
             cx,
         );
+        self.focus_main(window, cx);
+        self.save_ui(cx);
         if let Some(p) = self.projects.get(&project)
             && let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix))
             && tab.pending.is_none()
@@ -835,7 +781,6 @@ impl BrowseView {
         };
         let view = cx.entity().downgrade();
         let qo = cx.new(|cx| QuickOpen::new(root, id, view, window, cx));
-        self.quick_open = Some(qo.clone());
         let field = qo.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title("Go to File").w(px(640.)).child(qo.clone())
@@ -853,22 +798,17 @@ impl BrowseView {
         if p.search.is_none() {
             let input =
                 cx.new(|cx| InputState::new(window, cx).placeholder("Search text in project"));
-            let sub = cx.subscribe_in(
-                &input,
-                window,
-                move |this, _, ev: &InputEvent, window, cx| {
-                    if let InputEvent::PressEnter { .. } = ev {
-                        this.run_text_search(id, window, cx);
-                    }
-                },
-            );
+            let sub = cx.subscribe_in(&input, window, move |this, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.run_text_search(id, cx);
+                }
+            });
             p.search = Some(SearchPanel {
                 input,
                 case_sensitive: false,
                 regex: false,
                 results: Arc::default(),
                 status: "Type a query and press Enter.".into(),
-                generation: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
                 _task: None,
                 _sub: sub,
@@ -881,12 +821,7 @@ impl BrowseView {
         cx.notify();
     }
 
-    fn run_text_search(
-        &mut self,
-        project: ProjectId,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn run_text_search(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(root) = self
             .session
             .read(cx)
@@ -906,7 +841,7 @@ impl BrowseView {
         let query = s.input.read(cx).value().to_string();
         s.cancel.store(true, Ordering::Relaxed);
         s.cancel = Arc::new(AtomicBool::new(false));
-        s.generation += 1;
+        s._task = None;
         s.results = Arc::default();
         if query.is_empty() {
             s.status = "Type a query and press Enter.".into();
@@ -922,7 +857,6 @@ impl BrowseView {
             }
         };
         s.status = "Searching…".into();
-        let generation = s.generation;
         let cancel = s.cancel.clone();
         s._task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -937,7 +871,7 @@ impl BrowseView {
                     else {
                         return;
                     };
-                    if s.generation != generation || outcome.cancelled {
+                    if outcome.cancelled {
                         return;
                     }
                     s.status = if outcome.truncated {
@@ -980,42 +914,28 @@ impl BrowseView {
         ))
     }
 
-    fn go_to_definition(
-        &mut self,
-        _: &GoToDefinition,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn request_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, uri, text, revision, offset, generation)) = self.cursor_request(cx)
         else {
             return;
         };
-        let task = self.language.update(cx, |l, cx| {
-            l.definition(project, &uri, text, revision, offset, cx)
+        let task = self.language.update(cx, |l, cx| match kind {
+            NavKind::Definitions => l.definition(project, &uri, text, revision, offset, cx),
+            NavKind::References => l.references(project, &uri, text, revision, offset, cx),
         });
-        self.handle_nav_task(project, generation, "Definitions", task, window, cx);
-    }
-
-    fn find_references(&mut self, _: &FindReferences, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((project, uri, text, revision, offset, generation)) = self.cursor_request(cx)
-        else {
-            return;
-        };
-        let task = self.language.update(cx, |l, cx| {
-            l.references(project, &uri, text, revision, offset, cx)
-        });
-        self.handle_nav_task(project, generation, "References", task, window, cx);
+        self.handle_nav_task(project, generation, kind, task, window, cx);
     }
 
     fn handle_nav_task(
         &mut self,
         project: ProjectId,
         generation: u64,
-        title: &'static str,
+        kind: NavKind,
         task: Task<NavResult>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let title = kind.title();
         if let Some(p) = self.projects.get_mut(&project) {
             p.results = Some(ResultsPanel {
                 title: format!("{title}: working…"),
@@ -1059,7 +979,7 @@ impl BrowseView {
                     }
                     match result {
                         NavResult::Targets(targets)
-                            if title == "Definitions"
+                            if kind == NavKind::Definitions
                                 && targets.len() == 1
                                 && action == NavReplyAction::Navigate =>
                         {
@@ -1135,6 +1055,21 @@ impl BrowseView {
         let editor = tab.editor.clone();
         apply_reveal(&editor, &text, &Reveal::Bytes(range), cx);
         editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NavKind {
+    Definitions,
+    References,
+}
+
+impl NavKind {
+    fn title(self) -> &'static str {
+        match self {
+            NavKind::Definitions => "Definitions",
+            NavKind::References => "References",
+        }
     }
 }
 
@@ -1352,13 +1287,13 @@ impl BrowseView {
                             .tooltip("Match case")
                             .when(s.case_sensitive, |b| b.primary())
                             .when(!s.case_sensitive, |b| b.ghost())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) =
                                     this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
                                 {
                                     s.case_sensitive = !s.case_sensitive;
                                 }
-                                this.run_text_search(id, window, cx);
+                                this.run_text_search(id, cx);
                             })),
                     )
                     .child(
@@ -1368,13 +1303,13 @@ impl BrowseView {
                             .tooltip("Regular expression")
                             .when(s.regex, |b| b.primary())
                             .when(!s.regex, |b| b.ghost())
-                            .on_click(cx.listener(move |this, _, window, cx| {
+                            .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) =
                                     this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
                                 {
                                     s.regex = !s.regex;
                                 }
-                                this.run_text_search(id, window, cx);
+                                this.run_text_search(id, cx);
                             })),
                     )
                     .child(
@@ -1603,7 +1538,7 @@ impl BrowseView {
                 document::percent_decode(s)
             ),
         };
-        let lang = self.language.read(cx).status_for(id, &tab.uri);
+        let lang = self.language.read(cx).status_for(&tab.uri);
         let can_back = p.history.can_go_back();
         let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
@@ -1654,7 +1589,7 @@ impl BrowseView {
                         )
                     },
                 )
-                .child(render_language_status(lang.clone(), cx))
+                .child(render_language_status(lang, cx))
                 .child(
                     Button::new("nav-back")
                         .xsmall()
@@ -1662,7 +1597,7 @@ impl BrowseView {
                         .icon(Icon::new(gpui_kit::assets::IconName::ArrowLeft))
                         .tooltip("Back (⌘[)")
                         .disabled(!can_back)
-                        .on_click(cx.listener(|this, _, w, cx| this.go_back(&GoBack, w, cx))),
+                        .on_click(cx.listener(|this, _, w, cx| this.go(History::back, w, cx))),
                 )
                 .child(
                     Button::new("nav-forward")
@@ -1671,7 +1606,7 @@ impl BrowseView {
                         .icon(Icon::new(gpui_kit::assets::IconName::ArrowRight))
                         .tooltip("Forward (⌘])")
                         .disabled(!can_forward)
-                        .on_click(cx.listener(|this, _, w, cx| this.go_forward(&GoForward, w, cx))),
+                        .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
                 )
                 .child(
                     Button::new("definition")
@@ -1680,7 +1615,7 @@ impl BrowseView {
                         .label("Definition")
                         .tooltip("Go to Definition (⌘B)")
                         .on_click(cx.listener(|this, _, w, cx| {
-                            this.go_to_definition(&GoToDefinition, w, cx)
+                            this.request_nav(NavKind::Definitions, w, cx)
                         })),
                 )
                 .child(
@@ -1690,7 +1625,7 @@ impl BrowseView {
                         .label("References")
                         .tooltip("Find References (⌘U)")
                         .on_click(cx.listener(|this, _, w, cx| {
-                            this.find_references(&FindReferences, w, cx)
+                            this.request_nav(NavKind::References, w, cx)
                         })),
                 ),
         );
@@ -2066,9 +2001,17 @@ impl Render for BrowseView {
             .size_full()
             .key_context(BROWSE_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(Self::go_back))
-            .on_action(cx.listener(Self::go_forward))
-            .on_action(cx.listener(Self::go_to_definition))
+            .on_action(
+                cx.listener(|this, _: &GoBack, window, cx| this.go(History::back, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &GoForward, window, cx| {
+                    this.go(History::forward, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
+                this.request_nav(NavKind::Definitions, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
                 if let Some(tab) = this.active_tab(cx) {
                     let editor = tab.editor.clone();
@@ -2078,7 +2021,9 @@ impl Render for BrowseView {
                     });
                 }
             }))
-            .on_action(cx.listener(Self::find_references))
+            .on_action(cx.listener(|this, _: &FindReferences, window, cx| {
+                this.request_nav(NavKind::References, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
@@ -2097,9 +2042,6 @@ impl Render for BrowseView {
             .into_any_element()
     }
 }
-
-#[allow(dead_code)]
-fn _unused(_: PathBuf) {}
 
 #[cfg(test)]
 mod tests {

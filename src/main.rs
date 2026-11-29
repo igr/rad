@@ -15,10 +15,9 @@ fn main() {
         .with_assets(app::assets::AppAssets)
         .run(|cx| {
             gpui_kit::init(cx);
-            // First: turns an old language-settings.json into config.json before anyone reads it.
             // Notes about the file appear when the window becomes active and reloads it.
             let dir = projects::persistence::config_dir();
-            let (config, _) = config::load(&dir, &projects::persistence::data_dir());
+            let (config, _) = config::load(&dir);
             cx.set_global(config::CommitMessage(config.commit_message.clone()));
             let (theme, _) = config::UiTheme::load(&dir, &config.theme);
             config::apply_theme(&theme, cx);

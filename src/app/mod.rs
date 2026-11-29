@@ -2,8 +2,14 @@ pub mod assets;
 mod settings;
 mod window;
 
+use gpui_kit::component::{
+    Disableable as _, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    dialog::{Dialog, DialogAction, DialogClose, DialogFooter},
+};
 use gpui_kit::*;
 
+use crate::terminal::panel::TerminalPanel;
 pub use window::RadWindow;
 
 actions!(
@@ -201,10 +207,76 @@ pub fn open_main_window(cx: &mut App) {
     }
 }
 
+/// An alert with Cancel and `ok`; `on_ok` runs on the entity of `cx`.
+pub fn confirm<T: 'static>(
+    terminal: &Entity<TerminalPanel>,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    ok: &'static str,
+    on_ok: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    let (title, text) = (title.into(), text.into());
+    let this = cx.entity().downgrade();
+    let on_ok = std::rc::Rc::new(on_ok);
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let (this, on_ok) = (this.clone(), on_ok.clone());
+        alert
+            .title(title.clone())
+            .description(text.clone())
+            .confirm()
+            .ok_text(ok)
+            .cancel_text("Cancel")
+            .on_ok(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| on_ok(this, window, cx));
+                true
+            })
+    });
+    hide_terminal(terminal, window, cx);
+}
+
+pub fn open_dialog(
+    terminal: &Entity<TerminalPanel>,
+    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, build);
+    hide_terminal(terminal, window, cx);
+}
+
+/// The terminal surfaces sit above GPUI content: hides them under the dialog that just opened.
+/// Deferred, so the terminal panel can open dialogs too.
+fn hide_terminal(terminal: &Entity<TerminalPanel>, window: &mut Window, cx: &mut App) {
+    let terminal = terminal.downgrade();
+    window.defer(cx, move |window, cx| {
+        let _ = terminal.update(cx, |t, cx| t.sync_visibility(window, cx));
+    });
+}
+
+pub fn ok_cancel_footer(ok: impl Into<SharedString>, disabled: bool) -> DialogFooter {
+    DialogFooter::new()
+        .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
+        .child(DialogAction::new().child(Button::new("ok").label(ok).primary().disabled(disabled)))
+}
+
+/// `n word`, with an `s` unless `n` is 1.
+pub fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn counts_read_as_words() {
+        assert_eq!(plural(1, "terminal session"), "1 terminal session");
+        assert_eq!(plural(2, "terminal session"), "2 terminal sessions");
+        assert_eq!(plural(0, "terminal session"), "0 terminal sessions");
+    }
 
     #[test]
     fn project_search_works_while_the_editor_has_focus() {

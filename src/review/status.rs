@@ -32,11 +32,10 @@ pub type StatusCode = char;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Ordinary,
-    /// `2` record. `copy` is true for `C`, false for `R`.
+    /// `2` record: a rename or, with `C` in the XY code, a copy.
     Renamed {
         orig_path: GitPath,
         score: u32,
-        copy: bool,
     },
     Unmerged,
     Untracked,
@@ -70,7 +69,6 @@ pub struct BranchInfo {
     /// `None` on an unborn branch (`# branch.oid (initial)`).
     pub oid: Option<String>,
     pub head: Option<String>,
-    pub upstream: Option<String>,
 }
 
 impl BranchInfo {
@@ -156,44 +154,31 @@ pub fn parse(output: &[u8]) -> Result<Status, ParseError> {
                     "branch.head" => {
                         status.branch.head = (value != "(detached)").then_some(value);
                     }
-                    "branch.upstream" => status.branch.upstream = Some(value),
                     _ => {}
                 }
             }
-            b'1' => {
-                let (f, path) = split_fields(record, 8)?;
+            b'1' | b'2' => {
+                let renamed = record[0] == b'2';
+                let (f, path) = split_fields(record, if renamed { 9 } else { 8 })?;
                 let (x, y) = xy(f[1])?;
-                status.entries.push(StatusEntry {
-                    kind: EntryKind::Ordinary,
-                    index: x,
-                    worktree: y,
-                    path: GitPath(path.to_vec()),
-                    submodule: submodule(f[2])?,
-                    mode_head: f[3].into(),
-                    mode_index: f[4].into(),
-                    mode_worktree: f[5].into(),
-                    hash_head: f[6].into(),
-                    hash_index: f[7].into(),
-                });
-            }
-            b'2' => {
-                let (f, path) = split_fields(record, 9)?;
-                let (x, y) = xy(f[1])?;
-                let score_field = f[8];
-                let copy = score_field.starts_with('C');
-                let score = score_field
-                    .get(1..)
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(|| ParseError(format!("bad rename score {score_field:?}")))?;
-                let orig = records
-                    .next()
-                    .ok_or_else(|| ParseError("rename record without original path".into()))?;
-                status.entries.push(StatusEntry {
-                    kind: EntryKind::Renamed {
+                let kind = if renamed {
+                    let score_field = f[8];
+                    let score = score_field
+                        .get(1..)
+                        .and_then(|s| s.parse().ok())
+                        .ok_or_else(|| ParseError(format!("bad rename score {score_field:?}")))?;
+                    let orig = records
+                        .next()
+                        .ok_or_else(|| ParseError("rename record without original path".into()))?;
+                    EntryKind::Renamed {
                         orig_path: GitPath(orig.to_vec()),
                         score,
-                        copy,
-                    },
+                    }
+                } else {
+                    EntryKind::Ordinary
+                };
+                status.entries.push(StatusEntry {
+                    kind,
                     index: x,
                     worktree: y,
                     path: GitPath(path.to_vec()),
@@ -308,14 +293,9 @@ mod tests {
         let status = parse(&out).unwrap();
         assert_eq!(status.entries.len(), 2);
         match &status.entries[0].kind {
-            EntryKind::Renamed {
-                orig_path,
-                score,
-                copy,
-            } => {
+            EntryKind::Renamed { orig_path, score } => {
                 assert_eq!(orig_path.display(), "old name.txt");
                 assert_eq!(*score, 87);
-                assert!(!copy);
             }
             other => panic!("unexpected {other:?}"),
         }

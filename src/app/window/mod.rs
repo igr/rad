@@ -1,8 +1,6 @@
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar,
-    WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex,
     input::{Input, InputState},
     label::Label,
@@ -86,7 +84,7 @@ impl RadWindow {
     /// Reads config.json again, so a hand edit applies when the window becomes active.
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.session.read(cx).config_dir.clone();
-        let (config, loaded) = crate::config::load(&dir, &dir);
+        let (config, loaded) = crate::config::load(&dir);
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         let mut notes = loaded.all();
@@ -96,7 +94,7 @@ impl RadWindow {
         // Server settings apply only from a usable section; otherwise the running ones stay.
         let usable = loaded.file.is_none() && loaded.language_servers.is_none();
         let servers = usable.then(|| config.language_servers.clone());
-        let note = loaded.file.clone().or(loaded.language_servers.clone());
+        let note = loaded.file.clone().or(loaded.language_servers);
         let language = self.browse.read(cx).language.clone();
         language.update(cx, |l, cx| l.apply_settings(servers, note, cx));
         if notes != self.config_notes {
@@ -234,37 +232,33 @@ impl RadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let weak = cx.entity().downgrade();
         let (title, ok) = match kind {
             CloseKind::Window => ("Close the RAD window?", "Terminate and Close"),
             CloseKind::Quit => ("Quit RAD?", "Terminate and Quit"),
         };
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let weak = weak.clone();
-            alert
-                .title(title)
-                .description(format!(
-                    "{running} terminal session{} still running. Their processes will be stopped.",
-                    if running == 1 { " is" } else { "s are" }
-                ))
-                .confirm()
-                .ok_text(ok)
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.closing_confirmed = true;
-                        match kind {
-                            CloseKind::Quit => cx.quit(),
-                            CloseKind::Window => {
-                                this.shutdown(cx);
-                                window.remove_window();
-                            }
-                        }
-                    });
-                    true
-                })
-        });
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
+        let text = format!(
+            "{} {} still running. Their processes will be stopped.",
+            plural(running, "terminal session"),
+            if running == 1 { "is" } else { "are" }
+        );
+        confirm(
+            &self.terminal,
+            title,
+            text,
+            ok,
+            move |this, window, cx| {
+                this.closing_confirmed = true;
+                match kind {
+                    CloseKind::Quit => cx.quit(),
+                    CloseKind::Window => {
+                        this.shutdown(cx);
+                        window.remove_window();
+                    }
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,34 +333,29 @@ impl RadWindow {
             return;
         };
         let running = self.terminal.read(cx).running_for_project(id);
-        let weak = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let weak = weak.clone();
-            let description = if running > 0 {
-                format!(
-                    "{running} terminal session{} of this project will be terminated. Only RAD's record is removed; files on disk are not touched.",
-                    if running == 1 { "" } else { "s" }
-                )
-            } else {
-                "Only RAD's record is removed; files on disk are not touched.".to_string()
-            };
-            alert
-                .title(format!("Remove “{name}” from RAD?"))
-                .description(description)
-                .confirm()
-                .ok_text(if running > 0 { "Terminate Sessions and Remove" } else { "Remove" })
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.terminal.update(cx, |t, cx| t.terminate_project(id, cx));
-                        this.session.update(cx, |s, cx| s.remove_project(id, cx));
-                        let view = this.session.read(cx).store.ui.active_view;
-                        this.apply_view(view, window, cx);
-                    });
-                    true
-                })
-        });
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
+        let kept = "Only RAD's record is removed; files on disk are not touched.";
+        let (text, ok) = if running > 0 {
+            let sessions = plural(running, "terminal session");
+            let text = format!("{sessions} of this project will be terminated. {kept}");
+            (text, "Terminate Sessions and Remove")
+        } else {
+            (kept.to_string(), "Remove")
+        };
+        confirm(
+            &self.terminal,
+            format!("Remove “{name}” from RAD?"),
+            text,
+            ok,
+            move |this, window, cx| {
+                this.terminal
+                    .update(cx, |t, cx| t.terminate_project(id, cx));
+                this.session.update(cx, |s, cx| s.remove_project(id, cx));
+                let view = this.session.read(cx).store.ui.active_view;
+                this.apply_view(view, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     fn new_group(&mut self, _: &NewGroup, window: &mut Window, cx: &mut Context<Self>) {
@@ -374,11 +363,7 @@ impl RadWindow {
             "New Group",
             "Create",
             String::new(),
-            |name, this, cx| {
-                this.session.update(cx, |s, cx| {
-                    s.new_group(name, cx);
-                });
-            },
+            |name, this, cx| this.session.update(cx, |s, cx| s.new_group(name, cx)),
             window,
             cx,
         );
@@ -421,25 +406,16 @@ impl RadWindow {
             self.close_projects(&ids, window, cx);
             return;
         }
-        let weak = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let weak = weak.clone();
-            let ids = ids.clone();
-            alert
-                .title(title.clone())
-                .description(format!(
-                    "{running} terminal session{} will be stopped.",
-                    if running == 1 { "" } else { "s" }
-                ))
-                .confirm()
-                .ok_text("Terminate and Close")
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| this.close_projects(&ids, window, cx));
-                    true
-                })
-        });
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
+        let text = format!("{} will be stopped.", plural(running, "terminal session"));
+        confirm(
+            &self.terminal,
+            title,
+            text,
+            "Terminate and Close",
+            move |this, window, cx| this.close_projects(&ids, window, cx),
+            window,
+            cx,
+        );
     }
 
     /// Saves Browse state, stops the projects' terminals, then closes them.
@@ -468,44 +444,38 @@ impl RadWindow {
         let weak = cx.entity().downgrade();
         let field = input.clone();
         let on_ok = std::rc::Rc::new(on_ok);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let weak = weak.clone();
-            let input2 = input.clone();
-            let on_ok = on_ok.clone();
-            // A blank name (empty or only white space) cannot be confirmed.
-            let blank = group_name(&input.read(cx).value()).is_none();
-            dialog
-                .title(title)
-                .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
-                    d.child(
-                        Label::new("The name cannot be empty.")
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                }))
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
+        open_dialog(
+            &self.terminal,
+            move |dialog, _, cx| {
+                let weak = weak.clone();
+                let input2 = input.clone();
+                let on_ok = on_ok.clone();
+                // A blank name (empty or only white space) cannot be confirmed.
+                let blank = group_name(&input.read(cx).value()).is_none();
+                dialog
+                    .title(title)
+                    .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
+                        d.child(
+                            Label::new("The name cannot be empty.")
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
                         )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("ok").label(ok).primary().disabled(blank)),
-                        ),
-                )
-                .on_ok(move |_, _, cx| {
-                    let text = input2.read(cx).value().to_string();
-                    let Some(name) = group_name(&text).map(str::to_string) else {
-                        return false;
-                    };
-                    let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
-                    true
-                })
-        });
+                    }))
+                    .footer(ok_cancel_footer(ok, blank))
+                    .on_ok(move |_, _, cx| {
+                        let text = input2.read(cx).value().to_string();
+                        let Some(name) = group_name(&text).map(str::to_string) else {
+                            return false;
+                        };
+                        let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
+                        true
+                    })
+            },
+            window,
+            cx,
+        );
         // Opening a dialog moves focus to the dialog; focus the field afterwards.
         field.update(cx, |i, cx| i.focus(window, cx));
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
     }
 
     fn set_build_root(&mut self, _: &SetBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
@@ -552,29 +522,20 @@ impl RadWindow {
         let language = self.browse.read(cx).language.clone();
         let session = self.session.clone();
         let view = cx.new(|cx| LanguageSettingsView::new(language, session, window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let v = view.clone();
-            dialog
-                .title("Language Settings")
-                .w(px(620.))
-                .child(view.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
-                        )
-                        .child(
-                            DialogAction::new().child(
-                                Button::new("ok")
-                                    .label("Save and Restart Servers")
-                                    .primary(),
-                            ),
-                        ),
-                )
-                .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
-        });
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
+        open_dialog(
+            &self.terminal,
+            move |dialog, _, _| {
+                let v = view.clone();
+                dialog
+                    .title("Language Settings")
+                    .w(px(620.))
+                    .child(view.clone())
+                    .footer(ok_cancel_footer("Save and Restart Servers", false))
+                    .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
+            },
+            window,
+            cx,
+        );
     }
 
     fn open_launch_settings(
@@ -589,31 +550,26 @@ impl RadWindow {
         };
         let session = self.session.clone();
         let view = cx.new(|cx| LaunchSettingsView::new(session, project, window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let v = view.clone();
-            dialog
-                .title("Launch Settings")
-                .w(px(680.))
-                .child(
-                    div()
-                        .id("launch-settings")
-                        .max_h(px(560.))
-                        .overflow_y_scroll()
-                        .child(view.clone()),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
-                        )
-                        .child(
-                            DialogAction::new().child(Button::new("ok").label("Save").primary()),
-                        ),
-                )
-                .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
-        });
-        self.terminal.update(cx, |t, cx| t.sync_overlay(window, cx));
+        open_dialog(
+            &self.terminal,
+            move |dialog, _, _| {
+                let v = view.clone();
+                dialog
+                    .title("Launch Settings")
+                    .w(px(680.))
+                    .child(
+                        div()
+                            .id("launch-settings")
+                            .max_h(px(560.))
+                            .overflow_y_scroll()
+                            .child(view.clone()),
+                    )
+                    .footer(ok_cancel_footer("Save", false))
+                    .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
+            },
+            window,
+            cx,
+        );
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {

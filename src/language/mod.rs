@@ -55,6 +55,13 @@ impl Backend {
             Backend::Kotlin => "kotlin",
         }
     }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Backend::Java => "jdtls",
+            Backend::Kotlin => "kotlin-lsp",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -112,7 +119,6 @@ struct Server {
     progress: HashMap<String, Progress>,
     service_ready: bool,
     process: Option<process::ServerProcess>,
-    state_dir: Option<PathBuf>,
     /// Kotlin LSP import phase from `intellij/workspaceImportState`.
     import_phase: Option<String>,
     waiters: Vec<oneshot::Sender<Result<Arc<Connection>, String>>>,
@@ -131,7 +137,6 @@ impl Server {
             progress: HashMap::new(),
             service_ready: false,
             process: None,
-            state_dir: None,
             import_phase: None,
             waiters: Vec::new(),
             opened: HashMap::new(),
@@ -311,7 +316,7 @@ impl LanguageManager {
             crate::config::update_language_servers(&config_dir, change).map_err(|e| {
                 format!(
                     "Could not save {}: {e}",
-                    crate::platform::tilde(&settings::settings_path(&config_dir))
+                    crate::platform::tilde(&crate::config::config_path(&config_dir))
                 )
             })?;
         self.apply_settings(Some(settings), None, cx);
@@ -336,12 +341,7 @@ impl LanguageManager {
                     keys.push(key.clone());
                 }
             }
-            for key in keys {
-                if let Some(mut s) = self.servers.remove(&key) {
-                    Self::stop_server(&mut s, false);
-                }
-                self.ensure_server(&key, cx);
-            }
+            self.restart(keys, false, cx);
         }
         cx.notify();
     }
@@ -390,7 +390,7 @@ impl LanguageManager {
         Ok(ServerKey { backend, build })
     }
 
-    pub fn status_for(&self, project: ProjectId, uri: &DocUri) -> LanguageStatus {
+    pub fn status_for(&self, uri: &DocUri) -> LanguageStatus {
         if Backend::for_uri(uri).is_none() {
             return LanguageStatus::NotApplicable;
         }
@@ -399,7 +399,6 @@ impl LanguageManager {
             DocUri::Virtual(_) => self.virtual_owner.get(uri),
             DocUri::Git { .. } => None,
         };
-        let _ = project;
         match key.and_then(|k| self.servers.get(k)) {
             None if self.env_pending => {
                 LanguageStatus::Starting("waiting for the shell environment…".into())
@@ -539,18 +538,14 @@ impl LanguageManager {
             self.env_pending = true;
             return;
         };
-        let login = Some(login);
-        let dirs = login.as_deref().map(|e| e.path_dirs()).unwrap_or_default();
+        let dirs = login.path_dirs();
         let mut server = Server::new(key.clone());
         // Locking the cache, finding Java (a process) and spawning happen off the UI thread.
         let cache = self.server_cache_dir(key);
         let settings = self.settings.clone();
         let log_dir = self.log_dir.clone();
         let wipe = self.pending_wipe.remove(key);
-        let path_var = login
-            .as_deref()
-            .and_then(|e| e.path_var())
-            .map(str::to_string);
+        let path_var = login.path_var().map(str::to_string);
         let k = key.clone();
         server._task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -566,7 +561,7 @@ impl LanguageManager {
                         let plan = launch::launch_plan(
                             &k2,
                             &settings,
-                            &lock.dir.clone(),
+                            &lock.dir,
                             &dirs,
                             path_var.as_deref(),
                         )?;
@@ -577,11 +572,10 @@ impl LanguageManager {
                 let started = this.update(cx, |this, cx| {
                     let server = this.servers.get_mut(&k)?;
                     match launched {
-                        Ok((proc_, conn, rx, plan)) => {
+                        Ok((proc_, conn, rx, init_options)) => {
                             server.process = Some(proc_);
                             server.conn = Some(conn.clone());
-                            server.state_dir = Some(plan.state_dir.clone());
-                            let init = launch::initialize_params(&k, &plan.init_options);
+                            let init = launch::initialize_params(&k, &init_options);
                             cx.notify();
                             Some((conn, rx, init))
                         }
@@ -617,12 +611,8 @@ impl LanguageManager {
                     .replace(|c: char| !c.is_ascii_alphanumeric(), "_")
             })
             .unwrap_or_default();
-        let backend = match key.backend {
-            Backend::Java => "jdtls",
-            Backend::Kotlin => "kotlin-lsp",
-        };
         self.cache_dir
-            .join(backend)
+            .join(key.backend.slug())
             .join(format!("{name}-{:016x}", h.finish()))
     }
 
@@ -751,36 +741,13 @@ impl LanguageManager {
             Incoming::Request { id, method, params } => {
                 let reply = match method.as_str() {
                     "workspace/configuration" => {
-                        let items = params
-                            .get("items")
-                            .and_then(|i| i.as_array())
-                            .cloned()
-                            .unwrap_or_default();
-                        let settings = launch::jdt_settings();
-                        Ok(Value::Array(
-                            items
-                                .iter()
-                                .map(|item| match item.get("section").and_then(|s| s.as_str()) {
-                                    Some("java") if key.backend == Backend::Java => {
-                                        settings["java"].clone()
-                                    }
-                                    Some(path)
-                                        if key.backend == Backend::Java
-                                            && path.starts_with("java.") =>
-                                    {
-                                        path.split('.').fold(settings.clone(), |v, part| {
-                                            v.get(part).cloned().unwrap_or(Value::Null)
-                                        })
-                                    }
-                                    _ => Value::Null,
-                                })
-                                .collect(),
-                        ))
+                        Ok(launch::configuration_reply(key.backend, &params))
                     }
                     "client/registerCapability"
                     | "client/unregisterCapability"
-                    | "window/workDoneProgress/create" => Ok(Value::Null),
-                    "window/showMessageRequest" | "window/showDocument" => Ok(Value::Null),
+                    | "window/workDoneProgress/create"
+                    | "window/showMessageRequest"
+                    | "window/showDocument" => Ok(Value::Null),
                     "workspace/workspaceFolders" => {
                         let uri = file_uri(&key.build.root).map(|u| u.as_str().to_string());
                         Ok(json!([{"uri": uri, "name": key.build.label()}]))
@@ -800,15 +767,12 @@ impl LanguageManager {
                     .as_ref()
                     .and_then(|p| crate::platform::peek_exit(p.pgid))
                     .unwrap_or_else(|| "connection closed".into());
-                if server.status != ServerStatus::Failed("stopped".into()) {
-                    let hint = server
-                        .state_dir
-                        .as_deref()
-                        .and_then(|d| launch::diagnose_exit(key.backend, d))
-                        .unwrap_or_else(|| "see the language server log, then Restart".into());
-                    server.status =
-                        ServerStatus::Failed(format!("the server exited ({code}): {hint}"));
-                }
+                let hint = server
+                    .process
+                    .as_ref()
+                    .and_then(|p| launch::diagnose_exit(key.backend, &p.lock.dir))
+                    .unwrap_or_else(|| "see the language server log, then Restart".into());
+                server.status = ServerStatus::Failed(format!("the server exited ({code}): {hint}"));
                 server.conn = None;
                 server.opened.clear();
                 for w in server.waiters.drain(..) {
@@ -852,8 +816,7 @@ impl LanguageManager {
 
     /// Stops a server. `wait` blocks until its process group is gone (app quit); otherwise the
     /// group is stopped on a helper thread and its state lock is released afterwards.
-    fn stop_server(server: &mut Server, wait: bool) {
-        server.status = ServerStatus::Failed("stopped".into());
+    fn stop_server(mut server: Server, wait: bool) {
         if let Some(conn) = server.conn.take() {
             let (_, _shutdown) = conn.request("shutdown", Value::Null);
             let _ = conn.notify("exit", Value::Null);
@@ -871,10 +834,28 @@ impl LanguageManager {
     }
 
     pub fn shutdown_all(&mut self, cx: &mut Context<Self>) {
-        for (_, mut s) in self.servers.drain() {
-            Self::stop_server(&mut s, true);
+        for (_, s) in self.servers.drain() {
+            Self::stop_server(s, true);
         }
         self.virtual_owner.clear();
+        cx.notify();
+    }
+
+    fn stop(&mut self, key: &ServerKey) {
+        if let Some(s) = self.servers.remove(key) {
+            Self::stop_server(s, false);
+        }
+    }
+
+    fn restart(&mut self, keys: Vec<ServerKey>, wipe: bool, cx: &mut Context<Self>) {
+        for key in keys {
+            self.stop(&key);
+            if wipe {
+                // The next launch wipes the state after it holds the lock (old server gone).
+                self.pending_wipe.insert(key.clone());
+            }
+            self.ensure_server(&key, cx);
+        }
         cx.notify();
     }
 
@@ -891,22 +872,15 @@ impl LanguageManager {
     }
 
     pub fn restart_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        for key in self.keys_for_project(project, cx) {
-            if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s, false);
-            }
-            self.ensure_server(&key, cx);
-        }
-        cx.notify();
+        let keys = self.keys_for_project(project, cx);
+        self.restart(keys, false, cx);
     }
 
     /// Applies a changed build root: stops the project's servers and starts servers for the
     /// new import boundaries of the open documents.
     pub fn reconfigure_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         for key in self.keys_for_project(project, cx) {
-            if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s, false);
-            }
+            self.stop(&key);
         }
         // A dependency source of a stopped server must not start that server again.
         self.virtual_owner
@@ -916,20 +890,12 @@ impl LanguageManager {
 
     /// Re-imports by discarding the server's cache directory and starting again.
     pub fn reimport_for_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        for key in self.keys_for_project(project, cx) {
-            if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s, false);
-            }
-            // The next launch wipes the state after it holds the lock (old server gone).
-            self.pending_wipe.insert(key.clone());
-            self.ensure_server(&key, cx);
-        }
-        cx.notify();
+        let keys = self.keys_for_project(project, cx);
+        self.restart(keys, true, cx);
     }
 
-    /// Stops servers no other project still uses.
     /// Stops the servers that no open project uses any more.
-    pub fn project_closed(&mut self, _project: ProjectId, cx: &mut Context<Self>) {
+    pub fn project_closed(&mut self, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
         let roots: Vec<PathBuf> = ws.store.open_projects().map(|p| p.root.clone()).collect();
         let worktrees: Vec<PathBuf> = ws
@@ -944,9 +910,7 @@ impl LanguageManager {
             .cloned()
             .collect();
         for key in unused {
-            if let Some(mut s) = self.servers.remove(&key) {
-                Self::stop_server(&mut s, false);
-            }
+            self.stop(&key);
         }
         self.virtual_owner
             .retain(|_, k| self.servers.contains_key(k));
@@ -1122,12 +1086,7 @@ impl LanguageManager {
     }
 
     /// Fetches the text of a server-provided virtual document (for example a `jdt://` class).
-    pub fn request_virtual_document(
-        &mut self,
-        _project: Option<ProjectId>,
-        uri: DocUri,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn request_virtual_document(&mut self, uri: DocUri, cx: &mut Context<Self>) {
         let Some(key) = self.virtual_owner.get(&uri).cloned() else {
             cx.emit(LanguageEvent::VirtualDocument {
                 uri,
@@ -1170,10 +1129,11 @@ type Launched = (
     process::ServerProcess,
     Arc<Connection>,
     smol::channel::Receiver<Incoming>,
-    launch::LaunchPlan,
+    Value,
 );
 
 /// Starts the server process in its own process group, with stderr in RAD's log directory.
+/// Also returns the plan's initialization options.
 fn spawn_process(
     log_dir: &Path,
     key: &ServerKey,
@@ -1181,12 +1141,9 @@ fn spawn_process(
     lock: process::StateLock,
 ) -> Result<Launched, String> {
     // One log per backend and build root: <backend>-<root>.log
-    let backend = match key.backend {
-        Backend::Java => "jdtls",
-        Backend::Kotlin => "kotlin-lsp",
-    };
     let log_file = log_dir.join(format!(
-        "{backend}-{}.log",
+        "{}-{}.log",
+        key.backend.slug(),
         plan.state_dir
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -1221,7 +1178,7 @@ fn spawn_process(
     let proc_ = process::ServerProcess::new(child, lock);
     let (tx, rx) = smol::channel::unbounded();
     let conn = Connection::start(stdout, stdin, tx);
-    Ok((proc_, conn, rx, plan))
+    Ok((proc_, conn, rx, plan.init_options))
 }
 
 const TIMED_OUT: &str =
@@ -1528,11 +1485,7 @@ mod tests {
         assert_eq!(single.len(), 1);
         assert_eq!(single[0].uri, DocUri::file("/p/A.java"));
         assert_eq!(single[0].range.start.line, 3);
-        let many = parse_locations(
-            &json!([loc.clone(), loc.clone()]),
-            PositionEncoding::Utf16,
-            "s",
-        );
+        let many = parse_locations(&json!([loc.clone(), loc]), PositionEncoding::Utf16, "s");
         assert_eq!(many.len(), 1, "duplicates removed");
         let links = parse_locations(&json!([link]), PositionEncoding::Utf16, "s");
         assert_eq!(links[0].range.start.character, 13);

@@ -2,9 +2,7 @@
 //! They start JVMs and take minutes, so they are ignored by default:
 //! `cargo test --bin rad live_ -- --ignored --test-threads=1`
 
-use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -12,11 +10,12 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::build_root::build_root_for;
-use super::launch::{initialize_params, jdt_settings, launch_plan};
+use super::launch::{configuration_reply, initialize_params, jdt_settings, launch_plan};
 use super::position::{LineIndex, PositionEncoding};
+use super::process::{ServerProcess, StateLock};
 use super::settings::LanguageSettings;
 use super::transport::{Connection, Incoming};
-use super::{Backend, NavTarget, ServerKey, parse_locations};
+use super::{Backend, NavTarget, ServerKey, parse_locations, spawn_process};
 use crate::browse::document::{DocUri, file_uri};
 
 fn repo() -> PathBuf {
@@ -33,7 +32,7 @@ fn settings() -> LanguageSettings {
 
 struct LiveServer {
     conn: Arc<Connection>,
-    child: Child,
+    _process: ServerProcess,
     ready: Arc<AtomicBool>,
     _state: tempfile::TempDir,
 }
@@ -42,12 +41,8 @@ impl Drop for LiveServer {
     fn drop(&mut self) {
         let (_, _r) = self.conn.request("shutdown", Value::Null);
         let _ = self.conn.notify("exit", Value::Null);
+        // Then dropping `_process` kills what is left of the group.
         std::thread::sleep(Duration::from_millis(500));
-        // SAFETY: signals only the process group created for this server.
-        unsafe {
-            libc::killpg(self.child.id() as i32, libc::SIGKILL);
-        }
-        let _ = self.child.wait();
     }
 }
 
@@ -69,20 +64,10 @@ impl LiveServer {
         let state = tempfile::tempdir().unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        let plan = launch_plan(&key, &settings(), state.path(), &dirs, None).expect("launch plan");
-        let log = std::fs::File::create(state.path().join("stderr.log")).unwrap();
-        let mut cmd = plan.command();
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::from(log))
-            .process_group(0);
-        let mut child = cmd.spawn().expect("spawn server");
-        let (tx, rx) = smol::channel::unbounded();
-        let conn = Connection::start(
-            child.stdout.take().unwrap(),
-            child.stdin.take().unwrap(),
-            tx,
-        );
+        let lock = StateLock::acquire(state.path(), Duration::ZERO).unwrap();
+        let plan = launch_plan(&key, &settings(), &lock.dir, &dirs, None).expect("launch plan");
+        let (process, conn, rx, init_options) =
+            spawn_process(state.path(), &key, plan, lock).expect("spawn server");
         let ready = Arc::new(AtomicBool::new(false));
         let r = ready.clone();
         let c = conn.clone();
@@ -91,16 +76,7 @@ impl LiveServer {
                 match msg {
                     Incoming::Request { id, method, params } => {
                         let result = if method == "workspace/configuration" {
-                            let n = params["items"].as_array().map(|a| a.len()).unwrap_or(0);
-                            let java = jdt_settings()["java"].clone();
-                            Value::Array(
-                                (0..n)
-                                    .map(|i| match params["items"][i]["section"].as_str() {
-                                        Some("java") => java.clone(),
-                                        _ => Value::Null,
-                                    })
-                                    .collect(),
-                            )
+                            configuration_reply(backend, &params)
                         } else {
                             Value::Null
                         };
@@ -119,7 +95,7 @@ impl LiveServer {
                 }
             }
         });
-        let (_, init) = conn.request("initialize", initialize_params(&key, &plan.init_options));
+        let (_, init) = conn.request("initialize", initialize_params(&key, &init_options));
         let result = wait(init, 120)
             .expect("initialize answered")
             .expect("initialize ok");
@@ -134,7 +110,7 @@ impl LiveServer {
         }
         LiveServer {
             conn,
-            child,
+            _process: process,
             ready,
             _state: state,
         }

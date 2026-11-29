@@ -45,13 +45,9 @@ impl Default for LanguageSettings {
     }
 }
 
-pub fn settings_path(config_dir: &Path) -> PathBuf {
-    config::config_path(config_dir)
-}
-
 impl LanguageSettings {
     pub fn load(config_dir: &Path) -> (Self, Option<String>) {
-        let (config, notes) = config::load(config_dir, config_dir);
+        let (config, notes) = config::load(config_dir);
         (
             config.language_servers,
             notes.file.or(notes.language_servers),

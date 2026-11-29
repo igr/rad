@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::platform::is_env_name;
+
 /// POSIX single-quote quoting: the result is one word for `/bin/sh`.
 pub fn shell_quote(s: &str) -> String {
     if !s.is_empty()
@@ -94,6 +96,28 @@ pub fn join_args(args: &[String]) -> String {
         .join(" ")
 }
 
+/// The arguments and the `KEY=value` environment entries of a saved command, as typed.
+pub fn parse_args_and_env(
+    args: &str,
+    env: &str,
+) -> Result<(Vec<String>, BTreeMap<String, String>), String> {
+    let args = split_args(args).map_err(|e| format!("arguments: {e}"))?;
+    let mut vars = BTreeMap::new();
+    for entry in split_args(env).map_err(|e| format!("environment: {e}"))? {
+        match entry.split_once('=') {
+            Some((k, v)) if is_env_name(k) => {
+                vars.insert(k.to_string(), v.to_string());
+            }
+            _ => {
+                return Err(format!(
+                    "environment entry “{entry}” must look like KEY=value."
+                ));
+            }
+        }
+    }
+    Ok((args, vars))
+}
+
 /// A resolved launch: either the user's login shell or a program with arguments.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LaunchSpec {
@@ -181,6 +205,39 @@ mod tests {
         assert!(split_args("'open").is_err());
         assert!(split_args("\"open").is_err());
         assert_eq!(split_args("").unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn launch_settings_text_reads_back_and_bad_entries_are_named() {
+        let args: Vec<String> = ["--model", "opus", "a b", "it's"]
+            .map(String::from)
+            .to_vec();
+        let mut env = BTreeMap::new();
+        env.insert("A_1".to_string(), "x y".to_string());
+        env.insert("EMPTY".to_string(), String::new());
+        env.insert("URL".to_string(), "a=b".to_string());
+        let entries: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        assert_eq!(
+            parse_args_and_env(&join_args(&args), &join_args(&entries)),
+            Ok((args, env))
+        );
+        for bad in ["=x", "A-B=1", "NOEQ"] {
+            let e = parse_args_and_env("", bad).unwrap_err();
+            assert_eq!(
+                e,
+                format!("environment entry “{bad}” must look like KEY=value.")
+            );
+        }
+        assert!(
+            parse_args_and_env("'open", "")
+                .unwrap_err()
+                .starts_with("arguments: ")
+        );
+        assert!(
+            parse_args_and_env("", "'open")
+                .unwrap_err()
+                .starts_with("environment: ")
+        );
     }
 
     #[test]

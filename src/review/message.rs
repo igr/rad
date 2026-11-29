@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
-use super::git::{self, GitOutput, PATCH_FLAGS, PrivateIndex, os};
+use super::branch;
+use super::git::{self, PATCH_FLAGS, PrivateIndex, os};
 use super::status::GitPath;
 use crate::config::MessageCommand;
 use crate::platform::{LoginEnvironment, expand_home, find_executable, read_all, wait_group};
@@ -41,20 +42,14 @@ pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<
         let mut args = vec![os("add"), os("--intent-to-add"), os("--")];
         args.extend(on_disk);
         let objects = index.object_dir()?;
-        ok(git::run_with_objects(
-            worktree,
-            &args,
-            64 * 1024,
-            &index,
-            &objects,
-        )?)?;
+        git::run_with_objects(worktree, &args, 64 * 1024, &index, &objects)?.ok()?;
     }
     let base = base(worktree)?;
     let mut args = vec![os("diff")];
     args.extend(PATCH_FLAGS.map(os));
     args.extend([OsStr::new(&base), os("--")]);
     args.extend(names);
-    let out = ok(git::run_with(worktree, &args, limit, Some(&index))?)?;
+    let out = git::run_with(worktree, &args, limit, Some(&index))?.ok()?;
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.truncated {
         text.push_str("\n[RAD: the rest of the diff was cut]\n");
@@ -64,30 +59,11 @@ pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<
 
 /// HEAD, or the empty tree when there is no commit yet.
 fn base(worktree: &Path) -> Result<String> {
-    let head = git::run(
-        worktree,
-        &[
-            os("rev-parse"),
-            os("--verify"),
-            os("--quiet"),
-            os("HEAD^{commit}"),
-        ],
-        4096,
-    )?;
-    let out = if head.code == Some(0) {
-        head
-    } else {
-        let args = [os("hash-object"), os("-t"), os("tree"), os("--stdin")];
-        ok(git::run(worktree, &args, 4096)?)?
-    };
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-}
-
-fn ok(out: GitOutput) -> Result<GitOutput> {
-    if out.code != Some(0) {
-        bail!("{}", out.stderr.trim());
+    if let Some(head) = branch::resolve(worktree, "HEAD")? {
+        return Ok(head);
     }
-    Ok(out)
+    let args = [os("hash-object"), os("-t"), os("tree"), os("--stdin")];
+    Ok(git::run(worktree, &args, 4096)?.ok()?.text())
 }
 
 /// Runs the owner's command in `worktree` with `diff` on stdin and returns what it prints. It

@@ -36,8 +36,6 @@ macro_rules! id_type {
     };
 }
 
-pub(crate) use id_type;
-
 id_type!(ProjectId);
 id_type!(GroupId);
 id_type!(LaunchConfigId);
@@ -96,7 +94,7 @@ impl Project {
 pub struct LaunchConfig {
     pub id: LaunchConfigId,
     pub name: String,
-    /// Executable name or absolute path. Empty means the user's login shell.
+    /// Executable name or path; `~/` is the home folder.
     pub executable: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -503,7 +501,7 @@ pub fn group_name(text: &str) -> Option<&str> {
 }
 
 /// Case-insensitive name order; equal names fall back to the exact name.
-pub(crate) fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
+fn by_name(a: &str, b: &str) -> std::cmp::Ordering {
     a.to_lowercase()
         .cmp(&b.to_lowercase())
         .then_with(|| a.cmp(b))

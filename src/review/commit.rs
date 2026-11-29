@@ -64,13 +64,11 @@ pub fn commit(
         run(worktree, &["add"], untracked)?;
     }
     run(worktree, &["commit", "--only", "-m", message], paths)?;
-    Ok(run(worktree, &["rev-parse", "--short", "HEAD"], &[])?
-        .trim()
-        .to_string())
+    run(worktree, &["rev-parse", "--short", "HEAD"], &[])
 }
 
-/// Runs Git with `args` and `paths`. The paths go in a file (`--pathspec-from-file`), so any
-/// number of them fits. A failure carries Git's own message.
+/// Runs Git with `args` and `paths`, and returns what it prints, trimmed. The paths go in a file
+/// (`--pathspec-from-file`), so any number of them fits. A failure carries Git's own message.
 fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
     let list = match paths {
         [] => None,
@@ -84,16 +82,7 @@ fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
             OsStr::new("--pathspec-file-nul"),
         ]);
     }
-    let out = git::run(worktree, &all, 1024 * 1024)?;
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    if out.code != Some(0) {
-        let text = match out.stderr.trim() {
-            "" => stdout.trim(),
-            stderr => stderr,
-        };
-        bail!("{text}");
-    }
-    Ok(stdout)
+    Ok(git::run(worktree, &all, 1024 * 1024)?.ok()?.text())
 }
 
 /// Paths in a new temporary file, each followed by NUL. Dropping it removes the file.

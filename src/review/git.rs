@@ -97,6 +97,25 @@ pub struct GitOutput {
     pub truncated: bool,
 }
 
+impl GitOutput {
+    /// Fails with Git's own message (stderr, or stdout when stderr is empty) unless Git exited
+    /// with 0.
+    pub fn ok(self) -> Result<Self> {
+        if self.code != Some(0) {
+            match self.stderr.trim() {
+                "" => bail!("{}", self.text()),
+                stderr => bail!("{stderr}"),
+            }
+        }
+        Ok(self)
+    }
+
+    /// Stdout as text, trimmed.
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.stdout).trim().to_string()
+    }
+}
+
 /// Runs git, keeping at most `limit` bytes of stdout. Excess output is drained and flagged.
 pub fn run(cwd: &Path, args: &[&OsStr], limit: usize) -> Result<GitOutput> {
     run_with(cwd, args, limit, None)
@@ -122,10 +141,9 @@ impl PrivateIndex {
                 os("index"),
             ],
             64 * 1024,
-        )?;
-        if out.code != Some(0) {
-            bail!("git rev-parse --git-path failed: {}", out.stderr.trim());
-        }
+        )?
+        .ok()
+        .context("git rev-parse --git-path failed")?;
         let real = PathBuf::from(OsStr::from_bytes(out.stdout.trim_ascii_end()));
         let seq = PRIVATE_INDEX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("rad-index-{}-{seq}", std::process::id()));
@@ -313,10 +331,9 @@ pub fn status(worktree: &Path) -> Result<Status> {
             os("--ignore-submodules=none"),
         ],
         64 * 1024 * 1024,
-    )?;
-    if out.code != Some(0) {
-        bail!("git status failed: {}", out.stderr.trim());
-    }
+    )?
+    .ok()
+    .context("git status failed")?;
     if out.truncated {
         bail!("git status output exceeded 64 MB");
     }
@@ -445,10 +462,9 @@ pub(crate) fn run_patch(
 
 /// Reads a blob at `rev:path` (e.g. `HEAD:src/A.java` or `:src/A.java` for the index).
 pub fn show_blob(worktree: &Path, spec: &[u8], limit: usize) -> Result<Vec<u8>> {
-    let out = run(worktree, &[os("show"), OsStr::from_bytes(spec)], limit)?;
-    if out.code != Some(0) {
-        bail!("git show failed: {}", out.stderr.trim());
-    }
+    let out = run(worktree, &[os("show"), OsStr::from_bytes(spec)], limit)?
+        .ok()
+        .context("git show failed")?;
     if out.truncated {
         bail!("file is larger than {} bytes", limit);
     }

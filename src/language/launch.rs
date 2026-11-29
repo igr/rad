@@ -175,6 +175,29 @@ pub fn jdt_settings() -> Value {
     })
 }
 
+/// The answer to `workspace/configuration`: RAD's JDT settings for the `java` sections.
+pub fn configuration_reply(backend: Backend, params: &Value) -> Value {
+    let settings = jdt_settings();
+    params["items"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|item| match item["section"].as_str() {
+            Some(section)
+                if backend == Backend::Java
+                    && (section == "java" || section.starts_with("java.")) =>
+            {
+                settings
+                    .pointer(&format!("/{}", section.replace('.', "/")))
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        })
+        .collect()
+}
+
 fn jdt_init_options(build: &BuildRoot) -> Value {
     let root_uri = file_uri(&build.root).map(|u| u.as_str().to_string());
     json!({
@@ -393,6 +416,27 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn configuration_reply_answers_java_sections_for_jdt_only() {
+        let params = json!({"items": [
+            {"section": "java"},
+            {"section": "java.import.gradle"},
+            {"section": "java.nope"},
+            {"section": "kotlin"},
+            {}
+        ]});
+        let java = jdt_settings()["java"].clone();
+        assert_eq!(
+            configuration_reply(Backend::Java, &params),
+            json!([java, java["import"]["gradle"], null, null, null])
+        );
+        assert_eq!(
+            configuration_reply(Backend::Kotlin, &params),
+            json!([null, null, null, null, null])
+        );
+        assert_eq!(configuration_reply(Backend::Java, &json!({})), json!([]));
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
 
 use super::git::{self, Category, PATCH_FLAGS, Patch, os};
-use super::model::{Change, ChangeKind, blob};
+use super::model::{Change, ChangeKind, blob, mode_change};
 use super::status::GitPath;
 
 /// Bases tried in order when the worktree has none saved.
@@ -41,7 +41,7 @@ pub fn check_base(name: &str) -> Result<(), String> {
 }
 
 /// Commit id that `rev` names, or `None`.
-fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
+pub(crate) fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
     let spec = format!("{rev}^{{commit}}");
     let out = git::run(
         worktree,
@@ -53,17 +53,10 @@ fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
         ],
         4096,
     )?;
-    let id = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let id = out.text();
     // `--verify` also accepts `^main`, which prints `^<id>`: only a bare id names one commit.
     let bare = !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit());
     Ok((out.code == Some(0) && bare).then_some(id))
-}
-
-fn first_line(out: &git::GitOutput, what: &str) -> Result<String> {
-    if out.code != Some(0) {
-        bail!("git {what} failed: {}", out.stderr.trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
 /// Compares the merge base of `base` (default `main`, then `master`) and HEAD with HEAD.
@@ -108,16 +101,18 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
     if out.code == Some(1) {
         return note(format!("HEAD and \"{base}\" have no common commit."));
     }
-    let merge_base = first_line(&out, "merge-base")?;
+    let merge_base = out.ok().context("git merge-base failed")?.text();
     let range = format!("{merge_base}..{head}");
-    let out = git::run(
+    let commits = git::run(
         worktree,
         &[os("rev-list"), os("--count"), OsStr::new(&range)],
         4096,
-    )?;
-    let commits = first_line(&out, "rev-list")?
-        .parse()
-        .context("git rev-list --count printed no number")?;
+    )?
+    .ok()
+    .context("git rev-list failed")?
+    .text()
+    .parse()
+    .context("git rev-list --count printed no number")?;
     let args = [
         os("diff"),
         os("--raw"),
@@ -128,14 +123,13 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
         OsStr::new(&merge_base),
         OsStr::new(&head),
     ];
-    let out = git::run(worktree, &args, 64 * 1024 * 1024)?;
-    if out.code != Some(0) {
-        bail!("git diff failed: {}", out.stderr.trim());
-    }
+    let out = git::run(worktree, &args, 64 * 1024 * 1024)?
+        .ok()
+        .context("git diff failed")?;
     if out.truncated {
         bail!("git diff output exceeded 64 MB");
     }
-    let changes = parse_raw(&out.stdout, Category::BranchCommits)?;
+    let changes = parse_raw(&out.stdout)?;
     Ok(BranchOutcome::Ready(BranchDiff {
         base,
         merge_base,
@@ -165,8 +159,8 @@ pub fn branch_patch(
     git::run_patch(worktree, &args, false, limit, None)
 }
 
-/// Parses `git diff --raw -z --no-abbrev` output into rows of `category`, sorted by path.
-pub fn parse_raw(raw: &[u8], category: Category) -> Result<Vec<Change>> {
+/// Parses `git diff --raw -z --no-abbrev` output into Branch commits rows, sorted by path.
+pub fn parse_raw(raw: &[u8]) -> Result<Vec<Change>> {
     let mut fields = raw.split(|b| *b == 0);
     let mut out = Vec::new();
     while let Some(meta) = fields.next() {
@@ -209,12 +203,11 @@ pub fn parse_raw(raw: &[u8], category: Category) -> Result<Vec<Change>> {
             _ => ChangeKind::Modified,
         };
         out.push(Change {
-            category,
+            category: Category::BranchCommits,
             path,
             orig_path,
             kind,
-            mode_change: (old_mode != new_mode && old_mode != "000000" && new_mode != "000000")
-                .then(|| (old_mode.to_string(), new_mode.to_string())),
+            mode_change: mode_change(old_mode, new_mode),
             submodule_note: None,
             old_blob: blob(old_id, old_mode),
             new_blob: blob(new_id, new_mode),
@@ -455,7 +448,7 @@ mod tests {
             &[b"conflict.txt"],
         );
 
-        let list = parse_raw(&raw, Category::BranchCommits).unwrap();
+        let list = parse_raw(&raw).unwrap();
         let paths: Vec<String> = list.iter().map(|c| c.path.display()).collect();
         assert_eq!(
             paths,
@@ -494,13 +487,13 @@ mod tests {
         );
         assert_eq!(by("src/a b.txt").mode_change, None);
         assert_eq!(by("new\ttab.txt").old_blob, None);
-        assert_eq!(by("new\ttab.txt").new_blob, Some(d.clone()));
-        assert_eq!(by("gone.txt").old_blob, Some(e.clone()));
+        assert_eq!(by("new\ttab.txt").new_blob, Some(d));
+        assert_eq!(by("gone.txt").old_blob, Some(e));
         assert_eq!(by("gone.txt").new_blob, None);
         assert_eq!(by("libs/sub").old_blob, None);
         assert_eq!(by("libs/sub").new_blob, None);
 
         let cut = format!(":100644 100644 {a} {b} M\0");
-        assert!(parse_raw(cut.as_bytes(), Category::BranchCommits).is_err());
+        assert!(parse_raw(cut.as_bytes()).is_err());
     }
 }

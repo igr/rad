@@ -164,13 +164,17 @@ pub fn parse_env0(bytes: &[u8]) -> BTreeMap<String, String> {
             item.into_owned()
         };
         if let Some((k, v)) = item.split_once('=')
-            && !k.is_empty()
-            && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && is_env_name(k)
         {
             vars.insert(k.to_string(), v.to_string());
         }
     }
     vars
+}
+
+/// An environment variable name: ASCII letters, digits and `_`.
+pub fn is_env_name(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 pub fn is_executable(path: &Path) -> bool {
@@ -305,16 +309,13 @@ mod tests {
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let plain = bin.join("plain");
         std::fs::write(&plain, "x").unwrap();
-        let dirs = vec![PathBuf::from("/nonexistent"), bin.clone()];
+        let dirs = vec![PathBuf::from("/nonexistent"), bin];
         assert_eq!(
             find_executable("tool", &dirs, dir.path()),
             Some(tool.clone())
         );
         assert_eq!(find_executable("plain", &dirs, dir.path()), None);
-        assert_eq!(
-            find_executable("bin/tool", &[], dir.path()),
-            Some(tool.clone())
-        );
+        assert_eq!(find_executable("bin/tool", &[], dir.path()), Some(tool));
         assert_eq!(find_executable("", &dirs, dir.path()), None);
     }
 

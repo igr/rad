@@ -5346,7 +5346,6 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-toml-ng",
  "tree-sitter-yaml",
- "url",
  "uuid",
 ]
 

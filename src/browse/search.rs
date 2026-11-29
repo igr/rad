@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use super::document::looks_binary;
+
 /// Directory names skipped by default even when not ignored by Git (build output, caches).
 pub const DEFAULT_EXCLUDED_DIRS: &[&str] = &[
     ".git",
@@ -215,7 +217,7 @@ pub fn text_search(
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
-        if bytes[..bytes.len().min(8192)].contains(&0) {
+        if looks_binary(&bytes) {
             continue;
         }
         outcome.files_searched += 1;

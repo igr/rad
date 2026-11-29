@@ -1,6 +1,5 @@
 //! Language Settings and Launch Settings dialogs (recovery: choose an executable or runtime).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
@@ -20,7 +19,7 @@ use crate::language::settings::{LanguageSettings, ServerCommand, resolve};
 use crate::platform;
 use crate::projects::model::{LaunchConfig, LaunchConfigId, ProjectId};
 use crate::projects::session::Session;
-use crate::terminal::launch::{join_args, split_args};
+use crate::terminal::launch::{join_args, parse_args_and_env};
 
 fn input(
     window: &mut Window,
@@ -308,12 +307,7 @@ impl LaunchSettingsView {
     }
 
     fn push_row(&mut self, c: &LaunchConfig, window: &mut Window, cx: &mut Context<Self>) {
-        let env = c
-            .env
-            .iter()
-            .map(|(k, v)| join_args(&[format!("{k}={v}")]))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let env: Vec<String> = c.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
         self.rows.push(ConfigRow {
             id: c.id,
             name: input(window, cx, &c.name, "Name"),
@@ -333,7 +327,12 @@ impl LaunchSettingsView {
                     .unwrap_or_default(),
                 "Start in (default: project root)",
             ),
-            env: input(window, cx, &env, "Environment overrides: KEY=value …"),
+            env: input(
+                window,
+                cx,
+                &join_args(&env),
+                "Environment overrides: KEY=value …",
+            ),
         });
     }
 
@@ -358,41 +357,14 @@ impl LaunchSettingsView {
                 cx.notify();
                 return false;
             }
-            let args = match split_args(&v(&r.args)) {
-                Ok(a) => a,
+            let (args, env) = match parse_args_and_env(&v(&r.args), &v(&r.env)) {
+                Ok(parsed) => parsed,
                 Err(e) => {
-                    self.error = Some(format!("{name}: arguments: {e}"));
+                    self.error = Some(format!("{name}: {e}"));
                     cx.notify();
                     return false;
                 }
             };
-            let mut env = BTreeMap::new();
-            match split_args(&v(&r.env)) {
-                Ok(pairs) => {
-                    for p in pairs {
-                        match p.split_once('=') {
-                            Some((k, val))
-                                if !k.is_empty()
-                                    && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
-                            {
-                                env.insert(k.to_string(), val.to_string());
-                            }
-                            _ => {
-                                self.error = Some(format!(
-                                    "{name}: environment entry “{p}” must look like KEY=value."
-                                ));
-                                cx.notify();
-                                return false;
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    self.error = Some(format!("{name}: environment: {e}"));
-                    cx.notify();
-                    return false;
-                }
-            }
             let cwd = Some(v(&r.cwd)).filter(|s| !s.is_empty()).map(PathBuf::from);
             out.push(LaunchConfig {
                 id: r.id,

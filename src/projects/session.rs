@@ -9,7 +9,6 @@ use std::time::Duration;
 use gpui_kit::*;
 use notify::{RecursiveMode, Watcher as _};
 
-use super::legacy;
 use super::model::{GroupId, ProjectId, ProjectStore, ViewKind};
 use super::persistence::{self, LoadError};
 use crate::platform::{self, LoginEnvironment};
@@ -137,20 +136,14 @@ pub struct Session {
 impl EventEmitter<SessionEvent> for Session {}
 
 impl Session {
-    /// Reads `projects.json`. On the first start it moves the old workspace files into it.
+    /// Reads `projects.json`.
     pub fn load(cx: &mut Context<Self>) -> Self {
         let config_dir = persistence::config_dir();
-        let mut notices = persistence::copy_legacy(&persistence::data_dir(), &config_dir);
+        let mut notices = Vec::new();
         let mut save_blocked = false;
         let store = match persistence::load_projects(&config_dir) {
             Ok(store) => store,
-            Err(LoadError::Missing) => match legacy::migrate_workspaces(&config_dir) {
-                Some((store, notes)) => {
-                    notices.extend(notes);
-                    store
-                }
-                None => ProjectStore::default(),
-            },
+            Err(LoadError::Missing) => ProjectStore::default(),
             Err(e) => {
                 notices.push(format!(
                     "{}: {e}. RAD did not change it; changes in this run are not saved.",
@@ -160,16 +153,6 @@ impl Session {
                 ProjectStore::default()
             }
         };
-        Self::new(store, config_dir, notices, save_blocked, cx)
-    }
-
-    pub fn new(
-        store: ProjectStore,
-        config_dir: PathBuf,
-        notices: Vec<String>,
-        save_blocked: bool,
-        cx: &mut Context<Self>,
-    ) -> Self {
         let (fs_tx, fs_rx) = smol::channel::bounded(4096);
         let fs_overflow = Arc::new(AtomicBool::new(false));
         let overflowed = fs_overflow.clone();
@@ -431,8 +414,8 @@ impl Session {
         }
     }
 
-    /// Opens the group's closed projects and returns them (see `ProjectStore::open_group`).
-    pub fn open_group(&mut self, group: GroupId, cx: &mut Context<Self>) -> Vec<ProjectId> {
+    /// Opens the group's closed projects (see `ProjectStore::open_group`).
+    pub fn open_group(&mut self, group: GroupId, cx: &mut Context<Self>) {
         let before = self.store.ui.selected_project;
         let opened = self.store.open_group(group);
         for id in &opened {
@@ -442,7 +425,6 @@ impl Session {
             cx.emit(SessionEvent::SelectionChanged);
             self.changed(cx);
         }
-        opened
     }
 
     /// Closes the project. Callers must stop its terminal sessions first.
@@ -468,12 +450,10 @@ impl Session {
         }
     }
 
-    pub fn new_group(&mut self, name: String, cx: &mut Context<Self>) -> Option<GroupId> {
-        let id = self.store.new_group(&name);
-        if id.is_some() {
+    pub fn new_group(&mut self, name: String, cx: &mut Context<Self>) {
+        if self.store.new_group(&name).is_some() {
             self.changed(cx);
         }
-        id
     }
 
     pub fn rename_group(&mut self, id: GroupId, name: String, cx: &mut Context<Self>) {

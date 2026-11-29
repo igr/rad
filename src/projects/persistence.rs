@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::legacy::{app_state_path, workspaces_dir};
 use super::model::{PROJECTS_SCHEMA_VERSION, ProjectStore};
 
 /// Where RAD keeps its config and the project list: `RAD_CONFIG_DIR`, else `RAD_DATA_DIR` (one folder
@@ -27,43 +26,6 @@ fn config_dir_from(
         home.unwrap_or_else(|| PathBuf::from("/tmp"))
             .join(".config/rad")
     })
-}
-
-/// Copies the old workspace files and app state from the old folder, once (they are moved into
-/// `projects.json` later). The old files stay.
-/// Returns a note for each file that could not be copied.
-pub fn copy_legacy(old: &Path, new: &Path) -> Vec<String> {
-    let mut notes = Vec::new();
-    if old == new {
-        return notes;
-    }
-    let mut copy = |from: &Path, to: &Path| {
-        let result = to
-            .parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|_| fs::copy(from, to));
-        if let Err(e) = result {
-            notes.push(format!(
-                "Could not copy {} to {}: {e}",
-                crate::platform::tilde(from),
-                crate::platform::tilde(to)
-            ));
-        }
-    };
-    if !workspaces_dir(new).exists()
-        && let Ok(entries) = fs::read_dir(workspaces_dir(old))
-    {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|e| e == "json") {
-                copy(&path, &workspaces_dir(new).join(entry.file_name()));
-            }
-        }
-    }
-    if !app_state_path(new).exists() && app_state_path(old).exists() {
-        copy(&app_state_path(old), &app_state_path(new));
-    }
-    notes
 }
 
 /// Where RAD keeps logs and language-server caches. `RAD_DATA_DIR` overrides the macOS default.
@@ -216,33 +178,6 @@ mod tests {
         assert_eq!(
             data_dir_from(None, p("/h")),
             PathBuf::from("/h/Library/Application Support/RAD")
-        );
-    }
-
-    #[test]
-    fn legacy_files_are_copied_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let (old, new) = (dir.path().join("old"), dir.path().join("new"));
-        fs::create_dir_all(old.join("workspaces")).unwrap();
-        fs::write(old.join("workspaces/a.json"), "{\"a\":1}").unwrap();
-        fs::write(old.join("app-state.json"), "{\"s\":1}").unwrap();
-
-        assert!(copy_legacy(&old, &new).is_empty());
-        assert_eq!(
-            fs::read(new.join("workspaces/a.json")).unwrap(),
-            b"{\"a\":1}"
-        );
-        assert_eq!(fs::read(new.join("app-state.json")).unwrap(), b"{\"s\":1}");
-        assert!(old.join("workspaces/a.json").exists());
-
-        fs::write(new.join("workspaces/a.json"), "edited").unwrap();
-        copy_legacy(&old, &new);
-        assert_eq!(fs::read(new.join("workspaces/a.json")).unwrap(), b"edited");
-
-        assert!(copy_legacy(&old, &old).is_empty());
-        assert_eq!(
-            fs::read(old.join("workspaces/a.json")).unwrap(),
-            b"{\"a\":1}"
         );
     }
 

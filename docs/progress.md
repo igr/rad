@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 178 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after the phase 2 speed fixes) |
+| `cargo test --locked` | 172 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after the phase 3 clean-up) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -473,6 +473,25 @@ Not checked in the GUI yet: manual checks #51, #75, #76 and #77.
 | `the_buttons_get_what_picked_gives` | The cheap button check agrees with the full pick |
 
 Not checked in the GUI.
+
+## Phase 3 clean-up from the code review (2026-11-29)
+
+- Removed the migration from earlier versions: `projects/legacy.rs` (workspaces to groups), copying the old data folder, and reading `language-settings.json` (about 550 lines with their tests). A missing `projects.json` is an empty list. The old `theme` object in `config.json` is still read until View → Theme saves the file.
+- App: dialog helpers (`confirm`, `open_dialog`, `ok_cancel_footer`, `plural`) that always hide the terminal; Launch Settings parsing is a tested pure function (`parse_args_and_env`) sharing `is_env_name`; small dead code gone.
+- Browse: Go to File has ↑/↓ (the selected row scrolls into view; Enter opens it). Dead state gone (`_unused`, the kept picker, counters); one navigation path (`NavKind`, one history step); one load path (`read_blob`); one binary check shared with search; no restore flags.
+- Review: `GitOutput::ok`/`text` replace seven exit checks; `refresh` takes the worktree root; one `mode_change` rule; one parse arm for ordinary and renamed records; dead fields and counters gone.
+- Language servers: one stop and one restart path; `configuration_reply` (also used by the live tests, which now start servers like RAD does); `Backend::slug`; unused parameters and duplicated state gone. The cache-folder names are unchanged.
+- The unused `url` dependency is gone; clippy's redundant clones and identical match arms are fixed.
+- About 760 fewer lines of source in all (1562 removed, 798 added).
+
+| Test | Proves |
+| --- | --- |
+| `configuration_reply_answers_java_sections_for_jdt_only` | The settings reply |
+| `arrow_keys_move_the_selection_and_stop_at_both_ends` | Go to File selection |
+| `launch_settings_text_reads_back_and_bad_entries_are_named` | Launch Settings parsing |
+| `counts_read_as_words` | `plural` |
+
+The 10 migration tests were removed with the code. Not checked in the GUI: Go to File ↑/↓ (add it to manual check #74).
 
 ## Next
 

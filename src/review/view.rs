@@ -48,7 +48,6 @@ struct WorktreeReview {
     status: Load<(BranchInfo, Arc<[Change]>)>,
     /// The branch comparison of the current mode; not computed in Uncommitted mode.
     branch: Load<BranchOutcome>,
-    generation: u64,
     refreshing: bool,
     /// Another refresh was requested while one was running.
     pending: bool,
@@ -87,13 +86,6 @@ impl WorktreeReview {
 
 fn is_branch(category: Category) -> bool {
     category == Category::BranchCommits
-}
-
-fn mode_category(mode: ReviewMode) -> Option<Category> {
-    match mode {
-        ReviewMode::Uncommitted => None,
-        ReviewMode::BranchCommits => Some(Category::BranchCommits),
-    }
 }
 
 /// The first `n` lines of a Git message, then "…" when there are more.
@@ -147,7 +139,7 @@ enum Row {
     Note {
         text: String,
         tone: Tone,
-        retry: Option<usize>,
+        retry: Option<PathBuf>,
     },
     /// The branch summary or a branch note, with a Change base button.
     Base {
@@ -238,7 +230,6 @@ pub struct ReviewView {
     selection: Option<ReviewSelection>,
     selected_change: Option<Change>,
     preview: Preview,
-    preview_generation: u64,
     diff: Entity<DiffState>,
     /// Selection and raw patch currently shown, to avoid resetting the view on refresh.
     shown_patch: Option<(ReviewSelection, String)>,
@@ -299,7 +290,6 @@ impl ReviewView {
             selection: None,
             selected_change: None,
             preview: Preview::None,
-            preview_generation: 0,
             diff,
             picked: None,
             shown_patch: None,
@@ -330,19 +320,18 @@ impl ReviewView {
                 self.sync_worktrees(cx);
             }
             SessionEvent::FsChanged(change) => {
-                let touched: Vec<usize> = self
+                let touched: Vec<PathBuf> = self
                     .worktrees
                     .iter()
-                    .enumerate()
-                    .filter(|(_, w)| {
+                    .filter(|w| {
                         change.touches(&w.info.root)
                             || change.touches(&w.info.git_dir)
                             || change.touches(&w.info.common_dir)
                     })
-                    .map(|(i, _)| i)
+                    .map(|w| w.info.root.clone())
                     .collect();
-                for i in touched {
-                    self.refresh(i, cx);
+                for root in touched {
+                    self.refresh(&root, cx);
                 }
             }
             SessionEvent::RefreshRequested => self.refresh_all(cx),
@@ -390,13 +379,12 @@ impl ReviewView {
                     self.worktrees.push(w);
                 }
                 None => {
-                    new_ones.push(self.worktrees.len());
+                    new_ones.push(info.root.clone());
                     self.worktrees.push(WorktreeReview {
                         info,
                         projects,
                         status: Load::Loading,
                         branch: Load::Loading,
-                        generation: 0,
                         refreshing: false,
                         pending: false,
                         _task: None,
@@ -409,26 +397,24 @@ impl ReviewView {
         {
             self.clear_selection(cx);
         }
-        for i in new_ones {
-            self.refresh(i, cx);
+        for root in new_ones {
+            self.refresh(&root, cx);
         }
         cx.notify();
     }
 
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        for i in 0..self.worktrees.len() {
-            self.refresh(i, cx);
+        let roots: Vec<PathBuf> = self.worktrees.iter().map(|w| w.info.root.clone()).collect();
+        for root in roots {
+            self.refresh(&root, cx);
         }
     }
 
-    fn refresh(&mut self, ix: usize, cx: &mut Context<Self>) {
+    fn refresh(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
         let ui = &self.session.read(cx).store.ui;
         let mode = ui.review_mode;
-        let base = self
-            .worktrees
-            .get(ix)
-            .and_then(|w| ui.review_base.get(&w.info.root).cloned());
-        let Some(w) = self.worktrees.get_mut(ix) else {
+        let base = ui.review_base.get(root).cloned();
+        let Some(w) = self.worktrees.iter_mut().find(|w| w.info.root == root) else {
             return;
         };
         if w.refreshing {
@@ -436,9 +422,7 @@ impl ReviewView {
             w.pending = true;
             return;
         }
-        w.generation += 1;
         w.refreshing = true;
-        let generation = w.generation;
         let root = w.info.root.clone();
         w._task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -447,10 +431,10 @@ impl ReviewView {
                     .background_spawn(async move {
                         let status = git::status(&r)?;
                         let list: Arc<[Change]> = changes(&status).into();
-                        let branch = mode_category(mode).map(|_| {
+                        let branch = (mode == ReviewMode::BranchCommits).then(|| {
                             branch::branch_diff(&r, b.as_deref()).map_err(|e| format!("{e:#}"))
                         });
-                        anyhow::Ok((status.branch.clone(), list, branch))
+                        anyhow::Ok((status.branch, list, branch))
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -461,9 +445,6 @@ impl ReviewView {
                     let Some(w) = this.worktrees.iter_mut().find(|w| w.info.root == root) else {
                         return;
                     };
-                    if w.generation != generation {
-                        return; // a newer refresh is running
-                    }
                     w.refreshing = false;
                     match result {
                         Ok((info, list, branch)) => {
@@ -482,10 +463,8 @@ impl ReviewView {
                     if this.selection.as_ref().is_some_and(|s| s.worktree == root) {
                         this.revalidate_selection(cx);
                     }
-                    if again
-                        && let Some(ix) = this.worktrees.iter().position(|w| w.info.root == root)
-                    {
-                        this.refresh(ix, cx);
+                    if again {
+                        this.refresh(&root, cx);
                     }
                     cx.notify();
                 });
@@ -532,7 +511,6 @@ impl ReviewView {
         self.selection = None;
         self.selected_change = None;
         self.preview = Preview::None;
-        self.preview_generation += 1;
         self._preview_task = None;
         self.diff
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
@@ -563,8 +541,6 @@ impl ReviewView {
     }
 
     fn load_preview(&mut self, sel: ReviewSelection, change: Change, cx: &mut Context<Self>) {
-        self.preview_generation += 1;
-        let generation = self.preview_generation;
         self.selected_change = Some(change.clone());
         if matches!(change.kind, ChangeKind::Unmerged { .. }) {
             self.preview = Preview::Metadata(vec![
@@ -624,10 +600,8 @@ impl ReviewView {
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    // Drop replies for an older selection, category, worktree or refresh.
-                    if this.preview_generation != generation
-                        || this.selection.as_ref() != Some(&sel)
-                    {
+                    // Drop replies for an older selection, category or worktree.
+                    if this.selection.as_ref() != Some(&sel) {
                         return;
                     }
                     match loaded {
@@ -769,9 +743,9 @@ impl ReviewView {
         {
             self.clear_selection(cx);
         }
-        if let Some(ix) = self.worktrees.iter().position(|w| w.info.root == worktree) {
-            self.worktrees[ix].branch = Load::Loading;
-            self.refresh(ix, cx);
+        if let Some(w) = self.worktrees.iter_mut().find(|w| w.info.root == worktree) {
+            w.branch = Load::Loading;
+            self.refresh(&worktree, cx);
         }
         cx.notify();
     }
@@ -891,7 +865,7 @@ impl ReviewView {
         }
     }
 
-    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview, category: Category) {
+    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview) {
         let worktree = w.info.root.clone();
         match &w.branch {
             Load::Loading => rows.push(Row::Note {
@@ -924,7 +898,7 @@ impl ReviewView {
                         retry: None,
                     });
                 } else {
-                    self.push_category(rows, &w.info.root, category, &d.changes);
+                    self.push_category(rows, &w.info.root, Category::BranchCommits, &d.changes);
                 }
             }
         }
@@ -933,14 +907,13 @@ impl ReviewView {
     /// Flattens worktrees and changes into fixed-height rows for a virtualized list.
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
-        let mode = mode_category(ws.store.ui.review_mode);
+        let branch_mode = ws.store.ui.review_mode == ReviewMode::BranchCommits;
         let selected = ws.selected_project();
         let mut rows = Vec::new();
-        let visible: Vec<(usize, &WorktreeReview)> = self
+        let visible: Vec<&WorktreeReview> = self
             .worktrees
             .iter()
-            .enumerate()
-            .filter(|(_, w)| w.shown_for(selected))
+            .filter(|w| w.shown_for(selected))
             .collect();
         if visible.is_empty() {
             rows.push(Row::Note {
@@ -953,7 +926,7 @@ impl ReviewView {
                 retry: None,
             });
         }
-        for (ix, w) in visible {
+        for w in visible {
             let branch = match &w.status {
                 Load::Ready((b, _)) => match (&b.head, b.is_unborn()) {
                     (_, true) => format!("{} (no commits yet)", b.head.clone().unwrap_or_default()),
@@ -968,7 +941,7 @@ impl ReviewView {
                 branch,
                 refreshing: w.refreshing,
             });
-            match (&w.status, mode) {
+            match (&w.status, branch_mode) {
                 (Load::Loading, _) => rows.push(Row::Note {
                     text: "Reading Git status…".into(),
                     tone: Tone::Muted,
@@ -977,15 +950,15 @@ impl ReviewView {
                 (Load::Failed(e), _) => rows.push(Row::Note {
                     text: format!("Git status failed: {e}"),
                     tone: Tone::Danger,
-                    retry: Some(ix),
+                    retry: Some(w.info.root.clone()),
                 }),
-                (Load::Ready(_), Some(category)) => self.push_branch(&mut rows, w, category),
-                (Load::Ready((_, list)), None) if list.is_empty() => rows.push(Row::Note {
+                (Load::Ready(_), true) => self.push_branch(&mut rows, w),
+                (Load::Ready((_, list)), false) if list.is_empty() => rows.push(Row::Note {
                     text: "No local changes.".into(),
                     tone: Tone::Muted,
                     retry: None,
                 }),
-                (Load::Ready((_, list)), None) => {
+                (Load::Ready((_, list)), false) => {
                     for category in [
                         Category::Conflicted,
                         Category::Staged,
@@ -1000,6 +973,16 @@ impl ReviewView {
         rows
     }
 
+    /// The shown worktree and its status rows, once they are read.
+    fn shown_list(&self, cx: &App) -> Option<(PathBuf, &[Change])> {
+        let selected = self.session.read(cx).selected_project();
+        let w = self.worktrees.iter().find(|w| w.shown_for(selected))?;
+        match &w.status {
+            Load::Ready((_, list)) => Some((w.info.root.clone(), &list[..])),
+            _ => None,
+        }
+    }
+
     /// The message box with Stage and Commit, under the list. Only in Uncommitted mode, for the
     /// shown worktree once its status is read.
     fn render_commit_box(
@@ -1007,18 +990,10 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (mode, selected) = {
-            let ws = self.session.read(cx);
-            (ws.store.ui.review_mode, ws.selected_project())
-        };
-        if mode_category(mode).is_some() {
+        if self.session.read(cx).store.ui.review_mode == ReviewMode::BranchCommits {
             return None;
         }
-        let w = self.worktrees.iter().find(|w| w.shown_for(selected))?;
-        let Load::Ready((_, list)) = &w.status else {
-            return None;
-        };
-        let root = w.info.root.clone();
+        let (root, list) = self.shown_list(cx)?;
         let (some_checked, some_to_add) = self.checks.any_picked(&root, list);
         let message = self
             .messages
@@ -1139,17 +1114,10 @@ impl ReviewView {
         let Some(command) = cx.try_global::<CommitMessage>().and_then(|c| c.0.clone()) else {
             return;
         };
-        let (selected, env) = {
-            let ws = self.session.read(cx);
-            (ws.selected_project(), ws.login_env.clone())
-        };
-        let Some(w) = self.worktrees.iter().find(|w| w.shown_for(selected)) else {
+        let env = self.session.read(cx).login_env.clone();
+        let Some((root, list)) = self.shown_list(cx) else {
             return;
         };
-        let Load::Ready((_, list)) = &w.status else {
-            return;
-        };
-        let root = w.info.root.clone();
         let paths = self.checks.picked(&root, list).commit;
         if paths.is_empty() {
             return;
@@ -1194,14 +1162,9 @@ impl ReviewView {
         if self.writing.is_some() {
             return;
         }
-        let selected = self.session.read(cx).selected_project();
-        let Some(w) = self.worktrees.iter().find(|w| w.shown_for(selected)) else {
+        let Some((root, list)) = self.shown_list(cx) else {
             return;
         };
-        let Load::Ready((_, list)) = &w.status else {
-            return;
-        };
-        let root = w.info.root.clone();
         let picked = self.checks.picked(&root, list);
         let message = self
             .messages
@@ -1253,9 +1216,7 @@ impl ReviewView {
                         root.clone(),
                         result.map_err(|e| first_lines(&format!("{e:#}"), 8)),
                     );
-                    if let Some(ix) = this.worktrees.iter().position(|w| w.info.root == root) {
-                        this.refresh(ix, cx);
-                    }
+                    this.refresh(&root, cx);
                     cx.notify();
                 });
             },
@@ -1346,15 +1307,14 @@ impl ReviewView {
                                     .flex_1()
                                     .text_color(tone_color(tone)),
                             )
-                            .when_some(retry, |h, wix| {
+                            .when_some(retry, |h, root| {
                                 h.child(
-                                    Button::new(("retry", wix))
-                                        .xsmall()
-                                        .label("Retry")
-                                        .on_click(move |_, _, cx| {
+                                    Button::new(("retry", ix)).xsmall().label("Retry").on_click(
+                                        move |_, _, cx| {
                                             let _ =
-                                                view.update(cx, |this, cx| this.refresh(wix, cx));
-                                        }),
+                                                view.update(cx, |this, cx| this.refresh(&root, cx));
+                                        },
+                                    ),
                                 )
                             })
                             .into_any_element(),

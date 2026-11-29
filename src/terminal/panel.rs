@@ -205,11 +205,6 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Re-applies native surface visibility (call after opening a dialog over the window).
-    pub fn sync_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_visibility(window, cx);
-    }
-
     /// Hides the surfaces while a menu of the window is open over them.
     pub fn set_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = open;
@@ -231,7 +226,7 @@ impl TerminalPanel {
         .detach();
     }
 
-    fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets and
         // menus.
         let overlay = self.menu_open || window.has_active_dialog(cx) || window.has_active_sheet(cx);
@@ -322,17 +317,13 @@ impl TerminalPanel {
                 (LaunchSpec::LoginShell { shell }, name, label, None)
             }
             Some(cfg) => {
-                let env = ws.login_env.clone();
-                if env.is_none() {
+                let Some(env) = ws.login_env.as_deref() else {
                     return Err(
                         "Your login shell environment is still loading. Try again in a moment."
                             .into(),
                     );
-                }
-                let dirs = env
-                    .as_deref()
-                    .map(|e| e.path_dirs())
-                    .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());
+                };
+                let dirs = env.path_dirs();
                 let executable = platform::expand_home(&cfg.executable, home.as_deref());
                 let exe = platform::find_executable(&executable, &dirs, &cwd).ok_or_else(|| {
                     format!(
@@ -342,7 +333,7 @@ impl TerminalPanel {
                     )
                 })?;
                 let mut vars = cfg.env.clone();
-                if let Some(path) = env.as_deref().and_then(|e| e.path_var()) {
+                if let Some(path) = env.path_var() {
                     vars.entry("PATH".into())
                         .or_insert_with(|| path.to_string());
                 }
@@ -462,33 +453,19 @@ impl TerminalPanel {
             self.sync_visibility(window, cx);
             return;
         }
-        let title = s.title.clone();
-        let panel = cx.entity().downgrade();
-        let panel2 = panel.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let panel = panel.clone();
-            let panel2 = panel2.clone();
-            alert
-                .title(format!("Terminate “{title}”?"))
-                .description("The running process and its children in this session will be stopped. Its output will be lost.")
-                .confirm()
-                .ok_text("Terminate")
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    let _ = panel.update(cx, |this, cx| {
-                        this.remove_session(id, cx);
-                        this.sync_visibility(window, cx);
-                    });
-                    true
-                })
-                .on_close(move |_, window, cx| {
-                    let _ = panel2.update(cx, |this, cx| {
-                        this.sync_visibility(window, cx);
-                        cx.notify();
-                    });
-                })
-        });
-        self.sync_visibility(window, cx);
+        let title = format!("Terminate “{}”?", s.title);
+        crate::app::confirm(
+            &cx.entity(),
+            title,
+            "The running process and its children in this session will be stopped. Its output will be lost.",
+            "Terminate",
+            move |this, window, cx| {
+                this.remove_session(id, cx);
+                this.sync_visibility(window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Stops every session of `project` (used when the project is removed).

@@ -218,8 +218,7 @@ impl Content {
     pub fn describe(&self) -> Option<String> {
         match self {
             Content::Loading => Some("Loading…".into()),
-            Content::Text(_) => None,
-            Content::LossyText { .. } => None,
+            Content::Text(_) | Content::LossyText { .. } => None,
             Content::Binary { size } => {
                 Some(format!("Binary file ({size} bytes) — not shown as text."))
             }
@@ -235,13 +234,18 @@ impl Content {
     }
 }
 
+/// Whether `bytes` look binary: a NUL byte in the first 8 KB.
+pub fn looks_binary(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(8192)].contains(&0)
+}
+
 /// Classifies raw bytes. Never rewrites the file.
-pub fn classify(bytes: Vec<u8>, size: u64) -> Content {
-    if size as usize > MAX_TEXT_BYTES {
+pub fn classify(bytes: Vec<u8>) -> Content {
+    let size = bytes.len() as u64;
+    if bytes.len() > MAX_TEXT_BYTES {
         return Content::TooLarge { size };
     }
-    let probe = &bytes[..bytes.len().min(8192)];
-    if probe.contains(&0) {
+    if looks_binary(&bytes) {
         return Content::Binary { size };
     }
     match String::from_utf8(bytes) {
@@ -266,11 +270,19 @@ pub fn read_file(path: &Path) -> Content {
                 return Content::TooLarge { size: meta.len() };
             }
             match std::fs::read(path) {
-                Ok(bytes) => classify(bytes, meta.len()),
+                Ok(bytes) => classify(bytes),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
                 Err(e) => Content::Failed(e.to_string()),
             }
         }
+    }
+}
+
+/// Reads a Git blob of `worktree` on a background thread.
+pub fn read_blob(worktree: &Path, blob: &str) -> Content {
+    match crate::review::git::show_blob(worktree, blob.as_bytes(), MAX_TEXT_BYTES) {
+        Ok(bytes) => classify(bytes),
+        Err(e) => Content::Failed(format!("{e:#}")),
     }
 }
 
@@ -332,18 +344,18 @@ mod tests {
     #[test]
     fn classify_detects_binary_large_and_invalid_utf8() {
         assert!(
-            matches!(classify(b"plain\r\ntext".to_vec(), 11), Content::Text(t) if &*t == "plain\r\ntext")
+            matches!(classify(b"plain\r\ntext".to_vec()), Content::Text(t) if &*t == "plain\r\ntext")
         );
         assert!(matches!(
-            classify(vec![0, 1, 2], 3),
+            classify(vec![0, 1, 2]),
             Content::Binary { size: 3 }
         ));
         assert!(matches!(
-            classify(vec![], (MAX_TEXT_BYTES + 1) as u64),
+            classify(vec![b'a'; MAX_TEXT_BYTES + 1]),
             Content::TooLarge { .. }
         ));
         assert!(matches!(
-            classify(b"caf\xE9".to_vec(), 4),
+            classify(b"caf\xE9".to_vec()),
             Content::LossyText { .. }
         ));
         let dir = tempfile::tempdir().unwrap();

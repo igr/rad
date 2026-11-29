@@ -303,9 +303,7 @@ impl RadWindow {
     }
 
     fn open_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
-        self.session.update(cx, |s, cx| {
-            s.open_group(id, cx);
-        });
+        self.session.update(cx, |s, cx| s.open_group(id, cx));
         let view = self.session.read(cx).store.ui.active_view;
         self.apply_view(view, window, cx);
     }

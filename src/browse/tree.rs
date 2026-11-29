@@ -63,9 +63,8 @@ pub fn git_states(status: &Status, worktree: &Path) -> HashMap<PathBuf, GitState
             EntryKind::Untracked => GitState::New,
             EntryKind::Unmerged => GitState::Conflict,
             EntryKind::Ignored => continue,
-            EntryKind::Renamed { .. } => GitState::Modified,
             EntryKind::Ordinary if entry.index == 'A' => GitState::New,
-            EntryKind::Ordinary => GitState::Modified,
+            EntryKind::Renamed { .. } | EntryKind::Ordinary => GitState::Modified,
         };
         states.insert(worktree.join(entry.path.as_path()), state);
     }

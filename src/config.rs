@@ -113,10 +113,9 @@ impl Notes {
     }
 }
 
-/// Reads `config.json`. A missing file is created: its language servers come from an old
-/// `language-settings.json` in `dir` or `legacy` when there is one. A file RAD cannot read gives
+/// Reads `config.json`. A missing file is created with the defaults. A file RAD cannot read gives
 /// the defaults and a note, and is never changed.
-pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
+pub fn load(dir: &Path) -> (AppConfig, Notes) {
     let path = config_path(dir);
     let unused = |text: String| {
         let notes = Notes {
@@ -134,13 +133,7 @@ pub fn load(dir: &Path, legacy: &Path) -> (AppConfig, Notes) {
             )),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let mut config = AppConfig::default();
-            if let Some(servers) = [dir, legacy]
-                .iter()
-                .find_map(|d| legacy_servers(&d.join("language-settings.json")))
-            {
-                config.language_servers = servers;
-            }
+            let config = AppConfig::default();
             let file = serde_json::to_vec_pretty(&config)
                 .map_err(io::Error::other)
                 .and_then(|json| write_atomic(&path, &json))
@@ -360,10 +353,6 @@ fn family_to_use(wanted: &str, installed: &[String]) -> (String, Option<String>)
             )),
         ),
     }
-}
-
-fn legacy_servers(path: &Path) -> Option<LanguageSettings> {
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 /// RAD's own colors, from the `rad` object of a theme file.
@@ -692,7 +681,7 @@ mod tests {
     #[test]
     fn missing_config_is_written_with_defaults() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
+        let (config, notes) = load(dir.path());
         assert_eq!(notes, Notes::default());
         assert_eq!(config, AppConfig::default());
         let written = from_value(&read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap());
@@ -703,30 +692,11 @@ mod tests {
     }
 
     #[test]
-    fn legacy_language_settings_become_config() {
-        let dir = tempfile::tempdir().unwrap();
-        let (new, old) = (dir.path().join("new"), dir.path().join("old"));
-        fs::create_dir_all(&old).unwrap();
-        fs::write(
-            old.join("language-settings.json"),
-            r#"{"schema_version":1,"java":{"command":"/opt/jdtls"},"kotlin":{"command":"kls"}}"#,
-        )
-        .unwrap();
-        let (config, notes) = load(&new, &old);
-        assert_eq!(notes, Notes::default());
-        assert_eq!(config.language_servers.java.command, "/opt/jdtls");
-        assert_eq!(config.language_servers.kotlin.command, "kls");
-        assert_eq!(config.theme, DEFAULT_THEME);
-        assert!(config_path(&new).exists());
-        assert!(old.join("language-settings.json").exists());
-    }
-
-    #[test]
     fn invalid_config_is_never_overwritten() {
         let dir = tempfile::tempdir().unwrap();
         for bad in [&b"{ not json"[..], br#"{"schema_version": 99}"#] {
             fs::write(config_path(dir.path()), bad).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             assert_eq!(config, AppConfig::default());
             assert!(
                 notes
@@ -748,7 +718,7 @@ mod tests {
         )
         .unwrap();
         update_language_servers(dir.path(), |s| s.java.command = "/opt/jdtls".into()).unwrap();
-        let (config, _) = load(dir.path(), dir.path());
+        let (config, _) = load(dir.path());
         assert_eq!(config.language_servers.java.command, "/opt/jdtls");
         assert_eq!(config.theme, "default-dark");
     }
@@ -763,13 +733,13 @@ mod tests {
         ] {
             let file = serde_json::json!({ "theme": theme }).to_string();
             fs::write(config_path(dir.path()), file).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             assert_eq!(notes, Notes::default(), "{theme}");
             assert_eq!(config.theme, name, "{theme}");
         }
         for bad in [r#""../x""#, r#""""#, "7", r#"["default-dark"]"#] {
             fs::write(config_path(dir.path()), format!(r#"{{"theme":{bad}}}"#)).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             assert_eq!(config.theme, DEFAULT_THEME, "{bad}");
             assert_eq!(notes.theme.len(), 1, "{bad}: {:?}", notes.theme);
         }
@@ -789,7 +759,7 @@ mod tests {
                     "dark":{{"git_new":7}}}}}}"##
             );
             fs::write(config_path(dir.path()), file).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             assert_eq!(notes, Notes::default(), "{appearance}");
             assert_eq!(config.theme, name, "{appearance}");
             assert_eq!(config.code_font.family, "Fira Code", "{appearance}");
@@ -811,11 +781,11 @@ mod tests {
         assert_eq!(raw["code_font"]["family"], "Fira Code");
         assert_eq!(raw["$comment"], "mine");
         assert_eq!(raw["language_servers"]["kotlin"]["args"][0], "-X");
-        let (config, notes) = load(dir.path(), dir.path());
+        let (config, notes) = load(dir.path());
         assert_eq!(notes, Notes::default());
         assert_eq!(config.code_font.family, "Fira Code");
         update_theme(dir.path(), "default-light").unwrap();
-        let (config, _) = load(dir.path(), dir.path());
+        let (config, _) = load(dir.path());
         assert_eq!(config.theme, "default-light");
     }
 
@@ -827,7 +797,7 @@ mod tests {
             r#"{"language_servers":{"kotlin":{"command":"/my/kls"}},"theme":7}"#,
         )
         .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
+        let (config, notes) = load(dir.path());
         assert_eq!(notes.file, None);
         assert_eq!(notes.language_servers, None);
         assert_eq!(config.language_servers.kotlin.command, "/my/kls");
@@ -1220,7 +1190,7 @@ mod tests {
         };
         assert_eq!(CodeFont::default(), menlo);
         let dir = tempfile::tempdir().unwrap();
-        let (config, _) = load(dir.path(), dir.path());
+        let (config, _) = load(dir.path());
         assert_eq!(config.code_font, menlo);
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
         assert!(text.contains("\"family\": \"Menlo\""), "{text}");
@@ -1229,7 +1199,7 @@ mod tests {
             r#"{"code_font":{"family":" JetBrains Mono ","size":14.5}}"#,
         )
         .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
+        let (config, notes) = load(dir.path());
         assert_eq!(notes, Notes::default());
         let mine = CodeFont {
             family: "JetBrains Mono".into(),
@@ -1257,7 +1227,7 @@ mod tests {
         ] {
             let file = format!(r#"{{"code_font":{json}}}"#);
             fs::write(config_path(dir.path()), file).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             let font = CodeFont {
                 family: family.into(),
                 size: 13.,
@@ -1291,7 +1261,7 @@ mod tests {
     #[test]
     fn the_commit_message_command_is_optional_and_read_from_config() {
         let dir = tempfile::tempdir().unwrap();
-        let (config, _) = load(dir.path(), dir.path());
+        let (config, _) = load(dir.path());
         assert_eq!(config.commit_message, None);
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
         assert!(!text.contains("commit_message"), "{text}");
@@ -1300,7 +1270,7 @@ mod tests {
             r#"{"commit_message":{"command":"~/bin/m.sh","args":["-q"]}}"#,
         )
         .unwrap();
-        let (config, notes) = load(dir.path(), dir.path());
+        let (config, notes) = load(dir.path());
         assert_eq!(notes, Notes::default());
         assert_eq!(
             config.commit_message,
@@ -1315,7 +1285,7 @@ mod tests {
             r#"{"commit_message":"codex"}"#,
         ] {
             fs::write(config_path(dir.path()), bad).unwrap();
-            let (config, notes) = load(dir.path(), dir.path());
+            let (config, notes) = load(dir.path());
             assert_eq!(config.commit_message, None, "{bad}");
             assert!(
                 notes
