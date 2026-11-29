@@ -424,6 +424,22 @@ The Codex script was not run (it would send a diff to OpenAI); its flags were ch
 
 Not checked in the GUI yet: manual check #59.
 
+## Simpler shortcuts (2026-11-29)
+
+- One shortcut per action, each ⌘ plus one key, except ⌘⇧F (it pairs with ⌘F). Anywhere: ⌘1 Browse, ⌘2 Review, ⌘3 Terminal, ⌘P Projects bar on/off (was ⌃⌘S), ⌘R Refresh, ⌘T New shell, ⌘W Close tab (the active Browse editor tab, or the shown Terminal session, asking first when it runs; it never closes the window, which keeps File → Close Window and the window button), ⌘Q Quit. Browse: ⌘K Go to File (was ⌘P), ⌘F Find in File, ⌘⇧F Find in Project, ⌘[ / ⌘] Back / Forward, ⌘B Go to Definition, ⌘U Find References (was ⇧F12 and ⌥F7), ⌘O Outline on/off (was ⌘⇧B).
+- Removed: Add Project Folder… (⌘⇧O, menu only now), F12, ⌃- and ⌃⇧-. ⌘[ and ⌘] now also work while the editor has focus (the UI kit binds them to Outdent and Indent there). Tooltips and the Browse hint name the new keys.
+
+| Test | Proves |
+| --- | --- |
+| `each_shortcut_reaches_its_action` | Every shortcut from the editor, the terminal and Review (⌘W is Close Tab); Browse keys only in Browse (⌘K reaches a focused terminal); the old keys do nothing |
+
+Not checked in the GUI yet: manual checks #32, #40 and #74.
+
+## Rename terminal sessions (2026-11-29)
+
+- Terminal: Rename… in the session header, or a double-click on a session in the list, opens the name dialog that Rename Group uses (a blank name cannot be confirmed). The new name shows in the list, the header and the Terminate prompt, and lasts while the session runs (sessions are not saved). There is no right-click menu: the kit's context menu cannot tell RAD when it opens, so the native terminal surface could cover it.
+- UI only, no new test. Manual check #75 is not run yet.
+
 ## Next
 
 1. Run the manual checks #27–#73.

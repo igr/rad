@@ -718,6 +718,14 @@ impl BrowseView {
         }
     }
 
+    /// Closes the active editor tab of the selected project.
+    pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(ix) = self.projects.get(&id).and_then(|p| p.active) {
+            self.close_tab(id, ix, cx);
+        }
+    }
+
     fn close_tab(&mut self, project: ProjectId, ix: usize, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get_mut(&project) else {
             return;
@@ -1445,7 +1453,7 @@ impl BrowseView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Search)
-                            .tooltip("Go to File (⌘P)")
+                            .tooltip("Go to File (⌘K)")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.quick_open(window, cx)),
                             ),
@@ -1553,7 +1561,7 @@ impl BrowseView {
                 .gap_1()
                 .child(Label::new("No file open").text_color(cx.theme().muted_foreground))
                 .child(
-                    Label::new("Choose a file in the tree, or press ⌘P to go to a file.")
+                    Label::new("Choose a file in the tree, or press ⌘K to go to a file.")
                         .text_sm()
                         .text_color(cx.theme().muted_foreground),
                 )
@@ -1663,7 +1671,7 @@ impl BrowseView {
                         .xsmall()
                         .ghost()
                         .label("Definition")
-                        .tooltip("Go to Definition (F12 / ⌘B)")
+                        .tooltip("Go to Definition (⌘B)")
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.go_to_definition(&GoToDefinition, w, cx)
                         })),
@@ -1673,7 +1681,7 @@ impl BrowseView {
                         .xsmall()
                         .ghost()
                         .label("References")
-                        .tooltip("Find References (⇧F12)")
+                        .tooltip("Find References (⌘U)")
                         .on_click(cx.listener(|this, _, w, cx| {
                             this.find_references(&FindReferences, w, cx)
                         })),

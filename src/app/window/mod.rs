@@ -266,6 +266,32 @@ impl RadWindow {
         }
     }
 
+    /// Terminal: asks for a new name of a session.
+    fn rename_session(&mut self, a: &RenameSession, window: &mut Window, cx: &mut Context<Self>) {
+        let id = a.id;
+        let Some(name) = self.terminal.read(cx).title(id) else {
+            return;
+        };
+        self.open_name_dialog(
+            "Rename Session",
+            "Rename",
+            name,
+            move |name, this, cx| this.terminal.update(cx, |t, cx| t.rename(id, name, cx)),
+            window,
+            cx,
+        );
+    }
+
+    /// ⌘W closes the active editor tab in Browse and the shown session in Terminal (asking first
+    /// when it runs). It never closes the window.
+    fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session.read(cx).store.ui.active_view {
+            ViewKind::Browse => self.browse.update(cx, |b, cx| b.close_active_tab(cx)),
+            ViewKind::Terminal => self.terminal.update(cx, |t, cx| t.close_active(window, cx)),
+            ViewKind::Review => {}
+        }
+    }
+
     fn on_close_window(&mut self, _: &CloseWindow, window: &mut Window, cx: &mut Context<Self>) {
         if self.should_close(window, cx) {
             window.remove_window();
@@ -622,9 +648,9 @@ impl RadWindow {
                             IconName::PanelLeftOpen
                         })
                         .tooltip(if projects_shown {
-                            "Hide Projects (⌃⌘S)"
+                            "Hide Projects (⌘P)"
                         } else {
-                            "Show Projects (⌃⌘S)"
+                            "Show Projects (⌘P)"
                         })
                         .on_click(
                             cx.listener(|this, _, _, cx| this.toggle_projects(&ToggleProjects, cx)),
@@ -705,9 +731,9 @@ impl RadWindow {
                                 IconName::PanelRightOpen
                             })
                             .tooltip(if outline_shown {
-                                "Hide Outline (⌘⇧B)"
+                                "Hide Outline (⌘O)"
                             } else {
-                                "Show Outline (⌘⇧B)"
+                                "Show Outline (⌘O)"
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.browse.update(cx, |b, cx| b.toggle_outline(cx))
@@ -770,6 +796,8 @@ impl Render for RadWindow {
             )
             .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_close_window))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::rename_session))
             .on_action(cx.listener(Self::add_project))
             .on_action(cx.listener(Self::remove_selected_project))
             .on_action(cx.listener(Self::new_group))

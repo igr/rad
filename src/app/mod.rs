@@ -19,6 +19,7 @@ actions!(
         CloseProject,
         Quit,
         CloseWindow,
+        CloseTab,
         GoBack,
         GoForward,
         QuickOpen,
@@ -48,6 +49,13 @@ pub struct SetTheme {
     pub name: String,
 }
 
+/// Terminal: rename session `id`.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct RenameSession {
+    pub id: crate::terminal::panel::TerminalSessionId,
+}
+
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
 
@@ -66,31 +74,30 @@ pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
 /// RAD's own shortcuts. Registered after GPUI Kit's, so they win at equal context depth.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = terminal_passthrough_bindings();
+    // Inputs in Browse, such as the read-only editor. The UI kit binds cmd-shift-f (Replace) and
+    // cmd-[ / cmd-] (Outdent, Indent) there; RAD's actions win.
+    let browse_input = Some("RadBrowse > Input");
     bindings.extend([
         KeyBinding::new("cmd-1", ShowBrowse, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-2", ShowReview, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-3", ShowTerminal, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-w", CloseWindow, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-shift-o", AddProject, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-p", ToggleProjects, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-r", Refresh, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("ctrl-cmd-s", ToggleProjects, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-q", Quit, None),
         // Browse-only shortcuts, so they never take keys from a focused terminal.
-        KeyBinding::new("cmd-p", QuickOpen, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-k", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
-        // The read-only editor's "Input" context binds cmd-shift-f to Replace; project search wins in Browse.
-        KeyBinding::new("cmd-shift-f", FindInProject, Some("RadBrowse > Input")),
         KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("ctrl--", GoBack, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("ctrl-shift--", GoForward, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("f12", GoToDefinition, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-b", GoToDefinition, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("shift-f12", FindReferences, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("alt-f7", FindReferences, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("cmd-shift-b", ToggleOutline, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-u", FindReferences, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-o", ToggleOutline, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
+        KeyBinding::new("cmd-[", GoBack, browse_input),
+        KeyBinding::new("cmd-]", GoForward, browse_input),
     ]);
     bindings
 }
@@ -126,6 +133,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Close Project", CloseProject),
             MenuItem::action("Remove Selected Project…", RemoveProject),
             MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
         Menu::new("Edit").items([
@@ -216,6 +224,79 @@ mod tests {
                 .is_some_and(|b| b.action().partial_eq(&FindInProject)),
             "cmd-shift-f must open project search from the editor"
         );
+    }
+
+    #[test]
+    fn each_shortcut_reaches_its_action() {
+        // Stand-ins for the UI kit's editor bindings in the "Input" context (registered first).
+        let mut bindings = vec![
+            KeyBinding::new("cmd-shift-f", ShowReview, Some("Input")),
+            KeyBinding::new("cmd-[", ShowReview, Some("Input")),
+            KeyBinding::new("cmd-]", ShowReview, Some("Input")),
+        ];
+        bindings.extend(key_bindings());
+        let keymap = Keymap::new(bindings);
+        let stack = |names: &[&str]| -> Vec<KeyContext> {
+            names
+                .iter()
+                .map(|n| KeyContext::parse(n).unwrap())
+                .collect()
+        };
+        let found = |key: &'static str, names: &[&str]| -> Option<Box<dyn Action>> {
+            let keys = [Keystroke::parse(key).unwrap()];
+            let (bindings, _) = keymap.bindings_for_input(&keys, &stack(names));
+            bindings.first().map(|b| b.action().boxed_clone())
+        };
+        let does = |key: &'static str, names: &[&str], action: &dyn Action| {
+            found(key, names).is_some_and(|a| a.partial_eq(action))
+        };
+        let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"];
+        let terminal = ["Root", WINDOW_CONTEXT, TERMINAL_CONTEXT];
+        let review = ["Root", WINDOW_CONTEXT];
+        let anywhere: [(&'static str, &dyn Action); 7] = [
+            ("cmd-1", &ShowBrowse),
+            ("cmd-2", &ShowReview),
+            ("cmd-3", &ShowTerminal),
+            ("cmd-p", &ToggleProjects),
+            ("cmd-r", &Refresh),
+            ("cmd-t", &NewShell),
+            ("cmd-w", &CloseTab),
+        ];
+        for names in [&editor[..], &terminal[..], &review[..]] {
+            for (key, action) in anywhere {
+                assert!(does(key, names, action), "{key} in {names:?}");
+            }
+        }
+        let browse: [(&'static str, &dyn Action); 7] = [
+            ("cmd-k", &QuickOpen),
+            ("cmd-shift-f", &FindInProject),
+            ("cmd-[", &GoBack),
+            ("cmd-]", &GoForward),
+            ("cmd-b", &GoToDefinition),
+            ("cmd-u", &FindReferences),
+            ("cmd-o", &ToggleOutline),
+        ];
+        for (key, action) in browse {
+            assert!(does(key, &editor, action), "{key} in the editor");
+            assert!(found(key, &review).is_none(), "{key} is for Browse only");
+            assert!(
+                found(key, &terminal).is_none(),
+                "{key} reaches the terminal"
+            );
+        }
+        for old in [
+            "ctrl-cmd-s",
+            "cmd-shift-o",
+            "f12",
+            "shift-f12",
+            "alt-f7",
+            "ctrl--",
+            "ctrl-shift--",
+            "cmd-shift-b",
+        ] {
+            assert!(found(old, &editor).is_none(), "{old} is gone");
+            assert!(found(old, &review).is_none(), "{old} is gone");
+        }
     }
 
     #[test]

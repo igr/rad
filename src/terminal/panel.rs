@@ -18,6 +18,7 @@ use gpui_libghostty::{
 };
 
 use super::launch::{LaunchSpec, read_status_file, terminal_command};
+use crate::app::RenameSession;
 use crate::platform;
 use crate::projects::model::{LaunchConfig, ProjectId};
 use crate::projects::session::{Session, SessionEvent};
@@ -405,6 +406,28 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    pub fn title(&self, id: TerminalSessionId) -> Option<String> {
+        self.sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.title.clone())
+    }
+
+    /// Gives session `id` a new name. It lasts while the session runs.
+    pub fn rename(&mut self, id: TerminalSessionId, name: String, cx: &mut Context<Self>) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.title = name;
+            cx.notify();
+        }
+    }
+
+    /// Closes the shown session, asking first when its process is still running.
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.active {
+            self.request_close(id, window, cx);
+        }
+    }
+
     /// Closes a session, asking first when its process is still running.
     pub fn request_close(
         &mut self,
@@ -577,9 +600,12 @@ impl TerminalPanel {
                         .when(active, |d| d.bg(cx.theme().accent))
                         .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
                         .cursor_pointer()
-                        .on_click(
-                            cx.listener(move |this, _, window, cx| this.select(id, window, cx)),
-                        )
+                        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                            this.select(id, window, cx);
+                            if ev.click_count() == 2 {
+                                window.dispatch_action(Box::new(RenameSession { id }), cx);
+                            }
+                        }))
                         .child(div().size(px(7.)).rounded_full().bg(if s.is_running() {
                             running
                         } else {
@@ -664,6 +690,16 @@ impl Render for TerminalPanel {
                                 })),
                         )
                     })
+                    .child(
+                        Button::new("rename-session")
+                            .xsmall()
+                            .ghost()
+                            .label("Rename…")
+                            .tooltip("Or double-click the session in the list")
+                            .on_click(move |_, window, cx| {
+                                window.dispatch_action(Box::new(RenameSession { id }), cx)
+                            }),
+                    )
                     .child(
                         Button::new("close-session")
                             .xsmall()
