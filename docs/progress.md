@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 175 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after the phase 1 fixes) |
+| `cargo test --locked` | 178 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after the phase 2 speed fixes) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -459,6 +459,20 @@ A review of the whole codebase found 44 items; this phase fixes the bugs.
 | `a_background_child_that_keeps_stdout_open_does_not_block`, `a_leading_tilde_is_the_home_folder`, `an_older_snapshot_never_replaces_a_newer_one` | Login shell, `~/`, save order |
 
 Not checked in the GUI yet: manual checks #51, #75, #76 and #77.
+
+## Phase 2 speed fixes from the code review (2026-11-29)
+
+- Browse: the outline is flattened once, in its background task, into shared rows (`Arc<Vec<OutlineRow>>`), and search results are shared too, so a redraw copies neither; render reads only the two panel widths. One `git status` run per project at a time, with one pending re-run (as in Review); `git_seq` is gone.
+- Review: status and branch lists are shared (`Arc<[Change]>`) and a row is the list plus an index; a category's files are collected when its checkbox is clicked; the buttons ask `any_picked` instead of building the full pick on every redraw. After a refresh only that worktree's selection is re-diffed. The unused `shown`/`stale`/`on_shown` are gone (the first switch to Review no longer runs an extra refresh).
+- Language servers: a file batch is classified once (`watched_file_events`, a set of created paths, one disk check per path) before the server loop; `FsChange.removed` is gone. A settings change restarts only the servers whose command changed, plus servers that had failed.
+
+| Test | Proves |
+| --- | --- |
+| `watched_file_events_follow_the_disk` | Created, changed, created-then-deleted and skipped files |
+| `a_settings_change_restarts_only_the_servers_of_that_backend` | Restart selection |
+| `the_buttons_get_what_picked_gives` | The cheap button check agrees with the full pick |
+
+Not checked in the GUI.
 
 ## Next
 

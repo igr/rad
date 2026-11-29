@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
@@ -45,7 +45,7 @@ enum Load<T> {
 struct WorktreeReview {
     info: WorktreeInfo,
     projects: Vec<ProjectId>,
-    status: Load<(BranchInfo, Vec<Change>)>,
+    status: Load<(BranchInfo, Arc<[Change]>)>,
     /// The branch comparison of the current mode; not computed in Uncommitted mode.
     branch: Load<BranchOutcome>,
     generation: u64,
@@ -65,13 +65,13 @@ impl WorktreeReview {
     fn list_for(&self, category: Category) -> Option<&[Change]> {
         if !is_branch(category) {
             return match &self.status {
-                Load::Ready((_, list)) => Some(list),
+                Load::Ready((_, list)) => Some(&list[..]),
                 _ => None,
             };
         }
         match &self.branch {
             Load::Loading => None,
-            Load::Ready(BranchOutcome::Ready(d)) => Some(&d.changes),
+            Load::Ready(BranchOutcome::Ready(d)) => Some(&d.changes[..]),
             Load::Ready(BranchOutcome::Note(_)) | Load::Failed(_) => Some(&[]),
         }
     }
@@ -159,12 +159,14 @@ enum Row {
         category: Category,
         count: usize,
         worktree: PathBuf,
-        /// The checkbox of a checkable category: all checked, some checked, and all its files.
-        check: Option<(bool, bool, Rc<[GitPath]>)>,
+        /// The checkbox of a checkable category: all checked, and some checked.
+        check: Option<(bool, bool)>,
     },
+    /// The change at `index` in `list`.
     Change {
         worktree: PathBuf,
-        change: Change,
+        list: Arc<[Change]>,
+        index: usize,
         selected: bool,
         checked: Option<bool>,
     },
@@ -242,8 +244,6 @@ pub struct ReviewView {
     shown_patch: Option<(ReviewSelection, String)>,
     /// Last line the user picked in the diff (side, 1-based line).
     picked: Option<DiffLineRange>,
-    shown: bool,
-    stale: bool,
     focus: FocusHandle,
     checks: Checks,
     /// The commit message per worktree, in memory only.
@@ -303,8 +303,6 @@ impl ReviewView {
             diff,
             picked: None,
             shown_patch: None,
-            shown: false,
-            stale: true,
             focus: cx.focus_handle(),
             checks: Checks::default(),
             messages: HashMap::new(),
@@ -322,13 +320,6 @@ impl ReviewView {
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-    }
-
-    pub fn on_shown(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = true;
-        if self.stale {
-            self.refresh_all(cx);
-        }
     }
 
     fn on_session_event(&mut self, ev: &SessionEvent, cx: &mut Context<Self>) {
@@ -425,7 +416,6 @@ impl ReviewView {
     }
 
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        self.stale = false;
         for i in 0..self.worktrees.len() {
             self.refresh(i, cx);
         }
@@ -456,7 +446,7 @@ impl ReviewView {
                 let result = cx
                     .background_spawn(async move {
                         let status = git::status(&r)?;
-                        let list = changes(&status);
+                        let list: Arc<[Change]> = changes(&status).into();
                         let branch = mode_category(mode).map(|_| {
                             branch::branch_diff(&r, b.as_deref()).map_err(|e| format!("{e:#}"))
                         });
@@ -489,7 +479,9 @@ impl ReviewView {
                         Err(e) => w.status = Load::Failed(format!("{e:#}")),
                     }
                     let again = std::mem::take(&mut w.pending);
-                    this.revalidate_selection(cx);
+                    if this.selection.as_ref().is_some_and(|s| s.worktree == root) {
+                        this.revalidate_selection(cx);
+                    }
                     if again
                         && let Some(ix) = this.worktrees.iter().position(|w| w.info.root == root)
                     {
@@ -825,18 +817,41 @@ impl ReviewView {
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
     }
 
+    /// Checks or unchecks every listed file of `category`.
+    fn check_category(&mut self, worktree: &std::path::Path, category: Category, on: bool) {
+        let Some(list) = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == worktree)
+            .and_then(|w| w.list_for(category))
+        else {
+            return;
+        };
+        let paths: Vec<GitPath> = list
+            .iter()
+            .filter(|c| c.category == category)
+            .map(|c| c.path.clone())
+            .collect();
+        self.checks.set_all(worktree, &paths, on);
+    }
+
     fn push_category(
         &self,
         rows: &mut Vec<Row>,
         root: &std::path::Path,
         category: Category,
-        items: &[&Change],
-        can_check: bool,
+        list: &Arc<[Change]>,
     ) {
+        let items: Vec<usize> = (0..list.len())
+            .filter(|&i| list[i].category == category)
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        let can_check = checkable(category);
         let check = can_check.then(|| {
-            let paths: Rc<[GitPath]> = items.iter().map(|c| c.path.clone()).collect();
-            let (all, some) = self.checks.state(root, &paths);
-            (all, some, paths)
+            self.checks
+                .state(root, items.iter().map(|&i| &list[i].path))
         });
         rows.push(Row::Category {
             category,
@@ -844,14 +859,16 @@ impl ReviewView {
             worktree: root.to_path_buf(),
             check,
         });
-        for change in items.iter().take(MAX_ROWS_PER_CATEGORY) {
+        for &index in items.iter().take(MAX_ROWS_PER_CATEGORY) {
+            let change = &list[index];
             // A row's own category: branch lists also hold Untracked rows.
             let selected = self.selection.as_ref().is_some_and(|s| {
                 s.worktree == root && s.category == change.category && s.path == change.path
             });
             rows.push(Row::Change {
                 worktree: root.to_path_buf(),
-                change: (*change).clone(),
+                list: list.clone(),
+                index,
                 selected,
                 checked: can_check.then(|| self.checks.is_checked(root, &change.path)),
             });
@@ -907,8 +924,7 @@ impl ReviewView {
                         retry: None,
                     });
                 } else {
-                    let items: Vec<&Change> = d.changes.iter().collect();
-                    self.push_category(rows, &w.info.root, category, &items, false);
+                    self.push_category(rows, &w.info.root, category, &d.changes);
                 }
             }
         }
@@ -976,18 +992,7 @@ impl ReviewView {
                         Category::Unstaged,
                         Category::Untracked,
                     ] {
-                        let items: Vec<&Change> =
-                            list.iter().filter(|c| c.category == category).collect();
-                        if !items.is_empty() {
-                            let can_check = checkable(category);
-                            self.push_category(
-                                &mut rows,
-                                &w.info.root,
-                                category,
-                                &items,
-                                can_check,
-                            );
-                        }
+                        self.push_category(&mut rows, &w.info.root, category, list);
                     }
                 }
             }
@@ -1014,7 +1019,7 @@ impl ReviewView {
             return None;
         };
         let root = w.info.root.clone();
-        let picked = self.checks.picked(&root, list);
+        let (some_checked, some_to_add) = self.checks.any_picked(&root, list);
         let message = self
             .messages
             .entry(root.clone())
@@ -1076,9 +1081,7 @@ impl ReviewView {
                                 } else {
                                     "Generate"
                                 })
-                                .disabled(
-                                    !configured || picked.files == 0 || self.generating.is_some(),
-                                )
+                                .disabled(!configured || !some_checked || self.generating.is_some())
                                 .when(!configured, |b| {
                                     b.tooltip(
                                         "Set commit_message in config.json (see docs/setup.md)",
@@ -1093,7 +1096,7 @@ impl ReviewView {
                             Button::new("stage")
                                 .small()
                                 .label(label("Stage", "Staging…"))
-                                .disabled(busy || picked.add.is_empty())
+                                .disabled(busy || !some_to_add)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.write(false, window, cx)
@@ -1105,7 +1108,7 @@ impl ReviewView {
                                 .small()
                                 .primary()
                                 .label(label("Commit", "Committing…"))
-                                .disabled(busy || picked.files == 0 || blank)
+                                .disabled(busy || !some_checked || blank)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.write(true, window, cx)),
                                 ),
@@ -1363,7 +1366,7 @@ impl ReviewView {
                         } => {
                             let (left, right) = category.sides();
                             base.pl_3()
-                                .when_some(check, |h, (all, some, paths)| {
+                                .when_some(check, |h, (all, some)| {
                                     let view = view.clone();
                                     h.child(
                                         Checkbox::new(("check-category", ix))
@@ -1372,7 +1375,7 @@ impl ReviewView {
                                             .on_click(move |on, _, cx| {
                                                 let on = *on;
                                                 let _ = view.update(cx, |this, cx| {
-                                                    this.checks.set_all(&worktree, &paths, on);
+                                                    this.check_category(&worktree, category, on);
                                                     cx.notify();
                                                 });
                                             }),
@@ -1392,10 +1395,12 @@ impl ReviewView {
                         }
                         Row::Change {
                             worktree,
-                            change,
+                            list,
+                            index,
                             selected,
                             checked,
                         } => {
+                            let change = &list[index];
                             let label = match &change.orig_path {
                                 Some(o) => format!("{} → {}", o.display(), change.path.display()),
                                 None => change.path.display(),
@@ -1442,7 +1447,8 @@ impl ReviewView {
                                     )
                                 })
                                 .on_click(move |_, _, cx| {
-                                    let (worktree, change) = (worktree.clone(), change.clone());
+                                    let (worktree, change) =
+                                        (worktree.clone(), list[index].clone());
                                     let _ = view
                                         .update(cx, |this, cx| this.select(worktree, change, cx));
                                 })
@@ -1549,9 +1555,11 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_box = self.render_commit_box(window, cx);
-        let ui = self.session.read(cx).store.ui.clone();
+        let (mode, list_width) = {
+            let ui = &self.session.read(cx).store.ui;
+            (ui.review_mode, ui.review_list_width)
+        };
         let session = self.session.clone();
-        let mode = ui.review_mode;
         let modes = [
             (ReviewMode::Uncommitted, "Uncommitted"),
             (ReviewMode::BranchCommits, "Branch commits"),
@@ -1599,7 +1607,7 @@ impl Render for ReviewView {
                         })
                         .child(
                             resizable_panel()
-                                .size(px(ui.review_list_width))
+                                .size(px(list_width))
                                 .size_range(px(220.)..px(700.))
                                 .child(
                                     v_flex()

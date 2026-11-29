@@ -328,8 +328,14 @@ impl LanguageManager {
     ) {
         self.settings_note = note;
         if let Some(settings) = settings.filter(|s| *s != self.settings) {
-            self.settings = settings;
-            let keys: Vec<ServerKey> = self.servers.keys().cloned().collect();
+            let old = std::mem::replace(&mut self.settings, settings);
+            let mut keys = servers_to_restart(&old, &self.settings, self.servers.keys());
+            // A failed server gets another try with the new settings.
+            for (key, s) in &self.servers {
+                if matches!(s.status, ServerStatus::Failed(_)) && !keys.contains(key) {
+                    keys.push(key.clone());
+                }
+            }
             for key in keys {
                 if let Some(mut s) = self.servers.remove(&key) {
                     Self::stop_server(&mut s, false);
@@ -499,37 +505,19 @@ impl LanguageManager {
     }
 
     pub fn files_changed(&mut self, change: &FsChange, _cx: &mut Context<Self>) {
+        if self.servers.values().all(|s| s.conn.is_none()) {
+            return;
+        }
+        let events = watched_file_events(change);
         for server in self.servers.values_mut() {
             let Some(conn) = server.conn.clone() else {
                 continue;
             };
-            let root = &server.key.build.root;
-            let changes: Vec<Value> = change
-                .paths
+            let changes: Vec<Value> = events
                 .iter()
-                .filter(|p| p.starts_with(root))
-                .filter(|p| {
-                    is_build_file(p)
-                        || matches!(
-                            p.extension().and_then(|e| e.to_str()),
-                            Some("java" | "kt" | "kts")
-                        )
-                })
-                .filter(|p| !server.opened.contains_key(&DocUri::File((*p).clone())))
-                .filter_map(|p| {
-                    let uri = file_uri(p)?;
-                    // 1 = Created, 2 = Changed, 3 = Deleted (from the watcher's event kinds).
-                    let kind = if change.removed.contains(p) && !p.exists() {
-                        3
-                    } else if change.created.contains(p) {
-                        1
-                    } else if p.exists() {
-                        2
-                    } else {
-                        3
-                    };
-                    Some(json!({"uri": uri.as_str(), "type": kind}))
-                })
+                .filter(|(p, _)| p.starts_with(&server.key.build.root))
+                .filter(|(p, _)| !server.opened.contains_key(&DocUri::File(p.to_path_buf())))
+                .map(|(_, event)| event.clone())
                 .collect();
             if !changes.is_empty() {
                 let _ = conn.notify(
@@ -1360,6 +1348,46 @@ fn server_in_use(build_root: &Path, roots: &[PathBuf], worktrees: &[PathBuf]) ->
         || worktrees.iter().any(|w| build_root.starts_with(w))
 }
 
+/// `workspace/didChangeWatchedFiles` events for the Java, Kotlin and build files in `change`.
+fn watched_file_events(change: &FsChange) -> Vec<(&Path, Value)> {
+    let created: HashSet<&Path> = change.created.iter().map(PathBuf::as_path).collect();
+    change
+        .paths
+        .iter()
+        .filter(|p| {
+            is_build_file(p)
+                || matches!(
+                    p.extension().and_then(|e| e.to_str()),
+                    Some("java" | "kt" | "kts")
+                )
+        })
+        .filter_map(|p| {
+            let uri = file_uri(p)?;
+            // 1 = Created, 2 = Changed, 3 = Deleted.
+            let kind = if !p.exists() {
+                3
+            } else if created.contains(p.as_path()) {
+                1
+            } else {
+                2
+            };
+            Some((p.as_path(), json!({"uri": uri.as_str(), "type": kind})))
+        })
+        .collect()
+}
+
+/// Servers whose backend runs with a different command under `new`.
+fn servers_to_restart<'a>(
+    old: &LanguageSettings,
+    new: &LanguageSettings,
+    keys: impl IntoIterator<Item = &'a ServerKey>,
+) -> Vec<ServerKey> {
+    keys.into_iter()
+        .filter(|k| launch::command_for(old, k.backend) != launch::command_for(new, k.backend))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1417,13 +1445,6 @@ mod tests {
 
     #[test]
     fn server_status_shows_failed_imports_and_unready_jdt() {
-        let key = |backend| ServerKey {
-            backend,
-            build: BuildRoot {
-                root: PathBuf::from("/p"),
-                kind: build_root::BuildKind::Gradle,
-            },
-        };
         let mut kotlin = Server::new(key(Backend::Kotlin));
         assert!(matches!(kotlin.status(), LanguageStatus::Starting(_)));
         kotlin.status = ServerStatus::Running;
@@ -1435,6 +1456,64 @@ mod tests {
         assert!(matches!(java.status(), LanguageStatus::Starting(_)));
         java.service_ready = true;
         assert!(matches!(java.status(), LanguageStatus::Ready(_)));
+    }
+
+    fn key(backend: Backend) -> ServerKey {
+        ServerKey {
+            backend,
+            build: BuildRoot {
+                root: PathBuf::from("/p"),
+                kind: build_root::BuildKind::Gradle,
+            },
+        }
+    }
+
+    #[test]
+    fn a_settings_change_restarts_only_the_servers_of_that_backend() {
+        let keys = [key(Backend::Java), key(Backend::Kotlin)];
+        let old = LanguageSettings::default();
+        let mut new = old.clone();
+        new.kotlin.java_home = Some(PathBuf::from("/jdk"));
+        assert_eq!(
+            servers_to_restart(&old, &new, &keys),
+            vec![key(Backend::Kotlin)]
+        );
+        new.java.command = "/opt/jdtls".into();
+        assert_eq!(servers_to_restart(&old, &new, &keys), keys);
+        assert!(servers_to_restart(&old, &old, &keys).is_empty());
+    }
+
+    #[test]
+    fn watched_file_events_follow_the_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let created = dir.path().join("New.java");
+        let changed = dir.path().join("Old.kt");
+        let gone = dir.path().join("Gone.java");
+        std::fs::write(&created, "").unwrap();
+        std::fs::write(&changed, "").unwrap();
+        let change = FsChange {
+            paths: vec![
+                created.clone(),
+                changed.clone(),
+                gone.clone(),
+                dir.path().join("README.md"),
+            ],
+            // Created and deleted again within one batch: gone now.
+            created: vec![created.clone(), gone.clone()],
+            overflow: false,
+        };
+        let kinds: Vec<(&Path, i64)> = watched_file_events(&change)
+            .iter()
+            .map(|(p, e)| (*p, e["type"].as_i64().unwrap()))
+            .collect();
+        assert_eq!(
+            kinds,
+            vec![
+                (created.as_path(), 1),
+                (changed.as_path(), 2),
+                (gone.as_path(), 3)
+            ]
+        );
     }
 
     #[test]

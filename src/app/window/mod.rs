@@ -189,9 +189,6 @@ impl RadWindow {
         let shown = view == ViewKind::Terminal;
         self.terminal
             .update(cx, |t, cx| t.set_shown(shown, window, cx));
-        if view == ViewKind::Review {
-            self.review.update(cx, |r, cx| r.on_shown(window, cx));
-        }
         self.focus_current_view(window, cx);
         cx.notify();
     }

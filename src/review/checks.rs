@@ -15,6 +15,11 @@ pub fn checkable(category: Category) -> bool {
     )
 }
 
+/// Rows whose file `git add` takes: all but staged deletions (Git has no file for them).
+fn addable(c: &Change) -> bool {
+    !(c.category == Category::Staged && c.kind == ChangeKind::Deleted)
+}
+
 #[derive(Default)]
 pub struct Checks(HashMap<PathBuf, BTreeSet<GitPath>>);
 
@@ -53,12 +58,45 @@ impl Checks {
     }
 
     /// Whether all `paths` are checked, and whether some are.
-    pub fn state(&self, worktree: &Path, paths: &[GitPath]) -> (bool, bool) {
-        let checked = paths
+    pub fn state<'a>(
+        &self,
+        worktree: &Path,
+        paths: impl IntoIterator<Item = &'a GitPath>,
+    ) -> (bool, bool) {
+        let Some(set) = self.0.get(worktree).filter(|set| !set.is_empty()) else {
+            return (false, false);
+        };
+        let (mut checked, mut unchecked) = (false, false);
+        for path in paths {
+            if set.contains(path) {
+                checked = true;
+            } else {
+                unchecked = true;
+            }
+            if checked && unchecked {
+                break;
+            }
+        }
+        (checked && !unchecked, checked)
+    }
+
+    /// What the Stage and Commit buttons need, without building [`Picked`]: whether a listed file
+    /// is checked, and whether `git add` takes one of them.
+    pub fn any_picked(&self, worktree: &Path, listed: &[Change]) -> (bool, bool) {
+        let Some(set) = self.0.get(worktree).filter(|set| !set.is_empty()) else {
+            return (false, false);
+        };
+        let mut checked = false;
+        for c in listed
             .iter()
-            .filter(|p| self.is_checked(worktree, p))
-            .count();
-        (checked > 0 && checked == paths.len(), checked > 0)
+            .filter(|c| checkable(c.category) && set.contains(&c.path))
+        {
+            if addable(c) {
+                return (true, true);
+            }
+            checked = true;
+        }
+        (checked, false)
     }
 
     /// Drops the checks of files that are no longer listed.
@@ -91,7 +129,7 @@ impl Checks {
             if c.category == Category::Staged && matches!(c.kind, ChangeKind::Renamed { .. }) {
                 old_names.extend(&c.orig_path);
             }
-            if !(c.category == Category::Staged && c.kind == ChangeKind::Deleted) {
+            if addable(c) {
                 to_add.insert(&c.path);
             }
             if c.category == Category::Untracked {
@@ -241,6 +279,29 @@ mod tests {
                 commit: vec![p("gone"), p("back")]
             }
         );
+    }
+
+    #[test]
+    fn the_buttons_get_what_picked_gives() {
+        let mut gone = change(Category::Staged, "gone", None);
+        gone.kind = ChangeKind::Deleted;
+        let listed = [
+            gone,
+            change(Category::Unstaged, "a", None),
+            change(Category::Conflicted, "c", None),
+        ];
+        assert_eq!(Checks::default().any_picked(w(), &listed), (false, false));
+        let mut c = Checks::default();
+        for (path, want) in [
+            ("c", (false, false)),
+            ("gone", (true, false)),
+            ("a", (true, true)),
+        ] {
+            c.set(w(), &p(path), true);
+            let picked = c.picked(w(), &listed);
+            assert_eq!((picked.files > 0, !picked.add.is_empty()), want, "{path}");
+            assert_eq!(c.any_picked(w(), &listed), want, "{path}");
+        }
     }
 
     #[test]

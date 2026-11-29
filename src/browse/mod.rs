@@ -35,7 +35,7 @@ use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::projects::session::{Session, SessionEvent};
 use document::{Content, DocUri};
 use history::{History, NavEntry};
-use outline::OutlineItem;
+use outline::{OutlineItem, OutlineRow};
 use quick_open::QuickOpen;
 use search::TextMatch;
 use tree::FileTree;
@@ -52,7 +52,7 @@ pub enum Reveal {
 pub struct DocEntry {
     pub content: Content,
     pub revision: u64,
-    pub outline: Option<Arc<Vec<OutlineItem>>>,
+    pub outline: Option<Arc<Vec<OutlineRow>>>,
     pub outline_revision: u64,
 }
 
@@ -74,7 +74,7 @@ struct SearchPanel {
     input: Entity<InputState>,
     case_sensitive: bool,
     regex: bool,
-    results: Vec<TextMatch>,
+    results: Arc<Vec<TextMatch>>,
     status: String,
     generation: u64,
     cancel: Arc<AtomicBool>,
@@ -105,8 +105,10 @@ struct ProjectBrowse {
     restored: bool,
     /// Git state of changed files, for their color in the tree.
     git: HashMap<PathBuf, tree::GitState>,
-    /// Increments per `git status` run; older results are dropped.
-    git_seq: u64,
+    /// A `git status` run is in flight; `git_pending` asks for one more after it.
+    git_refreshing: bool,
+    git_pending: bool,
+    _git_task: Option<Task<()>>,
 }
 
 pub struct BrowseView {
@@ -288,25 +290,36 @@ impl BrowseView {
             }
             return;
         };
-        p.git_seq += 1;
-        let seq = p.git_seq;
-        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let states = cx
-                .background_spawn(async move {
-                    crate::review::git::status(&worktree).map(|s| tree::git_states(&s, &worktree))
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let (Some(p), Ok(states)) = (this.projects.get_mut(&id), states)
-                    && p.git_seq == seq
-                    && p.git != states
-                {
-                    p.git = states;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
+        if p.git_refreshing {
+            p.git_pending = true;
+            return;
+        }
+        p.git_refreshing = true;
+        p._git_task = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let states = cx
+                    .background_spawn(async move {
+                        crate::review::git::status(&worktree)
+                            .map(|s| tree::git_states(&s, &worktree))
+                    })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(p) = this.projects.get_mut(&id) else {
+                        return;
+                    };
+                    p.git_refreshing = false;
+                    if let Ok(states) = states
+                        && p.git != states
+                    {
+                        p.git = states;
+                        cx.notify();
+                    }
+                    if std::mem::take(&mut p.git_pending) {
+                        this.refresh_git(id, cx);
+                    }
+                });
+            }),
+        );
     }
 
     fn on_language_event(
@@ -347,7 +360,9 @@ impl BrowseView {
             show_outline: true,
             restored: false,
             git: HashMap::new(),
-            git_seq: 0,
+            git_refreshing: false,
+            git_pending: false,
+            _git_task: None,
         });
         let needs_restore = !self.projects[&id].restored;
         if needs_restore {
@@ -663,16 +678,16 @@ impl BrowseView {
         }
         let revision = entry.revision;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let items = cx
-                .background_spawn(
-                    async move { outline::outline(language, &text).unwrap_or_default() },
-                )
+            let rows = cx
+                .background_spawn(async move {
+                    OutlineItem::flatten(&outline::outline(language, &text).unwrap_or_default())
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(e) = this.docs.get_mut(&uri)
                     && e.revision == revision
                 {
-                    e.outline = Some(Arc::new(items));
+                    e.outline = Some(Arc::new(rows));
                     e.outline_revision = revision;
                     cx.notify();
                 }
@@ -851,7 +866,7 @@ impl BrowseView {
                 input,
                 case_sensitive: false,
                 regex: false,
-                results: Vec::new(),
+                results: Arc::default(),
                 status: "Type a query and press Enter.".into(),
                 generation: 0,
                 cancel: Arc::new(AtomicBool::new(false)),
@@ -892,7 +907,7 @@ impl BrowseView {
         s.cancel.store(true, Ordering::Relaxed);
         s.cancel = Arc::new(AtomicBool::new(false));
         s.generation += 1;
-        s.results.clear();
+        s.results = Arc::default();
         if query.is_empty() {
             s.status = "Type a query and press Enter.".into();
             cx.notify();
@@ -938,7 +953,7 @@ impl BrowseView {
                             outcome.files_searched
                         )
                     };
-                    s.results = outcome.matches;
+                    s.results = Arc::new(outcome.matches);
                     cx.notify();
                 });
             }),
@@ -1727,7 +1742,7 @@ impl BrowseView {
                             .text_color(cx.theme().muted_foreground),
                     ),
             );
-        let items = match (entry, outline::supports(language)) {
+        let rows = match (entry, outline::supports(language)) {
             (None, _) => {
                 return col
                     .child(Label::new("No file open").text_xs().px_2())
@@ -1751,14 +1766,10 @@ impl BrowseView {
                         .child(Label::new(note).text_xs().px_2())
                         .into_any_element();
                 }
-                Some(items) => items.clone(),
+                Some(rows) => rows.clone(),
             },
         };
-        let flat: Vec<(usize, OutlineItem)> = OutlineItem::flatten(&items)
-            .into_iter()
-            .map(|(d, i)| (d, i.clone()))
-            .collect();
-        if flat.is_empty() {
+        if rows.is_empty() {
             col = col.child(Label::new("No declarations found.").text_xs().px_2());
             return col.into_any_element();
         }
@@ -1767,26 +1778,26 @@ impl BrowseView {
         let muted = cx.theme().muted_foreground;
         col.child(
             div().flex_1().min_h_0().child(
-                uniform_list("outline", flat.len(), move |range, _, _| {
+                uniform_list("outline", rows.len(), move |range, _, _| {
                     range
                         .map(|ix| {
-                            let (depth, item) = flat[ix].clone();
+                            let row = &rows[ix];
                             let view = view.clone();
-                            let sel = item.selection.clone();
+                            let sel = row.selection.clone();
                             h_flex()
                                 .id(("outline-row", ix))
                                 .h(px(22.))
-                                .pl(px(6. + depth as f32 * 12.))
+                                .pl(px(6. + row.depth as f32 * 12.))
                                 .gap_1()
                                 .hover(|d| d.bg(accent.opacity(0.5)))
-                                .when(!item.kind.label().is_empty(), |d| {
+                                .when(!row.kind.label().is_empty(), |d| {
                                     d.child(
-                                        Label::new(item.kind.label()).text_xs().text_color(muted),
+                                        Label::new(row.kind.label()).text_xs().text_color(muted),
                                     )
                                 })
-                                .child(Label::new(item.name.clone()).text_sm())
+                                .child(Label::new(row.name.clone()).text_sm())
                                 .child(
-                                    Label::new(item.detail.clone())
+                                    Label::new(row.detail.clone())
                                         .text_xs()
                                         .text_color(muted)
                                         .truncate(),
@@ -2009,7 +2020,8 @@ impl Render for BrowseView {
                 .child(Label::new("Restore the folder, or remove the project from RAD.").text_sm())
                 .into_any_element();
         }
-        let ui = self.session.read(cx).store.ui.clone();
+        let ui = &self.session.read(cx).store.ui;
+        let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
         let show_outline = self
             .projects
             .get(&id)
@@ -2037,7 +2049,7 @@ impl Render for BrowseView {
             })
             .child(
                 resizable_panel()
-                    .size(px(ui.file_panel_width))
+                    .size(px(file_panel_width))
                     .size_range(px(160.)..px(600.))
                     .child(side_panel(self.render_left(id, cx), cx)),
             )
@@ -2045,7 +2057,7 @@ impl Render for BrowseView {
         if show_outline {
             layout = layout.child(
                 resizable_panel()
-                    .size(px(ui.outline_width))
+                    .size(px(outline_width))
                     .size_range(px(140.)..px(520.))
                     .child(side_panel(self.render_outline(id, cx), cx)),
             );

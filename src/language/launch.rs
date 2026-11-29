@@ -63,7 +63,7 @@ impl LaunchPlan {
     }
 }
 
-fn command_for(settings: &LanguageSettings, backend: Backend) -> &ServerCommand {
+pub(super) fn command_for(settings: &LanguageSettings, backend: Backend) -> &ServerCommand {
     match backend {
         Backend::Java => &settings.java,
         Backend::Kotlin => &settings.kotlin,

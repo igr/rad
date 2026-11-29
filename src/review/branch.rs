@@ -2,6 +2,7 @@
 
 use std::ffi::OsStr;
 use std::path::Path;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
@@ -19,7 +20,7 @@ pub struct BranchDiff {
     pub head: String,
     /// Commits on HEAD since the merge base.
     pub commits: usize,
-    pub changes: Vec<Change>,
+    pub changes: Arc<[Change]>,
 }
 
 pub enum BranchOutcome {
@@ -140,7 +141,7 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
         merge_base,
         head,
         commits,
-        changes,
+        changes: changes.into(),
     }))
 }
 
@@ -408,7 +409,7 @@ mod tests {
         let root = fx.join("branch");
         let d = ready(branch_diff(&root, None).unwrap());
         assert!(!d.changes.is_empty());
-        for change in &d.changes {
+        for change in d.changes.iter() {
             let label = change.path.display();
             let p = branch_patch(&root, &d.merge_base, &d.head, change, PATCH_LIMIT)
                 .unwrap_or_else(|e| panic!("{label}: {e:#}"));

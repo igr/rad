@@ -45,9 +45,8 @@ impl Default for ProjectRuntime {
 #[derive(Clone, Debug, Default)]
 pub struct FsChange {
     pub paths: Vec<PathBuf>,
-    /// Paths reported as created or removed (others are modified or unknown).
+    /// Paths reported as created (others are modified, removed or unknown).
     pub created: Vec<PathBuf>,
-    pub removed: Vec<PathBuf>,
     /// Some events were dropped; consumers should re-read everything they show.
     pub overflow: bool,
 }
@@ -61,10 +60,8 @@ fn absorb(ev: FsEvent, change: &mut FsChange) {
             if ev.need_rescan() {
                 change.overflow = true;
             }
-            match ev.kind {
-                notify::EventKind::Create(_) => change.created.extend(ev.paths.iter().cloned()),
-                notify::EventKind::Remove(_) => change.removed.extend(ev.paths.iter().cloned()),
-                _ => {}
+            if let notify::EventKind::Create(_) = ev.kind {
+                change.created.extend(ev.paths.iter().cloned());
             }
             change.paths.extend(ev.paths);
         }
@@ -625,7 +622,6 @@ mod tests {
             &mut change,
         );
         assert_eq!(change.created, vec![PathBuf::from("/p/New.kt")]);
-        assert_eq!(change.removed, vec![PathBuf::from("/p/Old.kt")]);
         assert_eq!(change.paths.len(), 2);
         assert!(!change.overflow);
         absorb(Err(notify::Error::generic("x")), &mut change);

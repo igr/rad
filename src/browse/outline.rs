@@ -89,12 +89,29 @@ pub struct OutlineItem {
     pub children: Vec<OutlineItem>,
 }
 
+/// One line of the outline: an item at its depth, without its children.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineRow {
+    pub depth: usize,
+    pub kind: SymbolKind,
+    pub name: String,
+    pub detail: String,
+    /// The declared name (byte offsets).
+    pub selection: Range<usize>,
+}
+
 impl OutlineItem {
-    /// Depth-first list of (depth, item).
-    pub fn flatten(items: &[OutlineItem]) -> Vec<(usize, &OutlineItem)> {
-        fn go<'a>(items: &'a [OutlineItem], depth: usize, out: &mut Vec<(usize, &'a OutlineItem)>) {
+    /// Depth-first rows.
+    pub fn flatten(items: &[OutlineItem]) -> Vec<OutlineRow> {
+        fn go(items: &[OutlineItem], depth: usize, out: &mut Vec<OutlineRow>) {
             for i in items {
-                out.push((depth, i));
+                out.push(OutlineRow {
+                    depth,
+                    kind: i.kind,
+                    name: i.name.clone(),
+                    detail: i.detail.clone(),
+                    selection: i.selection.clone(),
+                });
                 go(&i.children, depth + 1, out);
             }
         }
@@ -781,7 +798,7 @@ mod tests {
     fn names(items: &[OutlineItem]) -> Vec<String> {
         OutlineItem::flatten(items)
             .into_iter()
-            .map(|(d, i)| format!("{}{} {}", "  ".repeat(d), i.kind.label(), i.name))
+            .map(|r| format!("{}{} {}", "  ".repeat(r.depth), r.kind.label(), r.name))
             .collect()
     }
 
@@ -789,12 +806,12 @@ mod tests {
     fn rows(items: &[OutlineItem]) -> String {
         OutlineItem::flatten(items)
             .into_iter()
-            .map(|(d, i)| {
-                let parts: Vec<&str> = [i.kind.label(), i.name.as_str(), i.detail.as_str()]
+            .map(|r| {
+                let parts: Vec<&str> = [r.kind.label(), r.name.as_str(), r.detail.as_str()]
                     .into_iter()
                     .filter(|p| !p.is_empty())
                     .collect();
-                format!("{}{}", "  ".repeat(d), parts.join(" "))
+                format!("{}{}", "  ".repeat(r.depth), parts.join(" "))
             })
             .collect::<Vec<_>>()
             .join("\n")
