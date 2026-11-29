@@ -109,7 +109,7 @@ struct Server {
     conn: Option<Arc<Connection>>,
     encoding: PositionEncoding,
     capabilities: Value,
-    progress: HashMap<String, String>,
+    progress: HashMap<String, Progress>,
     service_ready: bool,
     process: Option<process::ServerProcess>,
     state_dir: Option<PathBuf>,
@@ -121,31 +121,102 @@ struct Server {
 }
 
 impl Server {
-    fn summary(&self) -> String {
+    fn new(key: ServerKey) -> Self {
+        Server {
+            key,
+            status: ServerStatus::Starting,
+            conn: None,
+            encoding: PositionEncoding::Utf16,
+            capabilities: Value::Null,
+            progress: HashMap::new(),
+            service_ready: false,
+            process: None,
+            state_dir: None,
+            import_phase: None,
+            waiters: Vec::new(),
+            opened: HashMap::new(),
+            _task: None,
+        }
+    }
+
+    /// Messages leave out the backend name, except in `Ready`.
+    fn status(&self) -> LanguageStatus {
         match &self.status {
-            ServerStatus::Starting => "starting…".into(),
-            ServerStatus::Failed(e) => format!("failed: {e}"),
+            ServerStatus::Starting => LanguageStatus::Starting("starting…".into()),
+            ServerStatus::Failed(e) => LanguageStatus::Failed(e.clone()),
             ServerStatus::Running => match self.progress.values().next() {
-                Some(m) => format!("importing: {m}"),
+                Some(p) => LanguageStatus::Starting(format!("importing: {}", p.text())),
                 None if self.key.backend == Backend::Java && !self.service_ready => {
-                    "importing…".into()
+                    LanguageStatus::Starting("importing…".into())
                 }
                 None if self.import_phase.as_deref() == Some("FAILED") => {
-                    "project import failed; see log, then Reimport".into()
+                    LanguageStatus::Failed("project import failed; see log, then Reimport".into())
                 }
-                None => "ready".into(),
+                None => LanguageStatus::Ready(format!(
+                    "{} · {}",
+                    self.key.backend.name(),
+                    self.key.build.label()
+                )),
             },
         }
+    }
+}
+
+/// One work-done progress (`$/progress`) of a server.
+#[derive(Default)]
+struct Progress {
+    title: String,
+    message: String,
+    percentage: Option<u64>,
+}
+
+impl Progress {
+    fn text(&self) -> String {
+        let message = if self.message.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", self.message)
+        };
+        let pct = self
+            .percentage
+            .map(|p| format!(" {p}%"))
+            .unwrap_or_default();
+        format!("{}{message}{pct}", self.title)
+    }
+}
+
+/// Applies a `$/progress` notification. A field that `report` leaves out keeps its value.
+fn apply_progress(progress: &mut HashMap<String, Progress>, params: &Value) {
+    let token = params["token"].to_string();
+    let value = &params["value"];
+    match value["kind"].as_str() {
+        Some("begin" | "report") => {
+            let p = progress.entry(token).or_default();
+            if let Some(title) = value["title"].as_str() {
+                p.title = title.to_string();
+            }
+            if let Some(message) = value["message"].as_str() {
+                p.message = message.to_string();
+            }
+            if let Some(pct) = value["percentage"].as_u64() {
+                p.percentage = Some(pct);
+            }
+        }
+        Some("end") => {
+            progress.remove(&token);
+        }
+        _ => {}
     }
 }
 
 type ConnectionTask = Task<Result<Arc<Connection>, String>>;
 type PositionRequest = (ServerKey, ConnectionTask, Value);
 
-/// Documents RAD knows: text snapshot and revision.
+/// Documents RAD knows: text snapshot, revision and the server they belong to.
 struct DocInfo {
     text: Arc<str>,
     revision: u64,
+    key: Option<ServerKey>,
 }
 
 pub struct LanguageManager {
@@ -211,12 +282,21 @@ impl LanguageManager {
             .cloned()
             .collect();
         for uri in uris {
-            if let Ok(key) = self.key_for(None, &uri, cx) {
-                self.ensure_server(&key, cx);
-                self.sync_doc(&key, &uri);
-            }
+            self.attach_doc(&uri, cx);
         }
         cx.notify();
+    }
+
+    /// Finds and remembers the server of a known document, then starts it and syncs the document.
+    fn attach_doc(&mut self, uri: &DocUri, cx: &mut Context<Self>) {
+        let key = self.key_for(None, uri, cx).ok();
+        if let Some(doc) = self.docs.get_mut(uri) {
+            doc.key = key.clone();
+        }
+        if let Some(key) = key {
+            self.ensure_server(&key, cx);
+            self.sync_doc(&key, uri);
+        }
     }
 
     /// Changes the server settings in config.json (keeping what `change` leaves alone) and
@@ -265,13 +345,11 @@ impl LanguageManager {
     }
 
     pub fn status_summary(&self) -> Option<String> {
-        let busy: Vec<String> = self
-            .servers
-            .values()
-            .filter(|s| s.status != ServerStatus::Running || !s.progress.is_empty())
-            .map(|s| format!("{}: {}", s.key.backend.name(), s.summary()))
-            .collect();
-        busy.first().cloned()
+        self.servers.values().find_map(|s| match s.status() {
+            LanguageStatus::Starting(m) => Some(format!("{}: {m}", s.key.backend.name())),
+            LanguageStatus::Failed(e) => Some(format!("{}: failed: {e}", s.key.backend.name())),
+            _ => None,
+        })
     }
 
     /// The server key for a document opened in `project`.
@@ -310,13 +388,11 @@ impl LanguageManager {
         if Backend::for_uri(uri).is_none() {
             return LanguageStatus::NotApplicable;
         }
-        let key = self.servers.keys().find(|k| match uri {
-            DocUri::File(p) => {
-                p.starts_with(&k.build.root) && Some(k.backend) == Backend::for_uri(uri)
-            }
-            DocUri::Virtual(_) => self.virtual_owner.get(uri) == Some(k),
-            _ => false,
-        });
+        let key = match uri {
+            DocUri::File(_) => self.docs.get(uri).and_then(|d| d.key.as_ref()),
+            DocUri::Virtual(_) => self.virtual_owner.get(uri),
+            DocUri::Git { .. } => None,
+        };
         let _ = project;
         match key.and_then(|k| self.servers.get(k)) {
             None if self.env_pending => {
@@ -331,21 +407,11 @@ impl LanguageManager {
                     None => LanguageStatus::NotStarted,
                 }
             }
-            Some(s) => match &s.status {
-                ServerStatus::Starting => LanguageStatus::Starting("starting…".into()),
-                ServerStatus::Failed(e) => LanguageStatus::Failed(e.clone()),
-                ServerStatus::Running => {
-                    let summary = s.summary();
-                    if summary == "ready" {
-                        LanguageStatus::Ready(format!(
-                            "{} · {}",
-                            s.key.backend.name(),
-                            s.key.build.label()
-                        ))
-                    } else {
-                        LanguageStatus::Starting(format!("{} {}", s.key.backend.name(), summary))
-                    }
+            Some(s) => match s.status() {
+                LanguageStatus::Starting(m) => {
+                    LanguageStatus::Starting(format!("{} {m}", s.key.backend.name()))
                 }
+                other => other,
             },
         }
     }
@@ -362,12 +428,16 @@ impl LanguageManager {
         if Backend::for_uri(uri).is_none() {
             return;
         }
-        self.docs.insert(uri.clone(), DocInfo { text, revision });
+        self.docs.insert(
+            uri.clone(),
+            DocInfo {
+                text,
+                revision,
+                key: None,
+            },
+        );
         // Start the service lazily when a Java/Kotlin file is first shown.
-        if let Ok(key) = self.key_for(None, uri, cx) {
-            self.ensure_server(&key, cx);
-            self.sync_doc(&key, uri);
-        }
+        self.attach_doc(uri, cx);
         cx.notify();
     }
 
@@ -483,21 +553,7 @@ impl LanguageManager {
         };
         let login = Some(login);
         let dirs = login.as_deref().map(|e| e.path_dirs()).unwrap_or_default();
-        let mut server = Server {
-            key: key.clone(),
-            status: ServerStatus::Starting,
-            conn: None,
-            encoding: PositionEncoding::Utf16,
-            capabilities: Value::Null,
-            progress: HashMap::new(),
-            service_ready: false,
-            process: None,
-            state_dir: None,
-            import_phase: None,
-            waiters: Vec::new(),
-            opened: HashMap::new(),
-            _task: None,
-        };
+        let mut server = Server::new(key.clone());
         // Locking the cache, finding Java (a process) and spawning happen off the UI thread.
         let cache = self.server_cache_dir(key);
         let settings = self.settings.clone();
@@ -529,13 +585,9 @@ impl LanguageManager {
                         spawn_process(&log_dir, &k2, plan, lock)
                     })
                     .await;
+                // When the server is gone, dropping `launched` stops its process.
                 let started = this.update(cx, |this, cx| {
-                    let Some(server) = this.servers.get_mut(&k) else {
-                        return Err(launched.ok().map(Box::new));
-                    };
-                    if server.status != ServerStatus::Starting || server.conn.is_some() {
-                        return Err(launched.ok().map(Box::new));
-                    }
+                    let server = this.servers.get_mut(&k)?;
                     match launched {
                         Ok((proc_, conn, rx, plan)) => {
                             server.process = Some(proc_);
@@ -543,7 +595,7 @@ impl LanguageManager {
                             server.state_dir = Some(plan.state_dir.clone());
                             let init = launch::initialize_params(&k, &plan.init_options);
                             cx.notify();
-                            Ok((conn, rx, init))
+                            Some((conn, rx, init))
                         }
                         Err(e) => {
                             server.status = ServerStatus::Failed(e.clone());
@@ -551,18 +603,12 @@ impl LanguageManager {
                                 let _ = w.send(Err(e.clone()));
                             }
                             cx.notify();
-                            Err(None)
+                            None
                         }
                     }
                 });
-                match started {
-                    Ok(Ok((conn, rx, init))) => Self::run_server(this, k, conn, rx, init, cx).await,
-                    // The server was stopped or replaced while it launched: stop the orphan.
-                    Ok(Err(Some(orphan))) => {
-                        let (proc_, _, _, _) = *orphan;
-                        std::thread::spawn(move || proc_.terminate(Duration::from_millis(500)));
-                    }
-                    _ => {}
+                if let Ok(Some((conn, rx, init))) = started {
+                    Self::run_server(this, k, conn, rx, init, cx).await;
                 }
             }),
         );
@@ -600,7 +646,6 @@ impl LanguageManager {
         init_params: Value,
         cx: &mut AsyncApp,
     ) {
-        let (_, init) = conn.request("initialize", init_params);
         let rx2 = rx.clone();
         let conn2 = conn.clone();
         let key2 = key.clone();
@@ -618,7 +663,14 @@ impl LanguageManager {
                 }
             }
         });
-        let result = init.await.unwrap_or(Err(RpcError::Disconnected));
+        let result = timed_request(&conn, "initialize", init_params, cx)
+            .await
+            .map_err(|e| match e.as_str() {
+                TIMED_OUT => {
+                    "no answer in time; use Language → Restart Language Server".to_string()
+                }
+                _ => e,
+            });
         let _ = this.update(cx, |this, cx| {
             let Some(server) = this.servers.get_mut(&key) else {
                 return;
@@ -644,12 +696,9 @@ impl LanguageManager {
                     }
                     let uris: Vec<DocUri> = this
                         .docs
-                        .keys()
-                        .filter(|u| {
-                            matches!(u, DocUri::File(p) if p.starts_with(&key.build.root))
-                                && Backend::for_uri(u) == Some(key.backend)
-                        })
-                        .cloned()
+                        .iter()
+                        .filter(|(_, d)| d.key.as_ref() == Some(&key))
+                        .map(|(u, _)| u.clone())
                         .collect();
                     for u in uris {
                         this.sync_doc(&key, &u);
@@ -658,7 +707,7 @@ impl LanguageManager {
                 Err(e) => {
                     server.status = ServerStatus::Failed(format!("initialize failed: {e}"));
                     for w in server.waiters.drain(..) {
-                        let _ = w.send(Err(e.to_string()));
+                        let _ = w.send(Err(e.clone()));
                     }
                 }
             }
@@ -683,54 +732,7 @@ impl LanguageManager {
         match msg {
             Incoming::Notification { method, params } => match method.as_str() {
                 "$/progress" => {
-                    let token = params
-                        .get("token")
-                        .map(|t| t.to_string())
-                        .unwrap_or_default();
-                    let value = params.get("value").cloned().unwrap_or(Value::Null);
-                    match value.get("kind").and_then(|k| k.as_str()) {
-                        Some("begin") | Some("report") => {
-                            let title = value
-                                .get("title")
-                                .and_then(|t| t.as_str())
-                                .unwrap_or_default();
-                            let message = value
-                                .get("message")
-                                .and_then(|t| t.as_str())
-                                .unwrap_or_default();
-                            let pct = value
-                                .get("percentage")
-                                .and_then(|p| p.as_u64())
-                                .map(|p| format!(" {p}%"))
-                                .unwrap_or_default();
-                            let prev = server.progress.get(&token).cloned().unwrap_or_default();
-                            let text = if title.is_empty() && !prev.is_empty() {
-                                format!(
-                                    "{}{}",
-                                    prev.split(" — ").next().unwrap_or_default(),
-                                    if message.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" — {message}")
-                                    }
-                                )
-                            } else {
-                                format!(
-                                    "{title}{}{pct}",
-                                    if message.is_empty() {
-                                        String::new()
-                                    } else {
-                                        format!(" — {message}")
-                                    }
-                                )
-                            };
-                            server.progress.insert(token, text);
-                        }
-                        Some("end") => {
-                            server.progress.remove(&token);
-                        }
-                        _ => {}
-                    }
+                    apply_progress(&mut server.progress, &params);
                     cx.notify();
                 }
                 "intellij/workspaceImportState" => {
@@ -808,7 +810,7 @@ impl LanguageManager {
                 let code = server
                     .process
                     .as_ref()
-                    .and_then(|p| process::peek_exit(p.pgid))
+                    .and_then(|p| crate::platform::peek_exit(p.pgid))
                     .unwrap_or_else(|| "connection closed".into());
                 if server.status != ServerStatus::Failed("stopped".into()) {
                     let hint = server
@@ -918,6 +920,9 @@ impl LanguageManager {
                 Self::stop_server(&mut s, false);
             }
         }
+        // A dependency source of a stopped server must not start that server again.
+        self.virtual_owner
+            .retain(|_, k| self.servers.contains_key(k));
         self.start_pending(cx);
     }
 
@@ -955,6 +960,8 @@ impl LanguageManager {
                 Self::stop_server(&mut s, false);
             }
         }
+        self.virtual_owner
+            .retain(|_, k| self.servers.contains_key(k));
         cx.notify();
     }
 
@@ -979,6 +986,7 @@ impl LanguageManager {
                 DocInfo {
                     text: text.clone(),
                     revision,
+                    key: Some(key.clone()),
                 },
             );
         }
@@ -1228,6 +1236,9 @@ fn spawn_process(
     Ok((proc_, conn, rx, plan))
 }
 
+const TIMED_OUT: &str =
+    "The language service did not answer in time (it may still be importing). Try again.";
+
 async fn timed_request(
     conn: &Arc<Connection>,
     method: &str,
@@ -1240,7 +1251,7 @@ async fn timed_request(
         r = rx.fuse() => r.unwrap_or(Err(RpcError::Disconnected)).map_err(|e| format!("Request failed: {e}")),
         _ = timer.fuse() => {
             conn.cancel(id);
-            Err("The language service did not answer in time (it may still be importing). Try again.".into())
+            Err(TIMED_OUT.into())
         }
     }
 }
@@ -1379,6 +1390,51 @@ mod tests {
             java
         ));
         assert!(!serves_project(Path::new("/r/fixtures/java-maven-2"), java));
+    }
+
+    #[test]
+    fn progress_follows_begin_report_and_end() {
+        let mut progress = HashMap::new();
+        let text = |p: &HashMap<String, Progress>| p.values().next().map(Progress::text);
+        let send = |p: &mut HashMap<String, Progress>, value: Value| {
+            apply_progress(p, &json!({"token": 7, "value": value}))
+        };
+        send(
+            &mut progress,
+            json!({"kind": "begin", "title": "Importing", "percentage": 0}),
+        );
+        assert_eq!(text(&progress).as_deref(), Some("Importing 0%"));
+        send(
+            &mut progress,
+            json!({"kind": "report", "message": "3/10", "percentage": 30}),
+        );
+        assert_eq!(text(&progress).as_deref(), Some("Importing — 3/10 30%"));
+        send(&mut progress, json!({"kind": "report", "percentage": 60}));
+        assert_eq!(text(&progress).as_deref(), Some("Importing — 3/10 60%"));
+        send(&mut progress, json!({"kind": "end"}));
+        assert!(progress.is_empty());
+    }
+
+    #[test]
+    fn server_status_shows_failed_imports_and_unready_jdt() {
+        let key = |backend| ServerKey {
+            backend,
+            build: BuildRoot {
+                root: PathBuf::from("/p"),
+                kind: build_root::BuildKind::Gradle,
+            },
+        };
+        let mut kotlin = Server::new(key(Backend::Kotlin));
+        assert!(matches!(kotlin.status(), LanguageStatus::Starting(_)));
+        kotlin.status = ServerStatus::Running;
+        assert!(matches!(kotlin.status(), LanguageStatus::Ready(_)));
+        kotlin.import_phase = Some("FAILED".into());
+        assert!(matches!(kotlin.status(), LanguageStatus::Failed(_)));
+        let mut java = Server::new(key(Backend::Java));
+        java.status = ServerStatus::Running;
+        assert!(matches!(java.status(), LanguageStatus::Starting(_)));
+        java.service_ready = true;
+        assert!(matches!(java.status(), LanguageStatus::Ready(_)));
     }
 
     #[test]

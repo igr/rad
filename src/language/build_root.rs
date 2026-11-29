@@ -49,11 +49,29 @@ fn ancestors_within<'a>(start: &'a Path, limit: &'a Path) -> impl Iterator<Item 
     start.ancestors().take_while(move |p| p.starts_with(limit))
 }
 
+/// `xml` without its `<!-- … -->` comments.
+fn without_comments(xml: &str) -> String {
+    let mut out = String::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + "<!--".len()..];
+        let Some(end) = rest.find("-->") else {
+            return out;
+        };
+        rest = &rest[end + "-->".len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Does `parent/pom.xml` list `child` as a module?
 fn pom_lists_module(parent: &Path, child: &Path) -> bool {
     let Ok(pom) = std::fs::read_to_string(parent.join("pom.xml")) else {
         return false;
     };
+    let pom = without_comments(&pom);
+    let child_real = child.canonicalize();
     let mut rest = pom.as_str();
     while let Some(start) = rest.find("<module>") {
         rest = &rest[start + "<module>".len()..];
@@ -63,8 +81,8 @@ fn pom_lists_module(parent: &Path, child: &Path) -> bool {
         let module = rest[..end].trim();
         rest = &rest[end..];
         let candidate = parent.join(module);
-        let same = match (candidate.canonicalize(), child.canonicalize()) {
-            (Ok(a), Ok(b)) => a == b,
+        let same = match (candidate.canonicalize(), &child_real) {
+            (Ok(a), Ok(b)) => a == *b,
             _ => candidate == child,
         };
         if same {
@@ -158,11 +176,12 @@ mod tests {
         let r = dir.path();
         touch(
             &r.join("pom.xml"),
-            "<project><modules><module>core</module><module>util lib</module></modules></project>",
+            "<project><modules><module>core</module><!-- <module>legacy</module> --><module>util lib</module></modules></project>",
         );
         touch(&r.join("core/pom.xml"), "<project/>");
         touch(&r.join("util lib/pom.xml"), "<project/>");
         touch(&r.join("standalone/pom.xml"), "<project/>");
+        touch(&r.join("legacy/pom.xml"), "<project/>");
         let src = r.join("core/src/main/java/p");
         fs::create_dir_all(&src).unwrap();
         assert_eq!(
@@ -176,10 +195,14 @@ mod tests {
             build_root_for(&r.join("util lib"), r, None).unwrap().root,
             r
         );
-        // Not listed as a module: separate import boundary.
+        // Not listed as a module (or only in a comment): separate import boundary.
         assert_eq!(
             build_root_for(&r.join("standalone"), r, None).unwrap().root,
             r.join("standalone")
+        );
+        assert_eq!(
+            build_root_for(&r.join("legacy"), r, None).unwrap().root,
+            r.join("legacy")
         );
         // The limit stops the climb.
         assert_eq!(

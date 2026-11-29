@@ -39,7 +39,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 | --- | --- |
 | `cargo fmt --all -- --check` | clean |
 | `cargo clippy --all-targets --locked -- -D warnings` | clean |
-| `cargo test --locked` | 161 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after themes and Islands Dark) |
+| `cargo test --locked` | 175 passed, 4 ignored (3 live LSP, 1 live Finder environment) (2026-11-29, after the phase 1 fixes) |
 | `./scripts/package-app.sh` | `dist/RAD.app`, ad-hoc signed, `codesign --verify --strict` passes |
 | `cargo test --bin rad live_ -- --ignored --test-threads=1` | 4 passed: JDT, Kotlin, mixed, and `live_finder_environment_finds_user_tools` (normal environment) (2026-11-27, after the rename to RAD) |
 | `tests/fixtures/make-git-fixture.sh <dir>` | creates all review states |
@@ -437,8 +437,28 @@ Not checked in the GUI yet: manual checks #32, #40 and #74.
 
 ## Rename terminal sessions (2026-11-29)
 
-- Terminal: Rename… in the session header, or a double-click on a session in the list, opens the name dialog that Rename Group uses (a blank name cannot be confirmed). The new name shows in the list, the header and the Terminate prompt, and lasts while the session runs (sessions are not saved). There is no right-click menu: the kit's context menu cannot tell RAD when it opens, so the native terminal surface could cover it.
+- Terminal: Rename… in the session header, or a double-click on a session in the list, opens the name dialog that Rename Group uses (a blank name cannot be confirmed). The new name shows in the list, the header and the Terminate prompt, and lasts while the session runs (sessions are not saved). Since the phase 1 fixes a right-click on a session row has Rename… too.
 - UI only, no new test. Manual check #75 is not run yet.
+
+## Phase 1 fixes from the code review (2026-11-29)
+
+A review of the whole codebase found 44 items; this phase fixes the bugs.
+
+- Review: Git runs with the login shell's `PATH` (hooks, `gpg`, `git-lfs` after a Finder launch). Commit adds only the checked new files, then commits with `git commit --only`, so an added-then-deleted or renamed-then-deleted file commits and a rejected commit leaves the index as it was. Stage and Commit give Git the paths in a file (`--pathspec-from-file`), so any number fits; Generate refuses more than 2000 files. A commit cancels a Generate of the same worktree; "Committing…" shows only there. A preview load can no longer overwrite a newer note; a read error reaps its child; an empty rename score no longer panics.
+- Browse: the outline shows "No outline" instead of "Parsing…" forever (binary, deleted, too large) and no longer flashes on outside edits. "working…" clears when its reply is dropped. The saved active tab skips Git snapshot tabs. A tab closed while loading stays closed. The editor places the cursor itself (lone-`\r` files land on the right line), and restored background tabs no longer take focus. A malformed saved URI no longer panics at start.
+- Language servers: dropping a `ServerProcess` kills its group before it frees the lock, so a launch stopped mid-way leaves no JVM. Each document keeps the key of its server (nested build roots). Progress keeps its percentage; a failed import shows as failed; `initialize` times out after 90 s. Changing the build root no longer starts a server for the old root. Commented-out Maven modules are ignored.
+- App: every quit (also Dock, logout, restart) runs the shutdown save once. The login-shell check runs in its own process group and can no longer hang (`platform` now holds the shared reader, group wait and `peek_exit`). Right-click menus in the Projects bar and the session list hide the terminal while open. A leading `~/` works in Launch Settings.
+- Tests: the two process-group tests wait briefly for zombies and for the lock, which another test's fork-and-exec child can hold for a moment.
+
+| Test | Proves |
+| --- | --- |
+| `an_added_then_deleted_file_does_not_stop_the_commit`, `a_renamed_then_deleted_file_commits_the_deletion`, `a_rejected_commit_leaves_the_index_as_it_was`, `more_paths_than_a_command_line_holds_are_committed` | Commit (each failed on the old code) |
+| `more_files_than_the_limit_are_refused` | Generate's file limit |
+| `snapshot_tabs_do_not_shift_the_saved_active_tab`, `percent_decoding_keeps_invalid_escapes_as_text` | Browse state and URIs |
+| `progress_follows_begin_report_and_end`, `server_status_shows_failed_imports_and_unready_jdt`, `dropping_a_server_process_stops_it_and_frees_the_lock` | Language servers |
+| `a_background_child_that_keeps_stdout_open_does_not_block`, `a_leading_tilde_is_the_home_folder`, `an_older_snapshot_never_replaces_a_newer_one` | Login shell, `~/`, save order |
+
+Not checked in the GUI yet: manual checks #51, #75, #76 and #77.
 
 ## Next
 

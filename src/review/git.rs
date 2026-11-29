@@ -41,8 +41,16 @@ impl WorktreeInfo {
 /// `git` is looked up in RAD's own PATH.
 static GIT_EXECUTABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// The login shell's PATH, for the hooks and tools Git starts (`gpg`, `git-lfs`). After a Finder
+/// launch RAD's own PATH has only the system folders.
+static GIT_PATH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
 pub fn set_git_executable(path: PathBuf) {
     let _ = GIT_EXECUTABLE.set(path);
+}
+
+pub fn set_git_path(path: String) {
+    let _ = GIT_PATH.set(path);
 }
 
 pub fn git_command(cwd: &Path) -> Command {
@@ -51,6 +59,9 @@ pub fn git_command(cwd: &Path) -> Command {
         .map(PathBuf::as_path)
         .unwrap_or(Path::new("git"));
     let mut cmd = Command::new(exe);
+    if let Some(path) = GIT_PATH.get() {
+        cmd.env("PATH", path);
+    }
     cmd.current_dir(cwd)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_PAGER", "cat")
@@ -200,13 +211,19 @@ fn run_env(
     });
     let mut stdout = Vec::new();
     let mut truncated = false;
+    let mut failed = None;
     if let Some(mut out) = child.stdout.take() {
         let mut buf = [0u8; 64 * 1024];
         loop {
-            let n = out.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
+            let n = match out.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            };
             if stdout.len() < limit {
                 let take = n.min(limit - stdout.len());
                 stdout.extend_from_slice(&buf[..take]);
@@ -218,6 +235,9 @@ fn run_env(
     }
     let status = child.wait()?;
     let stderr = stderr_thread.join().unwrap_or_default();
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
     Ok(GitOutput {
         stdout,
         stderr,

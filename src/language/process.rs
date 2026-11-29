@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
+use crate::platform::peek_exit;
+
 /// Exclusive `flock` on a server state directory. Dropping it releases the lock.
 #[derive(Debug)]
 pub struct StateLock {
@@ -81,30 +83,6 @@ fn group_exists(pgid: i32) -> bool {
     unsafe { libc::killpg(pgid, 0) == 0 }
 }
 
-/// Exit status of a child without reaping it (`waitid` with `WNOWAIT`).
-pub fn peek_exit(pid: i32) -> Option<String> {
-    // SAFETY: zeroed siginfo_t is a valid out parameter for waitid.
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    // si_pid stays 0 when the child has not exited yet.
-    if rc != 0 || info.si_pid == 0 {
-        return None;
-    }
-    let status = info.si_status;
-    Some(match info.si_code {
-        libc::CLD_EXITED => format!("exit status {status}"),
-        libc::CLD_KILLED | libc::CLD_DUMPED => format!("killed by signal {status}"),
-        _ => "exited".into(),
-    })
-}
-
 /// Process groups of running servers whose leaders are not reaped yet. Only these may be
 /// signalled at app exit.
 static GROUPS: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
@@ -123,12 +101,13 @@ pub fn kill_all_registered() {
     }
 }
 
-/// A running server process and the lock on its state directory.
+/// A running server process and the lock on its state directory. Dropping it KILLs the
+/// process group, then reaps the leader, then releases the state lock.
 #[derive(Debug)]
 pub struct ServerProcess {
     pub child: Child,
     pub pgid: i32,
-    pub lock: StateLock,
+    _lock: StateLock,
 }
 
 impl ServerProcess {
@@ -137,13 +116,17 @@ impl ServerProcess {
         if let Ok(mut g) = GROUPS.lock() {
             g.push(pgid);
         }
-        Self { child, pgid, lock }
+        Self {
+            child,
+            pgid,
+            _lock: lock,
+        }
     }
 
-    /// Stops the whole process group: TERM, wait up to `grace` for the leader, then KILL the
-    /// group, then reap the leader. Releases the state lock last. Blocks for at most `grace`.
-    pub fn terminate(mut self, grace: Duration) {
-        // SAFETY: plain libc calls on the process group this struct owns (leader not yet reaped).
+    /// Stops the whole process group: TERM, wait up to `grace` for the leader, then drop.
+    /// Blocks for at most `grace`.
+    pub fn terminate(self, grace: Duration) {
+        // SAFETY: plain libc call on the process group this struct owns (leader not yet reaped).
         unsafe {
             libc::killpg(self.pgid, libc::SIGTERM);
         }
@@ -151,7 +134,13 @@ impl ServerProcess {
         while Instant::now() < deadline && peek_exit(self.pgid).is_none() {
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
         if group_exists(self.pgid) {
+            // SAFETY: the leader is not reaped yet, so the id still names this group.
             unsafe {
                 libc::killpg(self.pgid, libc::SIGKILL);
             }
@@ -161,7 +150,6 @@ impl ServerProcess {
             g.retain(|p| *p != self.pgid);
         }
         let _ = self.child.wait();
-        drop(self.lock);
     }
 }
 
@@ -170,6 +158,24 @@ mod tests {
     use super::*;
     use std::os::unix::process::CommandExt as _;
     use std::process::{Command, Stdio};
+
+    /// A killed child of the shell stays a zombie until launchd reaps it, which can take a
+    /// moment under load.
+    fn group_is_gone(pgid: i32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while group_exists(pgid) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        !group_exists(pgid)
+    }
+
+    /// Locks `base` again. Another test's child can hold a copy of the lock's descriptor for a
+    /// moment between its fork and its exec, so this waits briefly.
+    fn relock(base: &Path) -> PathBuf {
+        StateLock::acquire(base, Duration::from_secs(1))
+            .unwrap()
+            .dir
+    }
 
     fn spawn_group(script: &str) -> Child {
         Command::new("/bin/sh")
@@ -223,14 +229,21 @@ mod tests {
         let started = Instant::now();
         server.terminate(Duration::from_millis(300));
         assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(!group_exists(pgid), "processes of the group survived");
-        // The lock was released: the same directory can be locked again at once.
-        assert_eq!(
-            StateLock::acquire(&dir.path().join("s"), Duration::ZERO)
-                .unwrap()
-                .dir,
-            dir.path().join("s")
-        );
+        assert!(group_is_gone(pgid), "processes of the group survived");
+        // The lock was released: the same directory can be locked again.
+        assert_eq!(relock(&dir.path().join("s")), dir.path().join("s"));
+    }
+
+    #[test]
+    fn dropping_a_server_process_stops_it_and_frees_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("s");
+        let lock = StateLock::acquire(&base, Duration::ZERO).unwrap();
+        let server = ServerProcess::new(spawn_group("sleep 30"), lock);
+        let pgid = server.pgid;
+        drop(server);
+        assert!(group_is_gone(pgid), "the server outlived its handle");
+        assert_eq!(relock(&base), base);
     }
 
     #[test]

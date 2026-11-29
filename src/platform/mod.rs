@@ -2,10 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::ffi::CStr;
+use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The user's configured login shell from the password database, then `$SHELL`.
 pub fn user_login_shell() -> PathBuf {
@@ -57,6 +60,7 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
+        .process_group(0)
         .spawn();
     let mut child = match child {
         Ok(c) => c,
@@ -67,39 +71,84 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
             };
         }
     };
-    let stdout = child.stdout.take();
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout {
-            let _ = std::io::Read::read_to_end(&mut out, &mut buf);
-        }
-        buf
-    });
-    let deadline = std::time::Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return LoginEnvironment {
-                    vars: BTreeMap::new(),
-                    error: Some(format!(
-                        "{} did not report its environment within {}s",
-                        tilde(shell),
-                        timeout.as_secs()
-                    )),
-                };
-            }
-        }
+    let out = read_all(child.stdout.take());
+    match wait_group(&mut child, timeout) {
+        Ok(Some(_)) => LoginEnvironment {
+            vars: parse_env0(&out.bytes(Duration::from_millis(500))),
+            error: None,
+        },
+        _ => LoginEnvironment {
+            vars: BTreeMap::new(),
+            error: Some(format!(
+                "{} did not report its environment within {}s",
+                tilde(shell),
+                timeout.as_secs()
+            )),
+        },
     }
-    let bytes = reader.join().unwrap_or_default();
-    LoginEnvironment {
-        vars: parse_env0(&bytes),
-        error: None,
+}
+
+/// Waits up to `limit` for `child`, the leader of its own process group, to end. It is watched
+/// without reaping it, so the group id stays its own until the group is stopped. Then stops what
+/// is left of the group and reaps `child`. `None`: the time ran out.
+pub fn wait_group(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let pid = child.id() as i32;
+    let deadline = Instant::now() + limit;
+    let mut timed_out = false;
+    while peek_exit(pid).is_none() {
+        if Instant::now() >= deadline {
+            timed_out = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // On a time-out the whole group; otherwise helpers that outlive the command.
+    unsafe { libc::killpg(pid, libc::SIGKILL) };
+    let status = child.wait()?;
+    Ok((!timed_out).then_some(status))
+}
+
+/// A pipe read in its own thread, so a process that keeps it open cannot block RAD.
+pub struct Reader {
+    buf: Arc<Mutex<Vec<u8>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+pub fn read_all(pipe: Option<impl Read + Send + 'static>) -> Reader {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let sink = buf.clone();
+    let thread = std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else {
+            return;
+        };
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => sink.lock().unwrap().extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+    });
+    Reader { buf, thread }
+}
+
+impl Reader {
+    /// What was read. Waits up to `grace` for the end of the output.
+    pub fn bytes(self, grace: Duration) -> Vec<u8> {
+        let end = Instant::now() + grace;
+        while !self.thread.is_finished() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::mem::take(&mut *self.buf.lock().unwrap())
+    }
+
+    /// What was read, trimmed. Waits up to `grace` for the end of the output.
+    pub fn text(self, grace: Duration) -> String {
+        String::from_utf8_lossy(&self.bytes(grace))
+            .trim()
+            .to_string()
     }
 }
 
@@ -148,6 +197,14 @@ pub fn find_executable(name: &str, dirs: &[PathBuf], cwd: &Path) -> Option<PathB
         .find(|candidate| is_executable(candidate))
 }
 
+/// `s` with a leading `~/` replaced by the home folder.
+pub fn expand_home(s: &str, home: Option<&Path>) -> String {
+    match (s.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
+        _ => s.to_string(),
+    }
+}
+
 /// `path` for display, with the home folder shown as `~`.
 pub fn tilde(path: &Path) -> String {
     match std::env::var_os("HOME") {
@@ -168,6 +225,30 @@ fn tilde_in(path: &Path, home: &Path) -> String {
     }
 }
 
+/// Exit status of a child without reaping it (`waitid` with `WNOWAIT`).
+pub fn peek_exit(pid: i32) -> Option<String> {
+    // SAFETY: zeroed siginfo_t is a valid out parameter for waitid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let rc = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // si_pid stays 0 when the child has not exited yet.
+    if rc != 0 || info.si_pid == 0 {
+        return None;
+    }
+    let status = info.si_status;
+    Some(match info.si_code {
+        libc::CLD_EXITED => format!("exit status {status}"),
+        libc::CLD_KILLED | libc::CLD_DUMPED => format!("killed by signal {status}"),
+        _ => "exited".into(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +264,16 @@ mod tests {
         assert_eq!(shown("/opt/tools", "/Users/me"), "/opt/tools");
         assert_eq!(shown("/Users/me/x", "/"), "/Users/me/x");
         assert_eq!(shown("/Users/me/x", ""), "/Users/me/x");
+    }
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(expand_home("~/bin/tool", home), "/Users/me/bin/tool");
+        assert_eq!(expand_home("~/bin/tool", None), "~/bin/tool");
+        for kept in ["tool", "/opt/tool", "bin/tool", "~other/tool", "~"] {
+            assert_eq!(expand_home(kept, home), kept);
+        }
     }
 
     #[test]
@@ -232,6 +323,41 @@ mod tests {
         let env = resolve_login_environment(Path::new("/bin/sh"), Duration::from_secs(10));
         assert!(env.error.is_none(), "{:?}", env.error);
         assert!(env.path_var().is_some());
+    }
+
+    #[test]
+    fn a_background_child_that_keeps_stdout_open_does_not_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("child.pid");
+        let shell = dir.path().join("shell");
+        let script = format!(
+            "#!/bin/sh\nsleep 30 &\necho $! > '{}'\n/usr/bin/env -0\n",
+            pid_file.display()
+        );
+        std::fs::write(&shell, script).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let start = std::time::Instant::now();
+        let env = resolve_login_environment(&shell, Duration::from_secs(10));
+        assert!(env.error.is_none(), "{:?}", env.error);
+        assert!(env.path_var().is_some());
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let gone = (0..100).any(|_| {
+            let alive = unsafe { libc::kill(pid, 0) } == 0;
+            if alive {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !alive
+        });
+        assert!(gone, "the background child still runs");
     }
 
     /// Simulates a Finder launch: run with `env -i HOME=$HOME PATH=/usr/bin:/bin:/usr/sbin:/sbin`.

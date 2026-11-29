@@ -35,6 +35,8 @@ pub struct RadWindow {
     focus: FocusHandle,
     /// Set after the user confirmed closing; lets the next close request through.
     closing_confirmed: bool,
+    /// Set by `shutdown`, which runs only once.
+    shut_down: bool,
     /// Problems in config.json already shown; shown again only when they change.
     config_notes: Vec<String>,
     _subscriptions: Vec<Subscription>,
@@ -134,6 +136,11 @@ impl RadWindow {
                     this.reload_config(window, cx);
                 }
             }),
+            // Every quit runs this, also Dock → Quit, logout and restart.
+            cx.on_app_quit(|this, cx| {
+                this.shutdown(cx);
+                async {}
+            }),
         ];
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -147,6 +154,7 @@ impl RadWindow {
             review,
             focus: cx.focus_handle(),
             closing_confirmed: false,
+            shut_down: false,
             config_notes: Vec::new(),
             _subscriptions: subs,
         };
@@ -211,6 +219,10 @@ impl RadWindow {
     }
 
     fn shutdown(&mut self, cx: &mut Context<Self>) {
+        if self.shut_down {
+            return;
+        }
+        self.shut_down = true;
         // UI state first, then one synchronous save (a delayed save would not run at quit).
         self.browse.update(cx, |b, cx| b.save_ui(cx));
         self.session.update(cx, |s, _| s.save_now());
@@ -244,10 +256,12 @@ impl RadWindow {
                 .on_ok(move |_, window, cx| {
                     let _ = weak.update(cx, |this, cx| {
                         this.closing_confirmed = true;
-                        this.shutdown(cx);
                         match kind {
                             CloseKind::Quit => cx.quit(),
-                            CloseKind::Window => window.remove_window(),
+                            CloseKind::Window => {
+                                this.shutdown(cx);
+                                window.remove_window();
+                            }
                         }
                     });
                     true
@@ -259,7 +273,6 @@ impl RadWindow {
     fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
         let running = self.terminal.read(cx).running_count();
         if running == 0 {
-            self.shutdown(cx);
             cx.quit();
         } else {
             self.confirm_terminate_all(running, CloseKind::Quit, window, cx);

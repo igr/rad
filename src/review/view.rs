@@ -528,6 +528,7 @@ impl ReviewView {
                         .into(),
                 ]);
                 self.selected_change = None;
+                self._preview_task = None;
                 self.diff
                     .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
                 cx.notify();
@@ -540,6 +541,7 @@ impl ReviewView {
         self.selected_change = None;
         self.preview = Preview::None;
         self.preview_generation += 1;
+        self._preview_task = None;
         self.diff
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
     }
@@ -578,6 +580,7 @@ impl ReviewView {
                 "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then stage the result.".into(),
                 "RAD shows conflicts read-only and has no merge editor.".into(),
             ]);
+            self._preview_task = None;
             self.clear_diff(cx);
             cx.notify();
             return;
@@ -1031,14 +1034,23 @@ impl ReviewView {
             .0
             .clone();
         let blank = commit::is_blank(&message.read(cx).value());
-        let busy = self.writing.as_ref().map(|(_, label)| *label);
+        let busy = self.writing.is_some();
+        let busy_here = self
+            .writing
+            .as_ref()
+            .filter(|(r, _)| *r == root)
+            .map(|(_, label)| *label);
         let theme = cx.theme();
         let result = self.results.get(&root).map(|r| match r {
             Ok(text) => Label::new(text.clone()).text_color(theme.muted_foreground),
             Err(text) => Label::new(text.clone()).text_color(theme.danger),
         });
         let label = |name: &'static str, running: &'static str| {
-            if busy == Some(running) { running } else { name }
+            if busy_here == Some(running) {
+                running
+            } else {
+                name
+            }
         };
         let configured = cx
             .try_global::<CommitMessage>()
@@ -1081,7 +1093,7 @@ impl ReviewView {
                             Button::new("stage")
                                 .small()
                                 .label(label("Stage", "Staging…"))
-                                .disabled(busy.is_some() || picked.add.is_empty())
+                                .disabled(busy || picked.add.is_empty())
                                 .on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.write(false, window, cx)
@@ -1093,7 +1105,7 @@ impl ReviewView {
                                 .small()
                                 .primary()
                                 .label(label("Commit", "Committing…"))
-                                .disabled(busy.is_some() || picked.files == 0 || blank)
+                                .disabled(busy || picked.files == 0 || blank)
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.write(true, window, cx)),
                                 ),
@@ -1208,8 +1220,14 @@ impl ReviewView {
                 let result = cx
                     .background_spawn(async move {
                         if commit {
-                            commit::commit(&r, &picked.add, &picked.commit, &message)
-                                .map(|id| format!("Committed {} ({id}).", files(picked.files)))
+                            commit::commit(
+                                &r,
+                                &picked.add,
+                                &picked.untracked,
+                                &picked.commit,
+                                &message,
+                            )
+                            .map(|id| format!("Committed {} ({id}).", files(picked.files)))
                         } else {
                             commit::stage(&r, &picked.add)
                                 .map(|()| format!("Staged {}.", files(picked.add.len())))
@@ -1218,11 +1236,15 @@ impl ReviewView {
                     .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.writing = None;
-                    if commit
-                        && result.is_ok()
-                        && let Some((m, _)) = this.messages.get(&root)
-                    {
-                        m.update(cx, |m, cx| m.set_value("", window, cx));
+                    if commit && result.is_ok() {
+                        // A message being generated would describe the commit just made.
+                        if this.generating.as_ref() == Some(&root) {
+                            this.generating = None;
+                            this._generate_task = None;
+                        }
+                        if let Some((m, _)) = this.messages.get(&root) {
+                            m.update(cx, |m, cx| m.set_value("", window, cx));
+                        }
                     }
                     this.results.insert(
                         root.clone(),

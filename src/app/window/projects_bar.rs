@@ -351,12 +351,14 @@ impl RadWindow {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         type Handler = fn(&mut RadWindow, GroupId, &mut Window, &mut Context<RadWindow>);
         let weak = cx.entity().downgrade();
+        let terminal = self.terminal.downgrade();
         let any_open = ws
             .store
             .projects_in(Some(id))
             .iter()
             .any(|p| ws.store.is_open(p.id));
-        move |menu, _, _| {
+        move |menu, window, cx| {
+            TerminalPanel::hide_under_menu(&terminal, window, cx);
             let item = |label: &'static str, f: Handler| {
                 let weak = weak.clone();
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -393,6 +395,7 @@ impl RadWindow {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let weak = cx.entity().downgrade();
+        let terminal = self.terminal.downgrade();
         let open = ws.store.is_open(id);
         let current = ws.store.project(id).and_then(|p| p.group);
         let groups: Vec<(GroupId, SharedString)> = ws
@@ -402,6 +405,7 @@ impl RadWindow {
             .map(|g| (g.id, g.name.clone().into()))
             .collect();
         move |menu, window, cx| {
+            TerminalPanel::hide_under_menu(&terminal, window, cx);
             let toggle = {
                 let weak = weak.clone();
                 PopupMenuItem::new(if open { "Close" } else { "Open" }).on_click(

@@ -181,9 +181,10 @@ pub fn parse(output: &[u8]) -> Result<Status, ParseError> {
                 let (x, y) = xy(f[1])?;
                 let score_field = f[8];
                 let copy = score_field.starts_with('C');
-                let score = score_field[1..]
-                    .parse()
-                    .map_err(|_| ParseError(format!("bad rename score {score_field:?}")))?;
+                let score = score_field
+                    .get(1..)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| ParseError(format!("bad rename score {score_field:?}")))?;
                 let orig = records
                     .next()
                     .ok_or_else(|| ParseError("rename record without original path".into()))?;
@@ -369,6 +370,11 @@ mod tests {
         assert!(parse(b"1 M. N... 100644\0").is_err());
         assert!(
             parse(format!("2 R. N... 100644 100644 100644 {H1} {H2} R100 new").as_bytes()).is_err()
+        );
+        // An empty score field is an error, not a panic.
+        assert!(
+            parse(format!("2 R. N... 100644 100644 100644 {H1} {H2}  new\0old\0").as_bytes())
+                .is_err()
         );
     }
 }

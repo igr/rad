@@ -9,6 +9,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -215,6 +216,21 @@ impl TerminalPanel {
         self.sync_visibility(window, cx);
     }
 
+    /// Hides the surfaces while a context menu is open. Call it from the menu's builder.
+    pub fn hide_under_menu(
+        this: &WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) {
+        let _ = this.update(cx, |t, cx| t.set_menu_open(true, window, cx));
+        let this = this.clone();
+        let menu = cx.entity();
+        cx.subscribe_in(&menu, window, move |_, _, _: &DismissEvent, window, cx| {
+            let _ = this.update(cx, |t, cx| t.set_menu_open(false, window, cx));
+        })
+        .detach();
+    }
+
     fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets and
         // menus.
@@ -282,9 +298,11 @@ impl TerminalPanel {
             ));
         }
         let id = TerminalSessionId(self.next_id);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         let cwd = launch
             .as_ref()
-            .and_then(|l| l.cwd.clone())
+            .and_then(|l| l.cwd.as_ref())
+            .map(|c| PathBuf::from(platform::expand_home(&c.to_string_lossy(), home.as_deref())))
             .map(|c| {
                 if c.is_absolute() {
                     c
@@ -315,7 +333,8 @@ impl TerminalPanel {
                     .as_deref()
                     .map(|e| e.path_dirs())
                     .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());
-                let exe = platform::find_executable(&cfg.executable, &dirs, &cwd).ok_or_else(|| {
+                let executable = platform::expand_home(&cfg.executable, home.as_deref());
+                let exe = platform::find_executable(&executable, &dirs, &cwd).ok_or_else(|| {
                     format!(
                         "Command not found: {}. Set an absolute path in the launch settings. Searched: {}",
                         platform::tilde(Path::new(&cfg.executable)),
@@ -566,6 +585,7 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground),
             );
         }
+        let panel = cx.entity().downgrade();
         for project in ws.store.open_projects() {
             let mine: Vec<&TerminalSession> = self
                 .sessions
@@ -584,6 +604,7 @@ impl TerminalPanel {
             let running = crate::config::colors(cx).projects_open_mark;
             for s in mine {
                 let id = s.id;
+                let panel = panel.clone();
                 let active = Some(id) == self.active;
                 let state = match &s.state {
                     SessionState::Running => "running".to_string(),
@@ -620,7 +641,15 @@ impl TerminalPanel {
                             Label::new(state)
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground),
-                        ),
+                        )
+                        .context_menu(move |menu, window, cx| {
+                            Self::hide_under_menu(&panel, window, cx);
+                            menu.item(PopupMenuItem::new("Rename…").on_click(
+                                move |_, window, cx| {
+                                    window.dispatch_action(Box::new(RenameSession { id }), cx)
+                                },
+                            ))
+                        }),
                 );
             }
         }

@@ -64,13 +64,8 @@ pub fn resolve(cmd: &ServerCommand, dirs: &[PathBuf]) -> Result<PathBuf, String>
     if cmd.command.trim().is_empty() {
         return Err("No command configured".into());
     }
-    let expanded = if let Some(rest) = cmd.command.strip_prefix("~/") {
-        std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join(rest).display().to_string())
-            .unwrap_or_else(|| cmd.command.clone())
-    } else {
-        cmd.command.clone()
-    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let expanded = platform::expand_home(&cmd.command, home.as_deref());
     platform::find_executable(&expanded, dirs, Path::new("/")).ok_or_else(|| {
         format!(
             "“{}” was not found",

@@ -2,29 +2,32 @@
 //! it into a commit message.
 
 use std::ffi::OsStr;
-use std::io::{Read, Write as _};
+use std::io::Write as _;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 
 use super::git::{self, GitOutput, PATCH_FLAGS, PrivateIndex, os};
 use super::status::GitPath;
 use crate::config::MessageCommand;
-use crate::language::process::peek_exit;
-use crate::platform::{LoginEnvironment, find_executable};
+use crate::platform::{LoginEnvironment, expand_home, find_executable, read_all, wait_group};
 
 pub const DIFF_LIMIT: usize = 200 * 1024;
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);
+/// Files Generate takes at most: their names go on Git's command line, which holds about 1 MiB.
+const FILE_LIMIT: usize = 2000;
 
 /// The checked files as Commit would commit them: each as it is on disk against HEAD (the empty
 /// tree before the first commit). Reads with a private copy of the index, and the one write it
 /// needs goes to a private object folder: `.git` stays as it is.
 pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<String> {
+    if paths.len() > FILE_LIMIT {
+        bail!("Generate works on at most {FILE_LIMIT} files. Check fewer files.");
+    }
     let index = PrivateIndex::copy_of(worktree)?;
     let names: Vec<&OsStr> = paths.iter().map(|p| OsStr::from_bytes(&p.0)).collect();
     // New files show only when the index knows them. A path on neither the disk nor the index
@@ -124,27 +127,12 @@ pub fn generate(
     drop(writer);
     let out = read_all(child.stdout.take());
     let err = read_all(child.stderr.take());
-    // Watch the command without reaping it, so its process group id stays its own until the
-    // group is stopped.
-    let pid = child.id() as i32;
-    let deadline = Instant::now() + time_limit;
-    let mut timed_out = false;
-    while peek_exit(pid).is_none() {
-        if Instant::now() >= deadline {
-            timed_out = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    // On a time-out the whole group; otherwise helpers that outlive the command.
-    unsafe { libc::killpg(pid, libc::SIGKILL) };
-    let status = child.wait()?;
-    if timed_out {
+    let Some(status) = wait_group(&mut child, time_limit)? else {
         bail!(
             "The commit message command did not finish within {} s.",
             time_limit.as_secs()
         );
-    }
+    };
     // A process that left the group can still hold the pipes: wait only a moment for them.
     let grace = Duration::from_millis(500);
     let (stdout, stderr) = (out.text(grace), err.text(grace));
@@ -161,44 +149,6 @@ pub fn generate(
     Ok(stdout)
 }
 
-/// A pipe read in its own thread, so a process that keeps it open cannot block RAD.
-struct Reader {
-    buf: Arc<Mutex<Vec<u8>>>,
-    thread: std::thread::JoinHandle<()>,
-}
-
-fn read_all(pipe: Option<impl Read + Send + 'static>) -> Reader {
-    let buf = Arc::new(Mutex::new(Vec::new()));
-    let sink = buf.clone();
-    let thread = std::thread::spawn(move || {
-        let Some(mut pipe) = pipe else {
-            return;
-        };
-        let mut chunk = [0u8; 64 * 1024];
-        loop {
-            match pipe.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => sink.lock().unwrap().extend_from_slice(&chunk[..n]),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
-            }
-        }
-    });
-    Reader { buf, thread }
-}
-
-impl Reader {
-    /// What was read, trimmed. Waits up to `grace` for the end of the output.
-    fn text(self, grace: Duration) -> String {
-        let end = Instant::now() + grace;
-        while !self.thread.is_finished() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let bytes = std::mem::take(&mut *self.buf.lock().unwrap());
-        String::from_utf8_lossy(&bytes).trim().to_string()
-    }
-}
-
 /// The program to run: `~/` is the home folder; a name without `/` is looked up on the login
 /// shell's `PATH`. A relative path is refused: it would run a file of the reviewed repository.
 fn program(
@@ -208,10 +158,7 @@ fn program(
     worktree: &Path,
 ) -> Result<PathBuf> {
     let command = command.trim();
-    let expanded = match (command.strip_prefix("~/"), home) {
-        (Some(rest), Some(home)) => home.join(rest).to_string_lossy().into_owned(),
-        _ => command.to_string(),
-    };
+    let expanded = expand_home(command, home);
     if expanded.contains('/') && !Path::new(&expanded).is_absolute() {
         bail!(
             "The commit message command must be an absolute path (\"~/\" works) or a name on \
@@ -314,6 +261,16 @@ mod tests {
         fs::write(root.join("f.txt"), "first\n").unwrap();
         let diff = checked_diff(&root, &[p("f.txt")], DIFF_LIMIT).unwrap();
         assert!(diff.contains("+first"), "{diff}");
+    }
+
+    #[test]
+    fn more_files_than_the_limit_are_refused() {
+        let (_dir, root) = repo();
+        let paths: Vec<GitPath> = (0..=FILE_LIMIT).map(|i| p(&format!("f{i}.txt"))).collect();
+        let e = checked_diff(&root, &paths, DIFF_LIMIT)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("at most"), "{e}");
     }
 
     #[test]

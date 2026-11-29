@@ -162,10 +162,10 @@ fn percent_decode_bytes(s: &str) -> Vec<u8> {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let Some(&[h, l]) = bytes.get(i + 1..i + 3)
+            && let (Some(h), Some(l)) = ((h as char).to_digit(16), (l as char).to_digit(16))
         {
-            out.push(v);
+            out.push((h * 16 + l) as u8);
             i += 3;
             continue;
         }
@@ -303,6 +303,17 @@ mod tests {
         assert_eq!(
             path_from_file_uri("file://localhost/a/b").unwrap(),
             Path::new("/a/b")
+        );
+    }
+
+    #[test]
+    fn percent_decoding_keeps_invalid_escapes_as_text() {
+        assert_eq!(percent_decode("a%20b%2F"), "a b/");
+        assert_eq!(percent_decode("/tmp/%aé"), "/tmp/%aé");
+        assert_eq!(percent_decode("%+5%4"), "%+5%4");
+        assert_eq!(
+            path_from_file_uri("file:///x/%é").unwrap(),
+            Path::new("/x/%é")
         );
     }
 

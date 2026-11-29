@@ -87,6 +87,8 @@ pub struct ResultsPanel {
     pub title: String,
     pub groups: Vec<(DocUri, Vec<NavTarget>)>,
     pub note: Option<String>,
+    /// The generation of the request still being worked on.
+    pub pending: Option<u64>,
 }
 
 struct ProjectBrowse {
@@ -399,10 +401,10 @@ impl BrowseView {
     pub fn save_ui(&mut self, cx: &mut Context<Self>) {
         let mut states = Vec::new();
         for (id, p) in &self.projects {
-            let open_documents = p
+            let saved: Vec<Option<SavedDocument>> = p
                 .tabs
                 .iter()
-                .filter_map(|t| {
+                .map(|t| {
                     let uri = t.uri.to_persisted()?;
                     // A tab whose text is not loaded yet keeps the position it is waiting to reveal.
                     if t.shown_revision == 0 {
@@ -424,11 +426,12 @@ impl BrowseView {
                     })
                 })
                 .collect();
+            let active_document = saved_active(&saved, p.active);
             states.push((
                 *id,
                 ProjectUi {
-                    open_documents,
-                    active_document: p.active,
+                    open_documents: saved.into_iter().flatten().collect(),
+                    active_document,
                     expanded_dirs: p.tree.expanded_relative(),
                 },
             ));
@@ -623,12 +626,9 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let entry = self.docs.entry(uri.clone()).or_insert(DocEntry {
-            content: Content::Loading,
-            revision: 0,
-            outline: None,
-            outline_revision: 0,
-        });
+        let Some(entry) = self.docs.get_mut(&uri) else {
+            return;
+        };
         let changed = match (&entry.content, &content) {
             (Content::Text(a), Content::Text(b)) => a != b,
             _ => true,
@@ -636,7 +636,9 @@ impl BrowseView {
         if changed || entry.revision == 0 {
             entry.content = content;
             entry.revision += 1;
-            entry.outline = None;
+            if entry.content.text().is_none() {
+                entry.outline = None;
+            }
             let revision = entry.revision;
             if let (Some(text), DocUri::File(_)) = (entry.content.text().cloned(), &uri) {
                 self.language
@@ -686,8 +688,10 @@ impl BrowseView {
         };
         let revision = entry.revision;
         let text = entry.content.text().cloned();
-        for p in self.projects.values_mut() {
-            for tab in p.tabs.iter_mut().filter(|t| &t.uri == uri) {
+        let selected = self.selected(cx);
+        for (id, p) in self.projects.iter_mut() {
+            let active = p.active.filter(|_| selected == Some(*id));
+            for (ix, tab) in p.tabs.iter_mut().enumerate().filter(|(_, t)| &t.uri == uri) {
                 if tab.shown_revision != revision {
                     let editor = tab.editor.clone();
                     let new_text = text.clone().unwrap_or_else(|| Arc::from(""));
@@ -696,15 +700,7 @@ impl BrowseView {
                         let scroll = e.scroll_offset();
                         e.set_value(SharedString::from(new_text.to_string()), window, cx);
                         if tab.shown_revision != 0 {
-                            let len = new_text.len();
-                            let clamp = |o: usize| {
-                                let mut o = o.min(len);
-                                while !new_text.is_char_boundary(o) {
-                                    o -= 1;
-                                }
-                                o
-                            };
-                            e.set_selected_range(clamp(selection.start)..clamp(selection.end), cx);
+                            e.set_selected_range(selection, cx);
                             e.set_scroll_offset(scroll, cx);
                         }
                     });
@@ -712,7 +708,10 @@ impl BrowseView {
                 }
                 if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
                     tab.pending = None;
-                    apply_reveal(&tab.editor, text, &reveal, window, cx);
+                    apply_reveal(&tab.editor, text, &reveal, cx);
+                    if active == Some(ix) {
+                        tab.editor.update(cx, |e, cx| e.focus(window, cx));
+                    }
                 }
             }
         }
@@ -751,6 +750,7 @@ impl BrowseView {
             .any(|p| p.tabs.iter().any(|t| t.uri == tab.uri));
         if !still_open {
             self.docs.remove(&tab.uri);
+            self.loading.remove(&tab.uri);
             self.language
                 .update(cx, |l, cx| l.document_closed(&tab.uri, cx));
         }
@@ -1006,6 +1006,7 @@ impl BrowseView {
                 title: format!("{title}: working…"),
                 groups: Vec::new(),
                 note: None,
+                pending: Some(generation),
             });
         }
         cx.notify();
@@ -1032,6 +1033,13 @@ impl BrowseView {
                             "dropping stale {title} reply (generation {generation} != {})",
                             p.nav_generation
                         );
+                        if p.results
+                            .as_ref()
+                            .is_some_and(|r| r.pending == Some(generation))
+                        {
+                            p.results = None;
+                            cx.notify();
+                        }
                         return;
                     }
                     match result {
@@ -1067,6 +1075,7 @@ impl BrowseView {
                                     None
                                 },
                                 groups,
+                                pending: None,
                             });
                         }
                         NavResult::Unavailable(reason) => {
@@ -1074,6 +1083,7 @@ impl BrowseView {
                                 title: title.to_string(),
                                 groups: Vec::new(),
                                 note: Some(reason),
+                                pending: None,
                             });
                         }
                     }
@@ -1107,13 +1117,9 @@ impl BrowseView {
         else {
             return;
         };
-        apply_reveal(
-            &tab.editor.clone(),
-            &text,
-            &Reveal::Bytes(range),
-            window,
-            cx,
-        );
+        let editor = tab.editor.clone();
+        apply_reveal(&editor, &text, &Reveal::Bytes(range), cx);
+        editor.update(cx, |e, cx| e.focus(window, cx));
     }
 }
 
@@ -1143,41 +1149,27 @@ pub fn nav_reply_action(
     }
 }
 
-/// Moves the editor selection to `reveal`, converting protocol positions with the snapshot text.
-fn apply_reveal(
-    editor: &Entity<EditorState>,
-    text: &str,
-    reveal: &Reveal,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let index = LineIndex::new(text);
+/// Selects `reveal` in the editor, converting line and protocol positions with the snapshot text.
+/// The editor clips the range to its text and to character boundaries.
+fn apply_reveal(editor: &Entity<EditorState>, text: &str, reveal: &Reveal, cx: &mut App) {
     let range = match reveal {
-        Reveal::Bytes(r) => r.start.min(text.len())..r.end.min(text.len()),
+        Reveal::Bytes(r) => r.clone(),
         Reveal::Line(line) => {
-            let start = index.line_start((*line).min(index.line_count().saturating_sub(1)));
+            let start = LineIndex::new(text).line_start(*line);
             start..start
         }
         Reveal::Lsp(r, enc) => {
+            let index = LineIndex::new(text);
             index.lsp_offset(text, r.start, *enc)..index.lsp_offset(text, r.end, *enc)
         }
     };
-    let mut start = range.start;
-    while !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    let line = index.line_of(start);
-    let chars = text[index.line_start(line)..start].chars().count();
-    editor.update(cx, |e, cx| {
-        e.set_cursor_position(
-            gpui_kit::component::input::Position::new(line as u32, chars as u32),
-            window,
-            cx,
-        );
-        if range.end > range.start {
-            e.set_selected_range(range.clone(), cx);
-        }
-    });
+    editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+}
+
+/// The place of the `active` tab among the saved tabs; `None` when it is not saved.
+fn saved_active<T>(tabs: &[Option<T>], active: Option<usize>) -> Option<usize> {
+    let active = active.filter(|&a| tabs.get(a).is_some_and(Option::is_some))?;
+    Some(tabs[..active].iter().filter(|t| t.is_some()).count())
 }
 
 /// The documents of a closed project that no remaining tab shows, each once.
@@ -1752,8 +1744,11 @@ impl BrowseView {
             }
             (Some(e), true) => match &e.outline {
                 None => {
+                    let parsing =
+                        matches!(e.content, Content::Loading) || e.content.text().is_some();
+                    let note = if parsing { "Parsing…" } else { "No outline" };
                     return col
-                        .child(Label::new("Parsing…").text_xs().px_2())
+                        .child(Label::new(note).text_xs().px_2())
                         .into_any_element();
                 }
                 Some(items) => items.clone(),
@@ -2097,7 +2092,9 @@ fn _unused(_: PathBuf) {}
 #[cfg(test)]
 mod tests {
     use super::tree::{Entry, Row};
-    use super::{DocUri, NavReplyAction, nav_reply_action, released_uris, tree_row_icons};
+    use super::{
+        DocUri, NavReplyAction, nav_reply_action, released_uris, saved_active, tree_row_icons,
+    };
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
     use std::path::PathBuf;
 
@@ -2121,6 +2118,17 @@ mod tests {
         let shared = DocUri::File("/shared/S.java".into());
         let released = released_uris(&[a.clone(), shared.clone(), a.clone()], &[shared, b]);
         assert_eq!(released, vec![a]);
+    }
+
+    #[test]
+    fn snapshot_tabs_do_not_shift_the_saved_active_tab() {
+        // The first tab is a Git snapshot, which is not saved.
+        let tabs = [None, Some("B"), Some("C")];
+        assert_eq!(saved_active(&tabs, Some(1)), Some(0));
+        assert_eq!(saved_active(&tabs, Some(2)), Some(1));
+        assert_eq!(saved_active(&tabs, Some(0)), None);
+        assert_eq!(saved_active(&tabs, Some(3)), None);
+        assert_eq!(saved_active(&tabs, None), None);
     }
 
     #[test]

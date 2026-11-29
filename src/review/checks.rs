@@ -25,6 +25,8 @@ pub struct Picked {
     pub files: usize,
     /// For `git add`: without staged deletions and old names of renames (Git has neither file).
     pub add: Vec<GitPath>,
+    /// The checked untracked files: the only ones Commit adds before `git commit --only`.
+    pub untracked: Vec<GitPath>,
     /// For `git commit --only`: the checked files and the old names of their staged renames
     /// (not the sources of copies: they stay).
     pub commit: Vec<GitPath>,
@@ -92,6 +94,9 @@ impl Checks {
             if !(c.category == Category::Staged && c.kind == ChangeKind::Deleted) {
                 to_add.insert(&c.path);
             }
+            if c.category == Category::Untracked {
+                picked.untracked.push(c.path.clone());
+            }
         }
         picked.files = picked.commit.len();
         picked.add = picked
@@ -154,6 +159,7 @@ mod tests {
             Picked {
                 files: 1,
                 add: vec![p("a")],
+                untracked: vec![],
                 commit: vec![p("a")]
             }
         );
@@ -194,6 +200,7 @@ mod tests {
             Picked {
                 files: 1,
                 add: vec![p("new")],
+                untracked: vec![],
                 commit: vec![p("new"), p("old")]
             }
         );
@@ -210,6 +217,7 @@ mod tests {
             Picked {
                 files: 1,
                 add: vec![p("copy")],
+                untracked: vec![],
                 commit: vec![p("copy")]
             }
         );
@@ -229,6 +237,7 @@ mod tests {
             Picked {
                 files: 2,
                 add: vec![p("back")],
+                untracked: vec![p("back")],
                 commit: vec![p("gone"), p("back")]
             }
         );

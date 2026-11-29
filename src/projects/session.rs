@@ -194,6 +194,9 @@ impl Session {
                 log::info!("using {}", git.display());
                 git::set_git_executable(git);
             }
+            if let Some(path) = env.path_var() {
+                git::set_git_path(path.to_string());
+            }
             let _ = this.update(cx, |this, cx| {
                 this.login_env = Some(Arc::new(env));
                 cx.notify();
@@ -627,6 +630,17 @@ mod tests {
         assert!(!change.overflow);
         absorb(Err(notify::Error::generic("x")), &mut change);
         assert!(change.overflow);
+    }
+
+    #[test]
+    fn an_older_snapshot_never_replaces_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut newer = ProjectStore::default();
+        newer.add_project("/p/newer".into(), None);
+        let seq = next_save_seq();
+        write_snapshot(dir.path(), &newer, seq).unwrap();
+        write_snapshot(dir.path(), &ProjectStore::default(), seq - 1).unwrap();
+        assert_eq!(persistence::load_projects(dir.path()).unwrap(), newer);
     }
 
     #[test]

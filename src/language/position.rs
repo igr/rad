@@ -130,14 +130,6 @@ impl LineIndex {
         self.offset(text, pos.line, pos.character, enc)
     }
 
-    /// Zero-based line containing `offset`.
-    pub fn line_of(&self, offset: usize) -> usize {
-        match self.starts.binary_search(&offset.min(self.len)) {
-            Ok(l) => l,
-            Err(l) => l - 1,
-        }
-    }
-
     pub fn line_start(&self, line: usize) -> usize {
         self.starts[line.min(self.starts.len() - 1)]
     }
@@ -220,7 +212,6 @@ mod tests {
         let idx = LineIndex::new(text);
         assert_eq!(idx.line_count(), 2);
         assert_eq!(idx.position(text, 2, Utf16), (1, 0));
-        assert_eq!(idx.line_of(2), 1);
         assert_eq!(idx.line_start(1), 2);
     }
 }
