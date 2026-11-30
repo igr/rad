@@ -33,6 +33,7 @@ actions!(
         FindInProject,
         GoToDefinition,
         FindReferences,
+        CopyReference,
         NewShell,
         ToggleOutline,
         ToggleProjects,
@@ -100,6 +101,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-b", GoToDefinition, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-u", FindReferences, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-o", ToggleOutline, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("alt-cmd-c", CopyReference, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
         KeyBinding::new("cmd-[", GoBack, browse_input),
         KeyBinding::new("cmd-]", GoForward, browse_input),
@@ -143,6 +145,7 @@ pub fn set_menus(cx: &mut App) {
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
+            MenuItem::action("Copy Reference", CopyReference),
             MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
             MenuItem::os_action(
                 "Select All",
@@ -335,7 +338,8 @@ mod tests {
                 assert!(does(key, names, action), "{key} in {names:?}");
             }
         }
-        let browse: [(&'static str, &dyn Action); 7] = [
+        let browse: [(&'static str, &dyn Action); 8] = [
+            ("alt-cmd-c", &CopyReference),
             ("cmd-k", &QuickOpen),
             ("cmd-shift-f", &FindInProject),
             ("cmd-[", &GoBack),

@@ -149,7 +149,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 80 | In Browse, open a file in a subfolder of the project; click the button at the bottom right of the editor with no selection, with a selection inside one line, over lines 23 to 34, and over lines 23 to 34 up to the start of line 35; paste each into a Claude session in Terminal | The button shows and copies `sub/Foo.md`, `sub/Foo.md:23`, `sub/Foo.md:23-34` and `sub/Foo.md:23-34`; its icon turns into a check after a copy; Claude reads that file and those lines; no button for a dependency source or a Git snapshot tab | Not run yet |
+| 80 | In Browse, open a file in a subfolder of the project; click the button at the bottom right of the editor with no selection, with a selection inside one line, over lines 23 to 34, and over lines 23 to 34 up to the start of line 35; repeat with ⌥⌘C, Edit → Copy Reference and the editor's right-click menu; paste each into a Claude session in Terminal | The button and the three other ways show and copy `sub/Foo.md`, `sub/Foo.md:23`, `sub/Foo.md:23-34` and `sub/Foo.md:23-34`; its icon turns into a check after a copy; Claude reads that file and those lines; no button for a dependency source or a Git snapshot tab, and Copy Reference is off there; the right-click menu also has Go to Definition, Find References, Copy (off without a selection) and Select All | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

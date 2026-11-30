@@ -27,8 +27,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{
-    BROWSE_CONTEXT, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition, ReimportProject,
-    RestartLanguageServer, ShowLanguageLog, ToggleOutline,
+    BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
+    ReimportProject, RestartLanguageServer, ShowLanguageLog, ToggleOutline,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -1554,6 +1554,29 @@ impl BrowseView {
         bar.into_any_element()
     }
 
+    /// The reference to the file of `tab` and its selected lines (see [`copy_reference`]). Only
+    /// files on disk have one: a terminal or an AI can open them by this path.
+    fn tab_reference(&self, project: ProjectId, tab: &Tab, cx: &App) -> Option<String> {
+        let DocUri::File(path) = &tab.uri else {
+            return None;
+        };
+        let text = self.docs.get(&tab.uri)?.content.text()?;
+        let root = &self.session.read(cx).store.project(project)?.root;
+        let selection = tab.editor.read(cx).selected_range();
+        Some(copy_reference(path, root, text, selection))
+    }
+
+    /// Edit → Copy Reference (⌥⌘C): copies the reference of the active tab.
+    fn copy_active_reference(&mut self, cx: &mut Context<Self>) {
+        if let Some(reference) = self
+            .selected(cx)
+            .and_then(|id| Some((id, self.projects.get(&id)?)))
+            .and_then(|(id, p)| self.tab_reference(id, p.tabs.get(p.active?)?, cx))
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(reference));
+        }
+    }
+
     fn render_editor(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
@@ -1602,14 +1625,7 @@ impl BrowseView {
             ),
         };
         let lang = self.language.read(cx).status_for(&tab.uri);
-        // Only files on disk: a terminal or an AI can open them by this path.
-        let reference = match (&tab.uri, entry.and_then(|e| e.content.text())) {
-            (DocUri::File(path), Some(text)) => self.session.read(cx).store.project(id).map(|p| {
-                let selection = tab.editor.read(cx).selected_range();
-                copy_reference(path, &p.root, text, selection)
-            }),
-            _ => None,
-        };
+        let reference = self.tab_reference(id, tab, cx);
         let can_back = p.history.can_go_back();
         let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
@@ -1713,6 +1729,31 @@ impl BrowseView {
                     Editor::new(&tab.editor)
                         .readonly(true)
                         .bordered(false)
+                        .context_menu({
+                            let editor = tab.editor.clone();
+                            let can_reference = reference.is_some();
+                            move |menu, _, cx| {
+                                let nothing_selected = editor.read(cx).selected_range().is_empty();
+                                menu.menu_with_disabled(
+                                    "Copy Reference",
+                                    !can_reference,
+                                    Box::new(CopyReference),
+                                )
+                                .separator()
+                                .menu("Go to Definition", Box::new(GoToDefinition))
+                                .menu("Find References", Box::new(FindReferences))
+                                .separator()
+                                .menu_with_disabled(
+                                    "Copy",
+                                    nothing_selected,
+                                    Box::new(gpui_kit::component::input::Copy),
+                                )
+                                .menu(
+                                    "Select All",
+                                    Box::new(gpui_kit::component::input::SelectAll),
+                                )
+                            }
+                        })
                         .size_full(),
                 ),
             ),
@@ -2102,6 +2143,7 @@ impl Render for BrowseView {
                     this.go(History::forward, window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)))
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                 this.request_nav(NavKind::Definitions, window, cx)
             }))
