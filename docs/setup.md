@@ -103,7 +103,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `code_font.size` | Its size in pixels, from 6 to 72 |
 | `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off |
 | `commit_message.args` | Arguments for that command |
-| `shell_commands` | The commands the Terminal view starts, after the built-in Terminal. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `claude --resume`), and an optional `icon`: the name of an icon RAD ships (`claude`); without one, the terminal icon. Missing: Claude and Codex. `[]`: none. An entry without a name or a command is left out with a note |
+| `shell_commands` | The commands the Terminal view starts, after the built-in Terminal. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `claude --resume`), and an optional `icon`: the name of an icon RAD ships (`claude`, `codex`; a light theme uses its light version when there is one); without one, the terminal icon. Missing: Claude and Codex. `[]`: none. An entry without a name or a command is left out with a note |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 

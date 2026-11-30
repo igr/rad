@@ -51,11 +51,20 @@ pub struct RadIcons;
 
 pub const RAD_ICONS: &str = "rad/icons/";
 
-/// The path of icon `<name>.svg` when RAD ships it.
-pub fn rad_icon(name: &str) -> Option<SharedString> {
-    let file = format!("{name}.svg");
-    (!name.is_empty() && !name.contains('/') && RadIcons::get(&file).is_some())
-        .then(|| format!("{RAD_ICONS}{file}").into())
+/// The path of icon `<name>` when RAD ships it (`.svg`, else `.png`). A light theme takes
+/// `<name>_light` when there is one.
+pub fn rad_icon(name: &str, dark: bool) -> Option<SharedString> {
+    if name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let light = (!dark).then(|| format!("{name}_light"));
+    light
+        .iter()
+        .map(String::as_str)
+        .chain([name])
+        .flat_map(|base| ["svg", "png"].map(|ext| format!("{base}.{ext}")))
+        .find(|file| RadIcons::get(file).is_some())
+        .map(|file| format!("{RAD_ICONS}{file}").into())
 }
 
 /// The app icon at 192 px (from `assets/rad-icon.png`), for the About dialog.
@@ -109,9 +118,23 @@ mod tests {
 
     #[test]
     fn rad_icons_are_found_by_name() {
-        assert_eq!(rad_icon("claude").as_deref(), Some("rad/icons/claude.svg"));
-        for missing in ["codex", "../claude", "", "icons/claude"] {
-            assert_eq!(rad_icon(missing), None, "{missing}");
+        let icon = |name, dark| rad_icon(name, dark).map(|p| p.to_string());
+        assert_eq!(
+            icon("claude", true).as_deref(),
+            Some("rad/icons/claude.svg")
+        );
+        assert_eq!(
+            icon("claude", false).as_deref(),
+            Some("rad/icons/claude.svg")
+        );
+        assert_eq!(icon("codex", true).as_deref(), Some("rad/icons/codex.png"));
+        assert_eq!(
+            icon("codex", false).as_deref(),
+            Some("rad/icons/codex_light.png")
+        );
+        for missing in ["nosuch", "../claude", "", "icons/claude"] {
+            assert_eq!(icon(missing, true), None, "{missing}");
+            assert_eq!(icon(missing, false), None, "{missing}");
         }
     }
 

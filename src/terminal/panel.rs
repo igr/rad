@@ -449,6 +449,7 @@ impl TerminalPanel {
     }
 
     fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = cx.theme().mode.is_dark();
         let ws = self.session.read(cx);
         let selected_project = ws.selected_project();
         let mut col = v_flex()
@@ -478,7 +479,7 @@ impl TerminalPanel {
                     Button::new(("start", ix))
                         .small()
                         .accessibility_label(name.to_string())
-                        .child(command_icon(command.as_ref()))
+                        .child(command_icon(command.as_ref(), dark))
                         .child(SharedString::from(name.to_string()))
                         .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -546,7 +547,7 @@ impl TerminalPanel {
                         } else {
                             cx.theme().muted_foreground
                         }))
-                        .child(command_icon(s.command.as_ref()))
+                        .child(command_icon(s.command.as_ref(), dark))
                         .child(
                             Label::new(format!("{} #{}", s.title, id.0))
                                 .text_sm()
@@ -573,8 +574,10 @@ impl TerminalPanel {
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
-fn command_icon(command: Option<&ShellCommand>) -> AnyElement {
-    match command.and_then(|c| c.icon.as_deref()).and_then(rad_icon) {
+/// `dark`: the theme is dark.
+fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
+    let icon = command.and_then(|c| c.icon.as_deref());
+    match icon.and_then(|name| rad_icon(name, dark)) {
         Some(path) => img(path).flex_none().size_3p5().into_any_element(),
         None => Icon::new(gpui_kit::assets::IconName::SquareTerminal)
             .small()
@@ -585,6 +588,7 @@ fn command_icon(command: Option<&ShellCommand>) -> AnyElement {
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_visibility(window, cx);
+        let dark = cx.theme().mode.is_dark();
         let active = self
             .active
             .and_then(|id| self.sessions.iter().find(|s| s.id == id));
@@ -604,7 +608,7 @@ impl Render for TerminalPanel {
                     .py_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(command_icon(s.command.as_ref()))
+                    .child(command_icon(s.command.as_ref(), dark))
                     .child(
                         Label::new(format!("{} — {}", project_name, s.title))
                             .text_sm()

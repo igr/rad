@@ -8,6 +8,7 @@ RAD is built from the components below. Each keeps its own license; full texts a
 | --- | --- | --- | --- |
 | Ghostty terminal core and renderer | 1.4.0 (commit 83fb956) | MIT | statically linked through `gpui-libghostty` |
 | Lucide icons | 1.43.0 | ISC | embedded SVGs through `gpui-kit-assets` |
+| Codex app icon | from ChatGPT.app (2026) | OpenAI's app artwork, no license for reuse: for local use only, not for publishing | `assets/icons/codex.png`, `codex_light.png` (64 px copies), embedded |
 | Material Icon Theme (file icons) | 5.40.0 | MIT, Copyright (c) 2025 Material Extensions | 82 SVG files in `assets/icons` (file icons and the Claude icon), embedded; license text in `assets/icons/LICENSE-material-icon-theme` |
 | Tree-sitter Java / Kotlin grammars | see crates below | MIT | statically linked |
 

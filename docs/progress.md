@@ -539,14 +539,14 @@ Not checked in the GUI.
 ## Shell commands replace saved commands (2026-11-30)
 
 - The Terminal view starts **Terminal** (the login shell, ⌘T; the button was "Shell") or a command of `shell_commands` in `config.json`. Missing key: Claude and Codex; `[]`: none; an entry without a name or a command is left out with a note. A command runs as `<shell> -i -c` with the command, a new line and `exec <shell> -l`, so the user's shell runs it with their `PATH` and aliases, and a new login shell takes over when the program ends (a new line, not `;`, so a comment or a trailing `;` or `&` in the command does no harm). Known limit, from the final review: a program that dies of Ctrl-C (SIGINT) ends the session in fish, zsh and bash 5, because those shells cancel the rest of the script. The terminal component cannot send input to a session, so RAD cannot type the command into the shell (it would then be in the history).
-- Buttons and sessions show the command's icon: Claude's from Material Icon Theme (`assets/icons/claude.svg`); Codex has none yet and gets the terminal icon.
+- Buttons and sessions show the command's icon: Claude's from Material Icon Theme (`assets/icons/claude.svg`), and the Codex app icon from `ChatGPT.app` (`codex.png`, and `codex_light.png` for light themes, 64 px). An icon is `<name>.svg` or `<name>.png`; a light theme takes `<name>_light` when there is one.
 - Removed: Launch Settings (dialog, menu item, "Edit Commands…"), `launch_configs` in `projects.json` (an old list is dropped on the next save), the status files of saved commands, and the argument and environment parsing that only the dialog used. Design: `docs/superpowers/specs/2026-11-30-shell-commands-design.md`.
 
 | Test | Proves |
 | --- | --- |
 | `shell_commands_default_to_claude_and_codex`, `bad_shell_commands_are_left_out_with_a_note` | The config list, its defaults and notes |
 | `a_shell_command_runs_in_the_login_shell`, `a_login_shell_follows_the_command_through_ghosttys_wrapper` | The command string, and through Ghostty's `bash -c "exec -l …"` with bash, zsh and fish a login shell after the command, also when it fails, ends with `;` or has a comment; quotes survive |
-| `rad_icons_are_found_by_name` | Icons by name (`claude`; not `codex`, paths or blanks) |
+| `rad_icons_are_found_by_name` | Icons by name: SVG or PNG, the light version in a light theme; no paths or blanks |
 | `an_old_projects_file_with_saved_commands_loads_and_drops_them` | Old `projects.json` files |
 
 Not checked in the GUI yet: manual checks #78 and #79.

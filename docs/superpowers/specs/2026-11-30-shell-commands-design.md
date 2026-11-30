@@ -18,7 +18,7 @@ The owner starts the same few programs in every project: a shell, Claude Code an
   ```
   `command` is the text the shell runs, in the shell's own syntax, so it can carry arguments (`"claude --resume"`). `icon` names an icon RAD ships; without it, or for an unknown name, the button gets the terminal icon. A missing key gives these two commands; `[]` gives none. An entry without a name or a command gives a note and is left out. The list applies when the window becomes active, like the other keys.
 - **How a command runs.** RAD starts the login shell in the project folder as `<shell> -i -c '<command>` + new line + `exec <shell> -l'`: the shell runs the command with the owner's `PATH` and aliases, and when the program ends a new login shell takes over in the same session. The command is not added to the shell's history. The session's title is the command's name (Rename… still works).
-- **Icons.** Each button and each session row shows the command's icon. Claude: `claude.svg` of Material Icon Theme 5.40.0 (MIT), copied to `assets/icons`. Codex: that theme has no icon, so the terminal icon until the owner gives one. Terminal: the kit's terminal icon, as now.
+- **Icons.** Each button and each session row shows the command's icon. Claude: `claude.svg` of Material Icon Theme 5.40.0 (MIT), copied to `assets/icons`. Codex: that theme has no icon; the owner chose the Codex app icon from `ChatGPT.app` (dark and light versions, as PNG). Terminal: the kit's terminal icon, as now.
 - **Removed.** Launch Settings (the dialog, the Terminal menu item, the "Edit Commands…" button), `launch_configs` in `projects.json` (an old file's list is ignored and dropped on the next save), and the Claude command of the test fixture.
 
 ## Non-goals
@@ -43,4 +43,4 @@ The owner chose to replace the saved commands rather than keep both lists.
 - The key name `shell_commands`, and the label "Terminal" for the built-in button.
 - Claude and Codex are the defaults when the key is missing.
 - No menu items or shortcuts for the configured commands; ⌘T stays the built-in Terminal.
-- Codex uses the terminal icon until an icon is given.
+- The Codex icon is shown at 14 px from 64 px PNG copies.
