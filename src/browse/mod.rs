@@ -60,6 +60,8 @@ struct Tab {
     editor: Entity<EditorState>,
     shown_revision: u64,
     pending: Option<Reveal>,
+    /// A saved scroll position, set after `pending` once the text is shown.
+    pending_scroll: Option<f64>,
     _sub: Subscription,
 }
 
@@ -368,6 +370,17 @@ impl BrowseView {
                     window,
                     cx,
                 );
+                if let Some(p) = self.projects.get_mut(&id)
+                    && let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix))
+                {
+                    // A document another tab already loaded shows at once.
+                    if tab.pending.is_none() {
+                        let y = doc.scroll_y;
+                        tab.editor.update(cx, |e, cx| e.set_scroll_y_f64(y, cx));
+                    } else {
+                        tab.pending_scroll = Some(doc.scroll_y);
+                    }
+                }
             }
         }
         if let Some(active) = saved.active_document
@@ -417,7 +430,7 @@ impl BrowseView {
                         return Some(SavedDocument {
                             uri,
                             cursor_offset,
-                            scroll_y: 0.0,
+                            scroll_y: t.pending_scroll.unwrap_or(0.0),
                         });
                     }
                     let editor = t.editor.read(cx);
@@ -532,6 +545,7 @@ impl BrowseView {
                     editor,
                     shown_revision: 0,
                     pending: None,
+                    pending_scroll: None,
                     _sub: sub,
                 });
                 p.tabs.len() - 1
@@ -539,6 +553,7 @@ impl BrowseView {
         };
         p.active = Some(ix);
         p.tabs[ix].pending = reveal;
+        p.tabs[ix].pending_scroll = None;
         if !self.docs.contains_key(&uri) {
             self.docs.insert(
                 uri.clone(),
@@ -675,6 +690,9 @@ impl BrowseView {
                 if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
                     tab.pending = None;
                     apply_reveal(&tab.editor, text, &reveal, cx);
+                    if let Some(y) = tab.pending_scroll.take() {
+                        tab.editor.update(cx, |e, cx| e.set_scroll_y_f64(y, cx));
+                    }
                     if active == Some(ix) {
                         tab.editor.update(cx, |e, cx| e.focus(window, cx));
                     }
@@ -1114,6 +1132,11 @@ fn apply_reveal(editor: &Entity<EditorState>, text: &str, reveal: &Reveal, cx: &
         }
     };
     editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+}
+
+/// The height of a result row (Find References, Definition): room for a line of the code font.
+fn result_row_height(code_font_size: Pixels) -> Pixels {
+    px((f32::from(code_font_size) * 1.5).ceil().max(20.))
 }
 
 /// The place of the `active` tab among the saved tabs; `None` when it is not saved.
@@ -1790,6 +1813,8 @@ impl BrowseView {
         let accent = cx.theme().accent;
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
+        let mono_size = cx.theme().mono_font_size;
+        let row_height = result_row_height(mono_size);
         Some(
             v_flex()
                 .h(px(220.))
@@ -1832,7 +1857,7 @@ impl BrowseView {
                                     let is_header = target.is_none();
                                     h_flex()
                                         .id(("result-row", ix))
-                                        .h(px(20.))
+                                        .h(row_height)
                                         .px_2()
                                         .when(!is_header, |d| {
                                             d.pl_4().hover(|d| d.bg(accent.opacity(0.5)))
@@ -1843,7 +1868,9 @@ impl BrowseView {
                                                 .truncate()
                                                 .when(is_header, |l| l.font_semibold())
                                                 .when(!is_header, |l| {
-                                                    l.font_family(mono.clone()).text_color(muted)
+                                                    l.font_family(mono.clone())
+                                                        .text_size(mono_size)
+                                                        .text_color(muted)
                                                 }),
                                         )
                                         .when_some(uri.zip(target), |d, (uri, t)| {
@@ -1986,6 +2013,7 @@ impl Render for BrowseView {
                 resizable_panel()
                     .size(px(file_panel_width))
                     .size_range(px(160.)..px(600.))
+                    .fixed()
                     .child(side_panel(self.render_left(id, cx), cx)),
             )
             .child(resizable_panel().child(center));
@@ -1994,6 +2022,7 @@ impl Render for BrowseView {
                 resizable_panel()
                     .size(px(outline_width))
                     .size_range(px(140.)..px(520.))
+                    .fixed()
                     .child(side_panel(self.render_outline(id, cx), cx)),
             );
         }
@@ -2047,10 +2076,19 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, nav_reply_action, released_uris, saved_active, tree_row_icons,
+        DocUri, NavReplyAction, nav_reply_action, released_uris, result_row_height, saved_active,
+        tree_row_icons,
     };
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
+    use gpui_kit::px;
     use std::path::PathBuf;
+
+    #[test]
+    fn result_rows_grow_with_the_code_font() {
+        assert_eq!(result_row_height(px(13.)), px(20.));
+        assert_eq!(result_row_height(px(16.)), px(24.));
+        assert_eq!(result_row_height(px(30.)), px(45.));
+    }
 
     fn row(is_dir: bool, expanded: bool, note: Option<&str>) -> Row {
         Row {

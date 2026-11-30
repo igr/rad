@@ -37,10 +37,12 @@ impl RadWindow {
         if !store.open.is_empty() {
             list = list.child(div().mx_1().my_1().h(px(1.)).bg(cx.theme().border));
         }
-        // Dropping a project here, outside a group row, takes it out of its group.
+        // Dropping a project here, outside a group row, takes it out of its group. It fills the
+        // bar below the rows, and the rows have no gaps between them (a drop there would count).
         let mut full = v_flex()
             .id("project-full-list")
-            .gap_0p5()
+            .flex_grow_1()
+            .flex_shrink_0()
             .px_1()
             .pb_4()
             .on_drop(cx.listener(|this, d: &DraggedProject, _, cx| {
@@ -71,11 +73,11 @@ impl RadWindow {
                 ),
             )
             .child(
-                div()
+                v_flex()
                     .id("project-list")
                     .flex_1()
                     .overflow_y_scroll()
-                    .child(list)
+                    .child(list.flex_shrink_0())
                     .child(full),
             )
             .child(
@@ -209,7 +211,7 @@ impl RadWindow {
             .id(SharedString::from(format!("group-{id}")))
             .w_full()
             .px_2()
-            .py_0p5()
+            .py(px(3.))
             .gap_1()
             .rounded(cx.theme().radius)
             .cursor_pointer()
@@ -259,7 +261,7 @@ impl RadWindow {
             .w_full()
             .pl(px(8. + depth as f32 * 16.))
             .pr_2()
-            .py_0p5()
+            .py(px(3.))
             .gap_1()
             .rounded(cx.theme().radius)
             .cursor_pointer()

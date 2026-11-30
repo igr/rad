@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates a disposable RAD data directory with an old-format workspace file (RAD moves it into
-# projects.json on the first start) that holds the Git review fixtures and the Java/Kotlin fixtures. Usage:
+# Creates a disposable RAD data directory whose projects.json holds the Git review fixtures and the
+# Java/Kotlin fixtures, all open, in one group. Usage:
 #   tests/fixtures/make-test-workspace.sh <empty-dir>
 #   RAD_DATA_DIR=<empty-dir>/data ./target/release/rad
 set -eu
@@ -15,8 +15,10 @@ python3 -I - "$TARGET" "$ROOT" <<'EOF'
 import json, os, sys, uuid
 target, root = sys.argv[1], sys.argv[2]
 fx = os.path.join(target, "fx")
+gid = str(uuid.uuid4())
 def project(name, path, launch=()):
-    return {"id": str(uuid.uuid4()), "name": name, "root": path, "launch_configs": list(launch)}
+    return {"id": str(uuid.uuid4()), "name": name, "root": path, "launch_configs": list(launch),
+            "group": gid}
 claude = {"id": str(uuid.uuid4()), "name": "Claude", "executable": "claude", "args": []}
 projects = [
     project("repo", f"{fx}/repo", [claude]),
@@ -31,12 +33,12 @@ projects = [
     project("branch", f"{fx}/branch"),
 ]
 data = os.path.join(target, "data")
-os.makedirs(os.path.join(data, "workspaces"), exist_ok=True)
-wid = str(uuid.uuid4())
-ws = {"schema_version": 1, "id": wid, "name": "Fixture Workspace", "projects": projects,
-      "ui": {"active_view": "browse", "selected_project": projects[6]["id"]}}
-json.dump(ws, open(os.path.join(data, "workspaces", f"{wid}.json"), "w"), indent=2)
-json.dump({"schema_version": 1, "last_workspace": wid}, open(os.path.join(data, "app-state.json"), "w"))
+os.makedirs(data, exist_ok=True)
+store = {"schema_version": 1, "projects": projects,
+         "groups": [{"id": gid, "name": "Fixture Workspace", "folded": False}],
+         "open": [p["id"] for p in projects],
+         "ui": {"active_view": "browse", "selected_project": projects[6]["id"]}}
+json.dump(store, open(os.path.join(data, "projects.json"), "w"), indent=2)
 kotlin = os.path.join(root, ".tools/kotlin-lsp/271.2085.0/bin/intellij-server")
 config = {"schema_version": 1, "language_servers": {
     "java": {"command": "jdtls", "args": []},

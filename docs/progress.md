@@ -493,7 +493,26 @@ Not checked in the GUI.
 
 The 10 migration tests were removed with the code. Not checked in the GUI: Go to File ↑/↓ (add it to manual check #74).
 
+## Fixes from the manual checks (2026-11-30)
+
+- Review: Commit refuses a checked staged deletion whose file is still on disk, also when Review lists the file as untracked too (after `git rm --cached`). Before, it added the file again and committed it as it was on disk (#71). A rejected commit takes the checked new files out of the index again, so they stay untracked (#77). In a narrow list, Stage and Commit go to a second line (#31).
+- Projects bar: a project that joins a reordered group (Move to Group, a drop on the group row, Add Project… from the group menu) goes to the end of the group's order. A group that was never reordered stays in name order (#55). The drop area that takes a project out of its group fills the bar below the rows, and the rows have no gaps between them (#45, #50).
+- Side panels keep their width (the kit's `fixed` panels): the Projects bar, the Browse files and outline panels, and the Review list. The Projects bar comes back at its saved width, and showing or hiding it no longer changes the other panels. A narrower window takes the width from the editor, the diff or the terminal (#32).
+- Browse: a restored tab gets its saved scroll position, not only its cursor (#76). Result lines of Find References and Go to Definition use the size of the code font, and their rows grow with it (#61).
+- Go to File and Find in Project are off in the Terminal view, so ⌘K and ⌘⇧F go only to the shell. From Review they still switch to Browse (#74).
+- Terminal: the terminal surface hides while a note shows, so a note (for example a `config.json` error) is visible in the Terminal view (#36).
+
+| Test | Proves |
+| --- | --- |
+| `a_staged_deletion_of_a_file_still_on_disk_is_refused` (now with the lists that Review sends) | #71 (failed on the old code) |
+| `a_rejected_commit_leaves_checked_new_files_untracked` | #77 (failed on the old code) |
+| `a_project_that_joins_a_reordered_group_goes_to_the_end_and_the_order_is_saved`, `a_group_that_was_never_reordered_stays_in_name_order` | #55 (the first failed on the old code) |
+| `go_to_file_and_find_in_project_leave_the_terminal_its_keys` | #74 |
+| `result_rows_grow_with_the_code_font` | #61 |
+
+Not checked in the GUI yet: the fixes for #31, #32, #36, #45, #50, #55, #61, #71, #74, #76 and #77. #32, #36, #45, #50 and #76 have no automated test (layout and native views).
+
 ## Next
 
-1. Run the manual checks #27–#73.
+1. Run the manual checks #68–#73, and check the fixes listed above again.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

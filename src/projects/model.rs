@@ -306,6 +306,7 @@ impl ProjectStore {
         project.group = group;
         let id = project.id;
         self.projects.push(project);
+        self.join_order(id, group);
         id
     }
 
@@ -324,6 +325,17 @@ impl ProjectStore {
             && let Some(g) = self.groups.iter_mut().find(|g| g.id == group)
         {
             g.order.retain(|o| *o != id);
+        }
+    }
+
+    /// Puts a project that joins `group` at the end of the group's dragged order. A group
+    /// without one stays in name order.
+    fn join_order(&mut self, id: ProjectId, group: Option<GroupId>) {
+        if let Some(g) = group.and_then(|group| self.groups.iter_mut().find(|g| g.id == group))
+            && !g.order.is_empty()
+            && !g.order.contains(&id)
+        {
+            g.order.push(id);
         }
     }
 
@@ -423,6 +435,7 @@ impl ProjectStore {
         }
         if self.group_of(project) != group {
             self.drop_from_order(project);
+            self.join_order(project, group);
         }
         if let Some(p) = self.project_mut(project) {
             p.group = group;
@@ -749,8 +762,24 @@ mod tests {
         let a = s.add_project("/p/a".into(), None);
         assert!(s.move_to_group(a, Some(g)));
         assert_eq!(ids(s.projects_in(Some(g))), vec![c, b, a]);
+        // Later joiners go after it, also when their names sort first.
+        let z = s.add_project("/p/0".into(), None);
+        assert!(s.move_to_group(z, Some(g)));
+        let added = s.add_project("/p/00".into(), Some(g));
+        assert_eq!(ids(s.projects_in(Some(g))), vec![c, b, a, z, added]);
         let back: ProjectStore = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
-        assert_eq!(ids(back.projects_in(Some(g))), vec![c, b, a]);
+        assert_eq!(ids(back.projects_in(Some(g))), vec![c, b, a, z, added]);
+    }
+
+    #[test]
+    fn a_group_that_was_never_reordered_stays_in_name_order() {
+        let mut s = ProjectStore::default();
+        let g = s.new_group("G").unwrap();
+        let b = s.add_project("/p/b".into(), Some(g));
+        let a = s.add_project("/p/a".into(), None);
+        assert!(s.move_to_group(a, Some(g)));
+        assert_eq!(ids(s.projects_in(Some(g))), vec![a, b]);
+        assert!(s.groups[0].order.is_empty());
     }
 
     #[test]

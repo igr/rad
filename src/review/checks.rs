@@ -35,6 +35,9 @@ pub struct Picked {
     /// For `git commit --only`: the checked files and the old names of their staged renames
     /// (not the sources of copies: they stay).
     pub commit: Vec<GitPath>,
+    /// The deletions Commit commits: checked staged deletions, also when the file is listed as
+    /// untracked too, and old names of staged renames that are not checked themselves.
+    pub deleted: Vec<GitPath>,
 }
 
 impl Checks {
@@ -131,6 +134,8 @@ impl Checks {
             }
             if addable(c) {
                 to_add.insert(&c.path);
+            } else {
+                picked.deleted.push(c.path.clone());
             }
             if c.category == Category::Untracked {
                 picked.untracked.push(c.path.clone());
@@ -146,6 +151,7 @@ impl Checks {
         for old in old_names {
             if seen.insert(old) {
                 picked.commit.push(old.clone());
+                picked.deleted.push(old.clone());
             }
         }
         picked
@@ -198,7 +204,8 @@ mod tests {
                 files: 1,
                 add: vec![p("a")],
                 untracked: vec![],
-                commit: vec![p("a")]
+                commit: vec![p("a")],
+                deleted: vec![]
             }
         );
         c.set(w(), &p("a"), false);
@@ -239,7 +246,8 @@ mod tests {
                 files: 1,
                 add: vec![p("new")],
                 untracked: vec![],
-                commit: vec![p("new"), p("old")]
+                commit: vec![p("new"), p("old")],
+                deleted: vec![p("old")]
             }
         );
     }
@@ -256,7 +264,8 @@ mod tests {
                 files: 1,
                 add: vec![p("copy")],
                 untracked: vec![],
-                commit: vec![p("copy")]
+                commit: vec![p("copy")],
+                deleted: vec![]
             }
         );
     }
@@ -276,7 +285,8 @@ mod tests {
                 files: 2,
                 add: vec![p("back")],
                 untracked: vec![p("back")],
-                commit: vec![p("gone"), p("back")]
+                commit: vec![p("gone"), p("back")],
+                deleted: vec![p("gone"), p("back")]
             }
         );
     }

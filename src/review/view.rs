@@ -1044,12 +1044,16 @@ impl ReviewView {
                 .border_color(theme.border)
                 .child(Textarea::new(&message))
                 .child(
+                    // Stage and Commit go to a second line when the list is too narrow for all three.
                     h_flex()
                         .gap_2()
+                        .flex_wrap()
+                        .justify_end()
                         .child(
                             Button::new("generate")
                                 .small()
                                 .ghost()
+                                .mr_auto()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Sparkles))
                                 .label(if generating_here {
                                     "Generating…"
@@ -1066,7 +1070,6 @@ impl ReviewView {
                                     this.generate_message(window, cx)
                                 })),
                         )
-                        .child(div().flex_1())
                         .child(
                             Button::new("stage")
                                 .small()
@@ -1188,7 +1191,7 @@ impl ReviewView {
                         if commit {
                             commit::commit(
                                 &r,
-                                &picked.add,
+                                &picked.deleted,
                                 &picked.untracked,
                                 &picked.commit,
                                 &message,
@@ -1569,6 +1572,7 @@ impl Render for ReviewView {
                             resizable_panel()
                                 .size(px(list_width))
                                 .size_range(px(220.)..px(700.))
+                                .fixed()
                                 .child(
                                     v_flex()
                                         .size_full()

@@ -710,6 +710,12 @@ impl RadWindow {
     }
 }
 
+/// Go to File and Find in Project open from every view but Terminal: there ⌘K and ⌘⇧F belong
+/// to the shell, so their menu items are off and do not take the keys too.
+fn opens_browse_tools(view: ViewKind) -> bool {
+    view != ViewKind::Terminal
+}
+
 #[derive(Clone, Copy)]
 enum CloseKind {
     Window,
@@ -742,6 +748,7 @@ impl Render for RadWindow {
                     .visible(sidebar_visible)
                     .size(px(sidebar_width))
                     .size_range(px(160.)..px(420.))
+                    .fixed()
                     .child(self.render_sidebar(cx)),
             )
             .child(resizable_panel().child(div().size_full().min_w_0().child(content)));
@@ -782,15 +789,17 @@ impl Render for RadWindow {
                 this.terminal
                     .update(cx, |t, cx| t.new_shell_for_selected(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
-                this.apply_view(ViewKind::Browse, window, cx);
-                this.browse.update(cx, |b, cx| b.quick_open(window, cx));
-            }))
-            .on_action(cx.listener(|this, _: &FindInProject, window, cx| {
-                this.apply_view(ViewKind::Browse, window, cx);
-                this.browse
-                    .update(cx, |b, cx| b.find_in_project(window, cx));
-            }))
+            .when(opens_browse_tools(view), |el| {
+                el.on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
+                    this.apply_view(ViewKind::Browse, window, cx);
+                    this.browse.update(cx, |b, cx| b.quick_open(window, cx));
+                }))
+                .on_action(cx.listener(|this, _: &FindInProject, window, cx| {
+                    this.apply_view(ViewKind::Browse, window, cx);
+                    this.browse
+                        .update(cx, |b, cx| b.find_in_project(window, cx));
+                }))
+            })
             .on_action(cx.listener(|_, _: &About, window, cx| {
                 window.push_notification(
                     format!(
@@ -802,5 +811,18 @@ impl Render for RadWindow {
             }))
             .child(self.render_title_bar(cx))
             .child(div().flex_1().min_h_0().child(main))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opens_browse_tools;
+    use crate::projects::model::ViewKind;
+
+    #[test]
+    fn go_to_file_and_find_in_project_leave_the_terminal_its_keys() {
+        assert!(opens_browse_tools(ViewKind::Browse));
+        assert!(opens_browse_tools(ViewKind::Review));
+        assert!(!opens_browse_tools(ViewKind::Terminal));
     }
 }

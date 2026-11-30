@@ -227,9 +227,12 @@ impl TerminalPanel {
     }
 
     pub fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets and
-        // menus.
-        let overlay = self.menu_open || window.has_active_dialog(cx) || window.has_active_sheet(cx);
+        // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets, menus
+        // and notes (a note shows for a few seconds, and RAD shows notes rarely).
+        let overlay = self.menu_open
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+            || !window.notifications(cx).is_empty();
         for s in &self.sessions {
             let visible = self.shown && !overlay && Some(s.id) == self.active;
             s.terminal.update(cx, |t, _| t.set_visible(visible));

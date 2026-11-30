@@ -1,6 +1,5 @@
 //! Review's Git writes: Stage and Commit of the files the owner checked.
 
-use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write as _;
@@ -29,13 +28,14 @@ pub fn stage(worktree: &Path, add: &[GitPath]) -> Result<()> {
 
 /// Adds `untracked`, then commits exactly `paths` with `git commit --only`, which takes each path
 /// as it is on disk: other staged files stay staged, and a rejected commit leaves the rest of the
-/// index as it was. Returns the short id of the new commit.
+/// index as it was (the added `untracked` files are taken out again). Returns the short id of the
+/// new commit.
 ///
-/// A path in `paths` but not in `add` is a deletion (a staged deletion or the old name of a
-/// rename). Git takes a path that is on disk as it is now, so such a path on disk is refused.
+/// `deleted` are the deletions in `paths` (staged deletions and old names of renames). Git takes
+/// a path that is on disk as it is now, so a deletion whose file is on disk is refused.
 pub fn commit(
     worktree: &Path,
-    add: &[GitPath],
+    deleted: &[GitPath],
     untracked: &[GitPath],
     paths: &[GitPath],
     message: &str,
@@ -46,8 +46,7 @@ pub fn commit(
     if is_blank(message) {
         bail!("The commit message is empty.");
     }
-    let added: HashSet<&GitPath> = add.iter().collect();
-    for path in paths.iter().filter(|p| !added.contains(p)) {
+    for path in deleted {
         if worktree
             .join(OsStr::from_bytes(&path.0))
             .symlink_metadata()
@@ -63,7 +62,13 @@ pub fn commit(
     if !untracked.is_empty() {
         run(worktree, &["add"], untracked)?;
     }
-    run(worktree, &["commit", "--only", "-m", message], paths)?;
+    let committed = run(worktree, &["commit", "--only", "-m", message], paths);
+    if committed.is_err() && !untracked.is_empty() {
+        // `--force`: a hook may have changed the files after they were added.
+        let unstage = ["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"];
+        let _ = run(worktree, &unstage, untracked);
+    }
+    committed?;
     run(worktree, &["rev-parse", "--short", "HEAD"], &[])
 }
 
@@ -215,7 +220,7 @@ pub(crate) mod tests {
         let picked = checks.picked(root, &listed);
         commit(
             root,
-            &picked.add,
+            &picked.deleted,
             &picked.untracked,
             &picked.commit,
             message,
@@ -260,9 +265,8 @@ pub(crate) mod tests {
         fs::remove_file(root.join("b.txt")).unwrap();
         stage(&root, &[p("b.txt")]).unwrap(); // a staged deletion: not added again
         fs::remove_file(root.join("c.txt")).unwrap(); // an unstaged deletion: added
-        let add = [p("a.txt"), p("n.txt"), p("c.txt")];
         let paths = [p("a.txt"), p("n.txt"), p("c.txt"), p("b.txt")];
-        let id = commit(&root, &add, &[p("n.txt")], &paths, "Add n\n\nBody").unwrap();
+        let id = commit(&root, &[p("b.txt")], &[p("n.txt")], &paths, "Add n\n\nBody").unwrap();
         assert!(head(&root).starts_with(&id), "{id}");
         assert_eq!(show(&root, "HEAD:a.txt"), "a on disk\n");
         assert_eq!(show(&root, "HEAD:n.txt"), "new\n");
@@ -280,7 +284,7 @@ pub(crate) mod tests {
         let (index, before) = (fs::read(root.join(".git/index")).unwrap(), head(&root));
         for blank in ["", "  ", "\n\t\n"] {
             assert!(is_blank(blank));
-            assert!(commit(&root, &[p("a.txt")], &[], &[p("a.txt")], blank).is_err());
+            assert!(commit(&root, &[], &[], &[p("a.txt")], blank).is_err());
         }
         assert!(commit(&root, &[], &[], &[], "msg").is_err());
         assert!(stage(&root, &[]).is_err());
@@ -297,7 +301,7 @@ pub(crate) mod tests {
         fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         fs::write(root.join("a.txt"), "a changed\n").unwrap();
         let before = head(&root);
-        let err = commit(&root, &[p("a.txt")], &[], &[p("a.txt")], "msg")
+        let err = commit(&root, &[], &[], &[p("a.txt")], "msg")
             .unwrap_err()
             .to_string();
         assert!(err.contains("lint failed"), "{err}");
@@ -319,7 +323,7 @@ pub(crate) mod tests {
         git_ok(&root, &["mv", "a.txt", "renamed.txt"]);
         commit(
             &root,
-            &[p("renamed.txt")],
+            &[p("a.txt")],
             &[],
             &[p("renamed.txt"), p("a.txt")],
             "Rename",
@@ -336,12 +340,19 @@ pub(crate) mod tests {
         git_ok(&root, &["rm", "-q", "--cached", "x.txt"]);
         fs::write(root.join("x.txt"), "x local\n").unwrap();
         let before = head(&root);
-        let err = commit(&root, &[], &[], &[p("x.txt")], "Stop tracking x")
+        // Listed twice (Staged deleted and Untracked), with one check, as Review shows it.
+        let err = commit_checked(&root, &["x.txt"], "Stop tracking x")
             .unwrap_err()
             .to_string();
         assert!(err.contains("x.txt") && err.contains("on disk"), "{err}");
         assert_eq!(head(&root), before);
-        assert!(rows(&root).contains(&("x.txt".to_string(), Category::Staged)));
+        assert_eq!(
+            rows(&root),
+            [
+                ("x.txt".to_string(), Category::Staged),
+                ("x.txt".to_string(), Category::Untracked)
+            ]
+        );
     }
 
     #[test]
@@ -352,7 +363,7 @@ pub(crate) mod tests {
         let before = head(&root);
         let err = commit(
             &root,
-            &[p("renamed.txt")],
+            &[p("a.txt")],
             &[],
             &[p("renamed.txt"), p("a.txt")],
             "Rename",
@@ -367,7 +378,7 @@ pub(crate) mod tests {
     fn the_first_commit_of_a_new_repository_works() {
         let (_dir, root) = empty_repo();
         fs::write(root.join("f.txt"), "first\n").unwrap();
-        commit(&root, &[p("f.txt")], &[p("f.txt")], &[p("f.txt")], "First").unwrap();
+        commit(&root, &[], &[p("f.txt")], &[p("f.txt")], "First").unwrap();
         assert_eq!(show(&root, "HEAD:f.txt"), "first\n");
     }
 
@@ -414,6 +425,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_rejected_commit_leaves_checked_new_files_untracked() {
+        let (dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        fs::write(root.join("n.txt"), "new\n").unwrap();
+        // Like a formatter hook: it changes the new file, then rejects the commit.
+        let hook = dir.path().join("hooks/pre-commit");
+        fs::write(&hook, "#!/bin/sh\necho formatted >> n.txt\nexit 1\n").unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        assert!(commit_checked(&root, &["a.txt", "n.txt"], "msg").is_err());
+        assert_eq!(
+            rows(&root),
+            [
+                ("a.txt".to_string(), Category::Unstaged),
+                ("n.txt".to_string(), Category::Untracked)
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("n.txt")).unwrap(),
+            "new\nformatted\n"
+        );
+    }
+
+    #[test]
     fn more_paths_than_a_command_line_holds_are_committed() {
         let (_dir, root) = empty_repo();
         // 1.2 MB of names: more than macOS takes on one command line (1 MiB).
@@ -423,7 +457,7 @@ pub(crate) mod tests {
         for name in &names {
             fs::write(root.join(name.as_path()), "").unwrap();
         }
-        commit(&root, &names, &names, &names, "Many").unwrap();
+        commit(&root, &[], &names, &names, "Many").unwrap();
         let tree = git_ok(&root, &["ls-tree", "--name-only", "HEAD"]);
         assert_eq!(tree.lines().count(), names.len());
     }
