@@ -44,21 +44,20 @@ gpui_kit::assets::icon_assets!(
     ]
 );
 
-/// RAD's own icons (`assets/icons`), drawn in their own colors.
-pub const MARKDOWN_ICON: &str = "rad/icons/markdown.svg";
+/// RAD's own icons: the files in `assets/icons`, loaded as `rad/icons/<file>`.
+#[derive(rust_embed::RustEmbed)]
+#[folder = "assets/icons"]
+pub struct RadIcons;
 
-const RAD_FILES: &[(&str, &[u8])] = &[(
-    MARKDOWN_ICON,
-    include_bytes!("../../assets/icons/markdown.svg"),
-)];
+pub const RAD_ICONS: &str = "rad/icons/";
 
 /// Kit component icons, the extra Lucide icons RAD uses, and RAD's own icons.
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = RAD_FILES.iter().find(|(p, _)| *p == path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
+        if let Some(file) = path.strip_prefix(RAD_ICONS).and_then(RadIcons::get) {
+            return Ok(Some(file.data));
         }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
@@ -70,10 +69,10 @@ impl AssetSource for AppAssets {
         let mut paths = gpui_kit::assets::Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
         paths.extend(
-            RAD_FILES
-                .iter()
-                .filter(|(p, _)| p.starts_with(path))
-                .map(|(p, _)| SharedString::from(*p)),
+            RadIcons::iter()
+                .map(|f| format!("{RAD_ICONS}{f}"))
+                .filter(|p| p.starts_with(path))
+                .map(SharedString::from),
         );
         paths.sort();
         paths.dedup();
@@ -87,9 +86,14 @@ mod tests {
 
     #[test]
     fn rad_icons_load_from_the_app_assets() {
-        let bytes = AppAssets.load(MARKDOWN_ICON).unwrap().unwrap();
+        let markdown = "rad/icons/markdown.svg";
+        let bytes = AppAssets.load(markdown).unwrap().unwrap();
         assert!(bytes.starts_with(b"<svg"));
         let listed = AppAssets.list("rad/icons").unwrap();
-        assert!(listed.iter().any(|p| p == MARKDOWN_ICON), "{listed:?}");
+        assert!(listed.iter().any(|p| p == markdown), "{listed:?}");
+        assert!(!matches!(
+            AppAssets.load("rad/icons/no-such.svg"),
+            Ok(Some(_))
+        ));
     }
 }

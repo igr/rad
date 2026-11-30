@@ -512,14 +512,17 @@ The 10 migration tests were removed with the code. Not checked in the GUI: Go to
 
 Not checked in the GUI yet: the fixes for #31, #32, #36, #45, #50, #55, #61, #71, #74, #76 and #77. #32, #36, #45, #50 and #76 have no automated test (layout and native views).
 
-## Markdown icon in the file tree (2026-11-30)
+## File icons in the file tree (2026-11-30)
 
-- The Browse file tree shows `.md` files (any case) with the Markdown icon of Material Icon Theme 5.40.0 (MIT), in its own blue. RAD's own icon files live in `assets/icons`, are embedded in the binary and load as `rad/icons/<name>.svg`.
+- The Browse file tree shows the icons of Material Icon Theme 5.40.0 (MIT) for 80 common file types, in their own colors: the languages (Rust, Java, Kotlin, JavaScript, TypeScript, Python, Go, C and C++, Swift and more), shell scripts, web and config formats (HTML, CSS, JSON, YAML, TOML, XML, properties), Markdown, images, archives, fonts, audio, video and others. Each icon takes the theme's own extensions (655 in all); the longest known extension wins (`a.compose.yaml` is Docker, `ci.yaml` is YAML), and case does not matter. A light theme uses the TOML icon's light variant. Folders and other files keep the Lucide icons; file names without an extension (`Makefile`, `.gitignore`) are not mapped yet.
+- `assets/icons` is embedded with `rust-embed` (already a dependency of the UI kit) and loads as `rad/icons/<file>`. The table is in `src/browse/file_icons.rs`: to add an icon, copy its SVG from the theme's `icons` folder and add a row.
 
 | Test | Proves |
 | --- | --- |
-| `markdown_files_show_the_markdown_icon` | `README.md` and `NOTES.MD` get it; `md`, `.md`, `page.mdx` and `main.rs` keep the file icon |
-| `rad_icons_load_from_the_app_assets` | The icon file is served and listed |
+| `files_get_the_icon_of_their_extension`, `files_show_the_icon_of_their_extension` | Extension lookup (longest first, any case, hidden files and names without an extension) and the tree rows |
+| `a_light_theme_uses_the_light_variant_where_there_is_one` | `toml_light.svg` in light themes |
+| `every_icon_in_the_table_is_shipped_and_each_extension_has_one_icon` | The table and `assets/icons` agree |
+| `rad_icons_load_from_the_app_assets` | The icon files are served and listed |
 
 Not checked in the GUI.
 

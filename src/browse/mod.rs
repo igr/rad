@@ -1,4 +1,5 @@
 pub mod document;
+mod file_icons;
 pub mod history;
 pub mod outline;
 pub mod quick_open;
@@ -1164,13 +1165,17 @@ fn path_label(path: &Path, root: &Path) -> String {
     }
 }
 
-/// The chevron and the icon at the start of a file tree row.
-fn tree_row_icons(row: &tree::Row) -> (Option<gpui_kit::assets::IconName>, Option<RowIcon>) {
-    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, Folder};
+/// The chevron and the icon at the start of a file tree row. `dark`: the theme is dark.
+fn tree_row_icons(
+    row: &tree::Row,
+    dark: bool,
+) -> (Option<gpui_kit::assets::IconName>, Option<RowIcon>) {
+    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
     if row.note.is_some() {
         (None, None)
     } else if !row.entry.is_dir {
-        (None, Some(file_icon(&row.entry.path)))
+        let icon = file_icons::file_icon(&row.entry.name, dark);
+        (None, Some(icon.map_or(RowIcon::Kit(File), RowIcon::Asset)))
     } else if row.expanded {
         (Some(ChevronDown), Some(RowIcon::Kit(Folder)))
     } else {
@@ -1182,19 +1187,7 @@ fn tree_row_icons(row: &tree::Row) -> (Option<gpui_kit::assets::IconName>, Optio
 #[derive(Clone, Debug, PartialEq)]
 enum RowIcon {
     Kit(gpui_kit::assets::IconName),
-    Asset(&'static str),
-}
-
-/// Markdown files (`.md`) get the Markdown icon; other files the plain file icon.
-fn file_icon(path: &Path) -> RowIcon {
-    if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-    {
-        RowIcon::Asset(crate::app::assets::MARKDOWN_ICON)
-    } else {
-        RowIcon::Kit(gpui_kit::assets::IconName::File)
-    }
+    Asset(SharedString),
 }
 
 impl BrowseView {
@@ -1204,6 +1197,7 @@ impl BrowseView {
         };
         let rows = p.tree.rows();
         let selected = p.tree.selected.clone();
+        let dark = cx.theme().mode.is_dark();
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
@@ -1227,7 +1221,7 @@ impl BrowseView {
                     let path = row.entry.path.clone();
                     let is_dir = row.entry.is_dir;
                     let is_selected = selected.as_ref() == Some(&path);
-                    let (chevron, icon) = tree_row_icons(&row);
+                    let (chevron, icon) = tree_row_icons(&row, dark);
                     h_flex()
                         .id(("tree-row", ix))
                         .w_full()
@@ -2096,7 +2090,6 @@ mod tests {
         DocUri, NavReplyAction, RowIcon, nav_reply_action, released_uris, result_row_height,
         saved_active, tree_row_icons,
     };
-    use crate::app::assets::MARKDOWN_ICON;
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
     use gpui_kit::px;
     use std::path::PathBuf;
@@ -2115,13 +2108,19 @@ mod tests {
     }
 
     #[test]
-    fn markdown_files_show_the_markdown_icon() {
-        let markdown = (None, Some(RowIcon::Asset(MARKDOWN_ICON)));
-        assert_eq!(tree_row_icons(&file("README.md")), markdown);
-        assert_eq!(tree_row_icons(&file("NOTES.MD")), markdown);
-        for other in ["md", ".md", "page.mdx", "main.rs"] {
+    fn files_show_the_icon_of_their_extension() {
+        let asset = |p: &str| (None, Some(RowIcon::Asset(p.to_string().into())));
+        assert_eq!(
+            tree_row_icons(&file("README.md"), true),
+            asset("rad/icons/markdown.svg")
+        );
+        assert_eq!(
+            tree_row_icons(&file("Cargo.toml"), false),
+            asset("rad/icons/toml_light.svg")
+        );
+        for other in ["md", ".md", "Makefile"] {
             assert_eq!(
-                tree_row_icons(&file(other)),
+                tree_row_icons(&file(other), true),
                 (None, Some(RowIcon::Kit(File))),
                 "{other}"
             );
@@ -2171,19 +2170,19 @@ mod tests {
     #[test]
     fn folders_show_their_state_with_a_chevron_and_keep_one_icon() {
         assert_eq!(
-            tree_row_icons(&row(true, false, None)),
+            tree_row_icons(&row(true, false, None), true),
             (Some(ChevronRight), Some(RowIcon::Kit(Folder)))
         );
         assert_eq!(
-            tree_row_icons(&row(true, true, None)),
+            tree_row_icons(&row(true, true, None), true),
             (Some(ChevronDown), Some(RowIcon::Kit(Folder)))
         );
         assert_eq!(
-            tree_row_icons(&row(false, false, None)),
+            tree_row_icons(&row(false, false, None), true),
             (None, Some(RowIcon::Kit(File)))
         );
         assert_eq!(
-            tree_row_icons(&row(false, false, Some("Loading…"))),
+            tree_row_icons(&row(false, false, Some("Loading…")), true),
             (None, None)
         );
     }

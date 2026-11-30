@@ -75,4 +75,4 @@ Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions RAD implemen
 
 ## Licenses
 
-GPUI and GPUI Kit: Apache-2.0. `gpui-libghostty` and Ghostty: MIT. Lucide icons: ISC. Material Icon Theme (the Markdown icon): MIT. Tree-sitter and the grammars: MIT. The license of Zed application code is not inferred from GPUI's. See `THIRD_PARTY_NOTICES.md`.
+GPUI and GPUI Kit: Apache-2.0. `gpui-libghostty` and Ghostty: MIT. Lucide icons: ISC. Material Icon Theme (file icons): MIT. Tree-sitter and the grammars: MIT. The license of Zed application code is not inferred from GPUI's. See `THIRD_PARTY_NOTICES.md`.

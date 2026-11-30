@@ -5333,6 +5333,7 @@ dependencies = [
  "notify",
  "parking_lot",
  "regex",
+ "rust-embed",
  "serde",
  "serde_json",
  "smol",
