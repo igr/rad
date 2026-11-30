@@ -614,6 +614,32 @@ Not checked in the GUI: manual check #82.
 
 Not checked in the GUI: manual check #83.
 
+## Folder icon in the file tree (2026-11-30)
+
+- Folders in the Browse file tree show `assets/icons/folder.svg`, open or closed (the chevron shows the state). The file is the owner's: the folder shape of Material Icon Theme, in blue. Without the file, the tree uses the kit's folder icon.
+
+| Test | Proves |
+| --- | --- |
+| `folders_show_their_state_with_a_chevron_and_keep_one_icon` (changed) | Folders get `folder.svg` in dark and light themes, open and closed |
+
+Not checked in the GUI.
+
+## Smaller icon files (2026-11-30)
+
+- `assets/icons` went from 102 KB to 89 KB, with no visible change. The PNG files keep their pixels (checked byte for byte) without their metadata (EXIF without an orientation, and a Display P3 profile that GPUI does not apply), recompressed with the best PNG filter and zlib settings. `folder.svg` lost its editor wrapper; `kotlin.svg`, `claude.svg` and `typescript.svg` lost an unused namespace or `xml:space`; the four render the same as before (0 differing pixels). The other SVG files came minified from Material Icon Theme.
+
+## Select a session with ⌥1–⌥9 (2026-11-30)
+
+- In the Terminal view, ⌥1 to ⌥9 select the sessions of the Sessions list from the top (`SelectSession`). The keys are bound to the Terminal view's own key context (`RadTerminal`), so they work while the terminal or the list has the focus, and not in Browse or Review. The list and the numbers use one order (`by_open_project`: the open projects in their order, each project's sessions in start order). The terminal program no longer gets ⌥1–⌥9.
+- ⌘T stays as it was: Toggle Tree in Review, New Shell in the Terminal view and in Browse.
+
+| Test | Proves |
+| --- | --- |
+| `the_list_groups_sessions_by_open_project_and_alt_numbers_count_its_rows` | The list order; sessions of closed projects are not listed; a number past the end, and 0, select nothing |
+| `each_shortcut_reaches_its_action` (extended) | ⌥1–⌥9 in the Terminal view, with the terminal or the list focused, and not in Browse or Review; ⌘T in the Terminal view |
+
+Not checked in the GUI: manual check #84.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.

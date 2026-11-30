@@ -20,8 +20,8 @@ use gpui_libghostty::{
 };
 
 use super::launch::{LaunchSpec, terminal_command};
-use crate::app::RenameSession;
 use crate::app::assets::rad_icon;
+use crate::app::{RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT};
 use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
 use crate::projects::model::ProjectId;
@@ -254,6 +254,15 @@ impl TerminalPanel {
         self.sync_visibility(window, cx);
         self.focus_active(window, cx);
         cx.notify();
+    }
+
+    /// ⌥1–⌥9: selects session `number` of the Sessions list.
+    fn select_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.session.read(cx);
+        let open: Vec<ProjectId> = ws.store.open_projects().map(|p| p.id).collect();
+        if let Some(id) = numbered(&open, &self.sessions, |s| s.project_id, number).map(|s| s.id) {
+            self.select(id, window, cx);
+        }
     }
 
     /// Starts a session for `project`. `command == None` starts the built-in Terminal.
@@ -502,17 +511,11 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground),
             );
         }
-        for project in ws.store.open_projects() {
-            let mine: Vec<&TerminalSession> = self
-                .sessions
-                .iter()
-                .filter(|s| s.project_id == project.id)
-                .collect();
-            if mine.is_empty() {
-                continue;
-            }
+        let open: Vec<ProjectId> = ws.store.open_projects().map(|p| p.id).collect();
+        for (project, mine) in by_open_project(&open, &self.sessions, |s| s.project_id) {
+            let name = ws.store.project(project).map(|p| p.name.clone());
             col = col.child(
-                Label::new(project.name.clone())
+                Label::new(name.unwrap_or_default())
                     .text_xs()
                     .font_semibold()
                     .mt_1(),
@@ -570,6 +573,36 @@ impl TerminalPanel {
         }
         col
     }
+}
+
+/// The sessions as the Sessions list shows them: by open project, in the order of the open
+/// projects; each project's sessions in start order.
+fn by_open_project<'a, T>(
+    open: &[ProjectId],
+    sessions: &'a [T],
+    project_of: impl Fn(&T) -> ProjectId,
+) -> Vec<(ProjectId, Vec<&'a T>)> {
+    open.iter()
+        .map(|&p| {
+            let mine: Vec<&T> = sessions.iter().filter(|s| project_of(s) == p).collect();
+            (p, mine)
+        })
+        .filter(|(_, mine)| !mine.is_empty())
+        .collect()
+}
+
+/// Session `number` of the Sessions list, counted from 1.
+fn numbered<'a, T>(
+    open: &[ProjectId],
+    sessions: &'a [T],
+    project_of: impl Fn(&T) -> ProjectId,
+    number: usize,
+) -> Option<&'a T> {
+    let index = number.checked_sub(1)?;
+    by_open_project(open, sessions, project_of)
+        .into_iter()
+        .flat_map(|(_, mine)| mine)
+        .nth(index)
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
@@ -693,7 +726,11 @@ impl Render for TerminalPanel {
         let error = self.error.clone();
         h_flex()
             .size_full()
+            .key_context(TERMINAL_VIEW_CONTEXT)
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, a: &SelectSession, window, cx| {
+                this.select_number(a.number, window, cx)
+            }))
             .child(self.render_session_list(cx))
             .child(
                 v_flex()
@@ -723,5 +760,28 @@ impl Render for TerminalPanel {
                     })
                     .child(main),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{by_open_project, numbered};
+    use crate::projects::model::ProjectId;
+
+    #[test]
+    fn the_list_groups_sessions_by_open_project_and_alt_numbers_count_its_rows() {
+        let (a, b, closed) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
+        // (session, project), in start order.
+        let sessions = [(1, b), (2, a), (3, closed), (4, b)];
+        let groups: Vec<(ProjectId, Vec<i32>)> = by_open_project(&[a, b], &sessions, |s| s.1)
+            .into_iter()
+            .map(|(p, g)| (p, g.iter().map(|s| s.0).collect()))
+            .collect();
+        assert_eq!(groups, vec![(a, vec![2]), (b, vec![1, 4])]);
+        let number = |n| numbered(&[a, b], &sessions, |s| s.1, n).map(|s| s.0);
+        assert_eq!(
+            [number(1), number(2), number(3), number(4), number(0)],
+            [Some(2), Some(1), Some(4), None, None]
+        );
     }
 }

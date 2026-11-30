@@ -1205,10 +1205,17 @@ fn tree_row_icons(
     } else if !row.entry.is_dir {
         let icon = file_icons::file_icon(&row.entry.name, dark);
         (None, Some(icon.map_or(RowIcon::Kit(File), RowIcon::Asset)))
-    } else if row.expanded {
-        (Some(ChevronDown), Some(RowIcon::Kit(Folder)))
     } else {
-        (Some(ChevronRight), Some(RowIcon::Kit(Folder)))
+        let chevron = if row.expanded {
+            ChevronDown
+        } else {
+            ChevronRight
+        };
+        let folder = crate::app::assets::rad_icon("folder", dark);
+        (
+            Some(chevron),
+            Some(folder.map_or(RowIcon::Kit(Folder), RowIcon::Asset)),
+        )
     }
 }
 
@@ -2187,7 +2194,7 @@ mod tests {
         DocUri, NavReplyAction, RowIcon, copy_reference, nav_reply_action, released_uris,
         result_row_height, saved_active, tree_row_icons,
     };
-    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
+    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
     use gpui_kit::px;
     use std::path::PathBuf;
 
@@ -2287,14 +2294,17 @@ mod tests {
 
     #[test]
     fn folders_show_their_state_with_a_chevron_and_keep_one_icon() {
-        assert_eq!(
-            tree_row_icons(&row(true, false, None), true),
-            (Some(ChevronRight), Some(RowIcon::Kit(Folder)))
-        );
-        assert_eq!(
-            tree_row_icons(&row(true, true, None), true),
-            (Some(ChevronDown), Some(RowIcon::Kit(Folder)))
-        );
+        let folder = || Some(RowIcon::Asset("rad/icons/folder.svg".into()));
+        for dark in [true, false] {
+            assert_eq!(
+                tree_row_icons(&row(true, false, None), dark),
+                (Some(ChevronRight), folder())
+            );
+            assert_eq!(
+                tree_row_icons(&row(true, true, None), dark),
+                (Some(ChevronDown), folder())
+            );
+        }
         assert_eq!(
             tree_row_icons(&row(false, false, None), true),
             (None, Some(RowIcon::Kit(File)))

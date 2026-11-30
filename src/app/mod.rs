@@ -63,10 +63,20 @@ pub struct RenameSession {
     pub id: crate::terminal::panel::TerminalSessionId,
 }
 
+/// Terminal view: select session `number` of the Sessions list, counted from 1 (⌥1–⌥9).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct SelectSession {
+    pub number: usize,
+}
+
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
 /// The Review view, for its own shortcuts.
 pub const REVIEW_CONTEXT: &str = "RadReview";
+
+/// The Terminal view, for its own shortcuts.
+pub const TERMINAL_VIEW_CONTEXT: &str = "RadTerminal";
 
 /// Key context of the embedded terminal (set by the terminal component).
 pub const TERMINAL_CONTEXT: &str = "Terminal";
@@ -111,6 +121,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-[", GoBack, browse_input),
         KeyBinding::new("cmd-]", GoForward, browse_input),
     ]);
+    let numbers = [
+        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+    ];
+    bindings.extend(numbers.into_iter().zip(1..).map(|(key, number)| {
+        KeyBinding::new(key, SelectSession { number }, Some(TERMINAL_VIEW_CONTEXT))
+    }));
     bindings
 }
 
@@ -328,7 +344,13 @@ mod tests {
             found(key, names).is_some_and(|a| a.partial_eq(action))
         };
         let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"];
-        let terminal = ["Root", WINDOW_CONTEXT, TERMINAL_CONTEXT];
+        let terminal = [
+            "Root",
+            WINDOW_CONTEXT,
+            TERMINAL_VIEW_CONTEXT,
+            TERMINAL_CONTEXT,
+        ];
+        let terminal_view = ["Root", WINDOW_CONTEXT, TERMINAL_VIEW_CONTEXT];
         let review = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT];
         let anywhere: [(&'static str, &dyn Action); 6] = [
             ("cmd-1", &ShowBrowse),
@@ -338,7 +360,7 @@ mod tests {
             ("cmd-r", &Refresh),
             ("cmd-w", &CloseTab),
         ];
-        for names in [&editor[..], &terminal[..], &review[..]] {
+        for names in [&editor[..], &terminal[..], &terminal_view[..], &review[..]] {
             for (key, action) in anywhere {
                 assert!(does(key, names, action), "{key} in {names:?}");
             }
@@ -346,7 +368,29 @@ mod tests {
         // ⌘T: a new shell, except in Review, where it opens and closes the Tree.
         assert!(does("cmd-t", &editor, &NewShell));
         assert!(does("cmd-t", &terminal, &NewShell));
+        assert!(does("cmd-t", &terminal_view, &NewShell));
         assert!(does("cmd-t", &review, &ToggleTree));
+        // ⌥1–⌥9: a session of the list, in the Terminal view only.
+        let numbers = [
+            "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+        ];
+        for (key, number) in numbers.into_iter().zip(1..) {
+            for names in [&terminal[..], &terminal_view[..]] {
+                assert!(
+                    does(key, names, &SelectSession { number }),
+                    "{key} in {names:?}"
+                );
+            }
+            assert!(
+                found(key, &editor).is_none(),
+                "{key} is for the Terminal view"
+            );
+            assert!(
+                found(key, &review).is_none(),
+                "{key} is for the Terminal view"
+            );
+        }
+        assert!(found("alt-0", &terminal).is_none());
         let browse: [(&'static str, &dyn Action); 8] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-k", &QuickOpen),

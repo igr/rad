@@ -169,6 +169,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 83 | In a terminal of `branch` run `git init --bare ../remote.git && git remote add origin ../remote.git`; open Review, press ⌘T twice, then open the Tree; click Push; commit in the terminal and click Push again; run `git commit --amend -m changed`, click Push, then Force Push and Cancel, then Force Push and Force Push; in a second clone of `remote.git` push a commit to `feature`, then click Force Push and confirm; run `git checkout --detach` and click Push; press ⌘T in Browse and in Terminal | ⌘T closes and opens the Tree; the first push shows "Pushed feature to origin/feature." and `git status -sb` shows `origin/feature` as upstream; the second push sends the new commit; after the amend Push shows Git's "rejected" text in red, Cancel pushes nothing, Force Push shows "Force pushed feature to origin/feature."; while a push runs both buttons are off and the clicked one says "Pushing…" or "Force Pushing…"; the lease refuses the last Force Push with Git's "stale info" text; the detached HEAD shows "HEAD is detached: check out a branch to push it."; ⌘T opens a new shell in Browse and Terminal | Not run yet |
 
+## Select a session with ⌥1–⌥9 (added 2026-11-30, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 84 | Open `repo` and `branch`; start a Terminal in `branch`, then a Terminal and Claude in `repo`; in the Terminal view press ⌥1, ⌥2, ⌥3 and ⌥4; press ⌥1 in Browse's editor and in Review's commit message; press ⌘T in the Terminal view and in Review | ⌥1, ⌥2 and ⌥3 select the first, second and third row of the Sessions list (grouped by project, in the list's order); the selected session shows and gets the focus, and no character reaches the terminal; ⌥4 does nothing; ⌥1 does nothing in Browse and types its character in the commit message; ⌘T starts a new Terminal in the selected project in the Terminal view and opens or closes the Tree in Review | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
