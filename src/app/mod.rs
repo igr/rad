@@ -36,6 +36,7 @@ actions!(
         CopyReference,
         NewShell,
         ToggleOutline,
+        ToggleTree,
         ToggleProjects,
         ToggleDiffLayout,
         RestartLanguageServer,
@@ -64,6 +65,8 @@ pub struct RenameSession {
 
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
+/// The Review view, for its own shortcuts.
+pub const REVIEW_CONTEXT: &str = "RadReview";
 
 /// Key context of the embedded terminal (set by the terminal component).
 pub const TERMINAL_CONTEXT: &str = "Terminal";
@@ -90,6 +93,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-p", ToggleProjects, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-r", Refresh, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
+        // In Review ⌘T opens and closes the Tree instead.
+        KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-q", Quit, None),
         // Browse-only shortcuts, so they never take keys from a focused terminal.
@@ -165,6 +170,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),
+            MenuItem::action("Toggle Tree", ToggleTree),
             MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),
             MenuItem::action("Refresh", Refresh),
@@ -323,14 +329,13 @@ mod tests {
         };
         let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"];
         let terminal = ["Root", WINDOW_CONTEXT, TERMINAL_CONTEXT];
-        let review = ["Root", WINDOW_CONTEXT];
-        let anywhere: [(&'static str, &dyn Action); 7] = [
+        let review = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT];
+        let anywhere: [(&'static str, &dyn Action); 6] = [
             ("cmd-1", &ShowBrowse),
             ("cmd-2", &ShowReview),
             ("cmd-3", &ShowTerminal),
             ("cmd-p", &ToggleProjects),
             ("cmd-r", &Refresh),
-            ("cmd-t", &NewShell),
             ("cmd-w", &CloseTab),
         ];
         for names in [&editor[..], &terminal[..], &review[..]] {
@@ -338,6 +343,10 @@ mod tests {
                 assert!(does(key, names, action), "{key} in {names:?}");
             }
         }
+        // ⌘T: a new shell, except in Review, where it opens and closes the Tree.
+        assert!(does("cmd-t", &editor, &NewShell));
+        assert!(does("cmd-t", &terminal, &NewShell));
+        assert!(does("cmd-t", &review, &ToggleTree));
         let browse: [(&'static str, &dyn Action); 8] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-k", &QuickOpen),

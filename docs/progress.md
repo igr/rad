@@ -598,6 +598,22 @@ Not checked in the GUI: manual check #81.
 
 Not checked in the GUI: manual check #82.
 
+## Push from the Tree (2026-11-30)
+
+- ⌘T toggles the Tree while Review shows (key context `RadReview`; ⌘T stays New Shell elsewhere); View → Toggle Tree.
+- Push and Force Push under the Tree (`review::push::push`): `git push [--force-with-lease] [--set-upstream] <remote> HEAD:<branch>`. The upstream comes from `branch.<name>.remote` and `branch.<name>.merge`; a branch without one goes to `origin` under its own name with `--set-upstream`. Force Push asks first. One push at a time, in the background; the result (or Git's error) shows under the buttons. Nothing in the tree changes after a push: it shows only local branches and tags.
+- The "base" mark is an outlined badge in the text color (orange was hard to read on a light theme).
+
+| Test | Proves |
+| --- | --- |
+| `push_publishes_the_branch_and_sets_its_upstream` | A first push creates the remote branch and the upstream; a second push sends new commits; nothing new: "is up to date" |
+| `a_rewritten_branch_needs_force_push` | Push refuses a rewritten branch; Force Push replaces the remote branch |
+| `force_push_keeps_commits_it_has_not_seen` | Force Push refuses when the remote branch got a commit after the last fetch (`--force-with-lease`) |
+| `a_detached_head_or_a_missing_remote_is_refused` | Detached HEAD; no upstream and no `origin` |
+| `each_shortcut_reaches_its_action` (extended) | ⌘T is Toggle Tree in Review and New Shell elsewhere |
+
+Not checked in the GUI: manual check #83.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.

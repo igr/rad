@@ -29,8 +29,9 @@ use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
 use super::history::{self, CommitChanges, HISTORY_LIMIT, HistoryOutcome, TreeCommit, TreeLine};
 use super::message;
 use super::model::{Change, ChangeKind, changes};
+use super::push;
 use super::status::{BranchInfo, GitPath};
-use crate::app::ToggleDiffLayout;
+use crate::app::{REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
 use crate::config::CommitMessage;
@@ -326,6 +327,11 @@ pub struct ReviewView {
     tree_list: ListState,
     /// The commit the list shows instead of the mode's rows.
     shown_commit: Option<ShownCommit>,
+    /// The worktree that Push or Force Push (`true`) runs on.
+    pushing: Option<(PathBuf, bool)>,
+    /// The last push result per worktree.
+    push_results: HashMap<PathBuf, Result<String, String>>,
+    _push_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -383,6 +389,9 @@ impl ReviewView {
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
+            pushing: None,
+            push_results: HashMap::new(),
+            _push_task: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
@@ -1022,6 +1031,125 @@ impl ReviewView {
         self.leave_commit(cx);
         self.set_base(worktree, id, cx);
         self.set_mode(ReviewMode::BranchCommits, cx);
+    }
+
+    /// Pushes the branch of the Tree's worktree in the background. One push runs at a time.
+    fn push(&mut self, force: bool, cx: &mut Context<Self>) {
+        let Some(root) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+            return;
+        };
+        if self.pushing.is_some() {
+            return;
+        }
+        self.pushing = Some((root.clone(), force));
+        self.push_results.remove(&root);
+        let r = root.clone();
+        self._push_task = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let result = cx
+                    .background_spawn(
+                        async move { push::push(&r, force).map_err(|e| format!("{e:#}")) },
+                    )
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.pushing = None;
+                    this.push_results.insert(root, result);
+                    cx.notify();
+                });
+            }),
+        );
+        cx.notify();
+    }
+
+    /// Force Push replaces the remote branch: ask first.
+    fn confirm_force_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let weak = weak.clone();
+            alert
+                .title("Force Push?")
+                .description(
+                    "Force Push replaces the remote branch with this branch. Commits that are \
+                     only on the remote branch are lost. Git refuses the push when the remote \
+                     branch changed after your last fetch (--force-with-lease).",
+                )
+                .confirm()
+                .ok_text("Force Push")
+                .cancel_text("Cancel")
+                .on_ok(move |_, _, cx| {
+                    let _ = weak.update(cx, |this, cx| this.push(true, cx));
+                    true
+                })
+        });
+    }
+
+    /// Push and Force Push under the Tree, and the last result.
+    fn render_push_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let root = self.tree.as_ref()?.worktree.clone();
+        let theme = cx.theme();
+        let busy = self.pushing.is_some();
+        let running = self
+            .pushing
+            .as_ref()
+            .filter(|(r, _)| *r == root)
+            .map(|(_, force)| *force);
+        let result = self.push_results.get(&root).map(|r| match r {
+            Ok(text) => Label::new(text.clone()).text_color(theme.muted_foreground),
+            Err(text) => Label::new(text.clone()).text_color(theme.danger),
+        });
+        Some(
+            v_flex()
+                .gap_1()
+                .p_2()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .justify_end()
+                        .child(
+                            Button::new("force-push")
+                                .small()
+                                .ghost()
+                                .label(if running == Some(true) {
+                                    "Force Pushing…"
+                                } else {
+                                    "Force Push"
+                                })
+                                .tooltip(
+                                    "Replace the remote branch with this one (--force-with-lease)",
+                                )
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.confirm_force_push(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("push")
+                                .small()
+                                .primary()
+                                .label(if running == Some(false) {
+                                    "Pushing…"
+                                } else {
+                                    "Push"
+                                })
+                                .tooltip("Push the branch to its upstream, or to origin")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
+                        ),
+                )
+                // Limited in height, so a long hook or Git message cannot push the buttons away.
+                .when_some(result, |v, l| {
+                    v.child(
+                        div()
+                            .id("push-result")
+                            .max_h(px(64.))
+                            .overflow_y_scroll()
+                            .child(l.text_xs()),
+                    )
+                })
+                .into_any_element(),
+        )
     }
 
     /// Opens the picked line in Browse. Index and HEAD sides open read-only snapshots, so an
@@ -1821,12 +1949,18 @@ impl ReviewView {
                 )
                 .children(badges.into_iter().take(3).map(|b| badge(b.name, b.tag)))
                 .when(more, |h| h.child(badge("…".into(), true)))
+                // An outlined badge in the text color: readable on light and dark themes.
                 .when(is_base, |h| {
                     h.child(
-                        Label::new("base")
+                        div()
+                            .flex_none()
+                            .px_1()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(theme.muted_foreground)
                             .text_xs()
-                            .text_color(theme.warning)
-                            .flex_none(),
+                            .text_color(theme.foreground)
+                            .child("base"),
                     )
                 })
                 .child(div().flex_1().min_w_0())
@@ -2053,19 +2187,22 @@ impl Render for ReviewView {
                     .size_range(px(220.)..px(700.))
                     .fixed()
                     .child(
-                        div()
+                        v_flex()
                             .size_full()
                             .bg(crate::config::colors(cx).panel_background)
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(self.render_tree(cx)),
+                            .child(div().flex_1().min_h_0().child(self.render_tree(cx)))
+                            .children(self.render_push_bar(cx)),
                     ),
             );
         }
         v_flex()
             .size_full()
             .track_focus(&self.focus)
+            .key_context(REVIEW_CONTEXT)
             .on_action(cx.listener(Self::toggle_layout))
+            .on_action(cx.listener(|this, _: &ToggleTree, _, cx| this.toggle_tree(cx)))
             .on_action(cx.listener(|this, a: &UseAsBase, _, cx| {
                 this.use_as_base(a.worktree.clone(), a.id.clone(), cx)
             }))
@@ -2088,7 +2225,7 @@ impl Render for ReviewView {
                             .label("Tree")
                             .when(tree_open, |b| b.primary())
                             .when(!tree_open, |b| b.ghost())
-                            .tooltip("Show the commit history")
+                            .tooltip("Show the commit history (⌘T)")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
                     )
                     .child(

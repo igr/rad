@@ -5,5 +5,6 @@ pub mod git;
 pub mod history;
 pub mod message;
 pub mod model;
+pub mod push;
 pub mod status;
 pub mod view;
