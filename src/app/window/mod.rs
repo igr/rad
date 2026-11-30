@@ -431,6 +431,25 @@ impl RadWindow {
     }
 
     /// A dialog with one name field; `on_ok` gets the name as typed.
+    /// About RAD: the app icon and what the name stands for.
+    fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        open_dialog(
+            &self.terminal,
+            |dialog, _, _| {
+                dialog.w(px(300.)).child(
+                    v_flex()
+                        .items_center()
+                        .gap_3()
+                        .py_4()
+                        .child(img(super::assets::APP_ICON).size(px(96.)))
+                        .child(Label::new("Read Ask Decide").text_lg()),
+                )
+            },
+            window,
+            cx,
+        );
+    }
+
     fn open_name_dialog(
         &mut self,
         title: &'static str,
@@ -800,15 +819,7 @@ impl Render for RadWindow {
                         .update(cx, |b, cx| b.find_in_project(window, cx));
                 }))
             })
-            .on_action(cx.listener(|_, _: &About, window, cx| {
-                window.push_notification(
-                    format!(
-                        "RAD {} — a native GPUI app for browsing, terminals and review.",
-                        env!("CARGO_PKG_VERSION")
-                    ),
-                    cx,
-                );
-            }))
+            .on_action(cx.listener(|this, _: &About, window, cx| this.show_about(window, cx)))
             .child(self.render_title_bar(cx))
             .child(div().flex_1().min_h_0().child(main))
     }

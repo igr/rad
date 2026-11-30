@@ -526,6 +526,16 @@ Not checked in the GUI yet: the fixes for #31, #32, #36, #45, #50, #55, #61, #71
 
 Not checked in the GUI.
 
+## About dialog (2026-11-30)
+
+- RAD → About RAD opens a dialog with the app icon and "Read Ask Decide" (before: a note with the version and a description). The icon is a 192 px copy of `assets/rad-icon.png`, `assets/icons/app-icon.png` (43 KB, embedded).
+
+| Test | Proves |
+| --- | --- |
+| `the_about_dialog_icon_is_a_small_png` | The icon file is served |
+
+Not checked in the GUI.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.

@@ -51,6 +51,9 @@ pub struct RadIcons;
 
 pub const RAD_ICONS: &str = "rad/icons/";
 
+/// The app icon at 192 px (from `assets/rad-icon.png`), for the About dialog.
+pub const APP_ICON: &str = "rad/icons/app-icon.png";
+
 /// Kit component icons, the extra Lucide icons RAD uses, and RAD's own icons.
 pub struct AppAssets;
 
@@ -95,5 +98,12 @@ mod tests {
             AppAssets.load("rad/icons/no-such.svg"),
             Ok(Some(_))
         ));
+    }
+
+    #[test]
+    fn the_about_dialog_icon_is_a_small_png() {
+        let bytes = AppAssets.load(APP_ICON).unwrap().unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+        assert!(bytes.len() < 200 * 1024, "{} bytes", bytes.len());
     }
 }
