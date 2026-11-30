@@ -1,0 +1,417 @@
+//! Review's Tree: Git's text graph of HEAD and the local branches, and one commit's files.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail};
+
+use super::branch;
+use super::git::{self, Category, os};
+use super::model::Change;
+
+/// Commits the Tree shows at most.
+pub const HISTORY_LIMIT: usize = 500;
+
+/// Starts each field of a commit's first line in the `git log` output.
+const FIELD: char = '\x1f';
+/// Starts the subject on a commit's second line.
+const SUBJECT: char = '\x1e';
+/// Two lines per commit, so Git draws the lanes of the second line too.
+const FORMAT: &str = "--format=%x1f%H%x1f%h%x1f%D%x1f%an%x1f%ar%n%x1e%s";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeCommit {
+    pub id: String,
+    pub short: String,
+    /// Branch and tag names, as `git log` shows them (`HEAD -> feature, main`).
+    pub refs: String,
+    pub subject: String,
+    pub author: String,
+    /// Relative date, such as "2 days ago".
+    pub when: String,
+}
+
+/// One item of the text graph: a commit on two lines, or a line with only graph characters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TreeLine {
+    pub graph: String,
+    /// The graph characters of a commit's second line (the lanes that go on).
+    pub graph2: String,
+    pub commit: Option<TreeCommit>,
+}
+
+/// A ref name shown as a badge in the Tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Badge {
+    pub name: String,
+    /// A tag, not a branch or HEAD.
+    pub tag: bool,
+}
+
+/// The badges of a commit's ref names, such as `HEAD -> feature, main, tag: v1`.
+pub fn ref_badges(refs: &str) -> Vec<Badge> {
+    let mut badges = Vec::new();
+    for part in refs.split(", ").filter(|p| !p.is_empty()) {
+        let badge = |name: &str, tag| Badge {
+            name: name.to_string(),
+            tag,
+        };
+        if let Some(branch) = part.strip_prefix("HEAD -> ") {
+            badges.push(badge("HEAD", false));
+            badges.push(badge(branch, false));
+        } else if let Some(tag) = part.strip_prefix("tag: ") {
+            badges.push(badge(tag, true));
+        } else {
+            badges.push(badge(part, false));
+        }
+    }
+    badges
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct History {
+    pub lines: Arc<[TreeLine]>,
+    /// More commits than the limit exist.
+    pub cut: bool,
+    /// The commit that Branch commits compares against, when there is a base.
+    pub base_mark: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum HistoryOutcome {
+    Ready(History),
+    /// No tree, with the reason to show instead.
+    Note(String),
+}
+
+/// Splits the `git log --graph` output into items: a commit's two lines become one item. Keeps
+/// the first `limit` commits; the flag is true when more followed.
+pub fn parse_history(text: &str, limit: usize) -> (Vec<TreeLine>, bool) {
+    let mut lines = Vec::new();
+    let mut commits = 0;
+    let mut input = text.lines().peekable();
+    while let Some(line) = input.next() {
+        let Some((graph, fields)) = line.split_once(FIELD) else {
+            if commits < limit {
+                lines.push(TreeLine {
+                    graph: line.to_string(),
+                    graph2: String::new(),
+                    commit: None,
+                });
+            }
+            continue;
+        };
+        if commits == limit {
+            return (lines, true);
+        }
+        let mut field = fields.split(FIELD).map(str::to_string);
+        let mut next = move || field.next().unwrap_or_default();
+        let (id, short, refs, author, when) = (next(), next(), next(), next(), next());
+        let second = input
+            .peek()
+            .and_then(|l| l.split_once(SUBJECT))
+            .map(|(graph, subject)| (graph.to_string(), subject.to_string()));
+        if second.is_some() {
+            input.next();
+        }
+        let (graph2, subject) = second.unwrap_or_default();
+        commits += 1;
+        lines.push(TreeLine {
+            graph: graph.to_string(),
+            graph2,
+            commit: Some(TreeCommit {
+                id,
+                short,
+                refs,
+                subject,
+                author,
+                when,
+            }),
+        });
+    }
+    (lines, false)
+}
+
+/// One commit's changed files, against its first parent.
+pub struct CommitChanges {
+    /// The first parent, or the empty tree for a root commit.
+    pub parent: String,
+    pub changes: Arc<[Change]>,
+}
+
+/// The files that `commit` changed against its first parent (a root commit: against the empty
+/// tree), as [`Category::Commit`] rows. A row's patch is `branch::branch_patch` between
+/// `parent` and `commit`.
+pub fn commit_changes(worktree: &Path, commit: &str) -> Result<CommitChanges> {
+    let first_parent = format!("{commit}^1");
+    let parent = match branch::resolve(worktree, &first_parent)? {
+        Some(id) => id,
+        None => {
+            let args = [os("hash-object"), os("-t"), os("tree"), os("--stdin")];
+            git::run(worktree, &args, 4096)?.ok()?.text()
+        }
+    };
+    let args = [
+        os("diff"),
+        os("--raw"),
+        os("-z"),
+        os("--no-abbrev"),
+        os("--find-renames"),
+        os("--ignore-submodules=none"),
+        OsStr::new(&parent),
+        OsStr::new(commit),
+    ];
+    let out = git::run(worktree, &args, 64 * 1024 * 1024)?
+        .ok()
+        .context("git diff failed")?;
+    if out.truncated {
+        bail!("git diff output exceeded 64 MB");
+    }
+    let mut changes = branch::parse_raw(&out.stdout)?;
+    for change in &mut changes {
+        change.category = Category::Commit;
+    }
+    Ok(CommitChanges {
+        parent,
+        changes: changes.into(),
+    })
+}
+
+/// The text graph of HEAD and the local branches, newest first, at most `limit` commits.
+pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result<HistoryOutcome> {
+    if branch::resolve(worktree, "HEAD")?.is_none() {
+        return Ok(HistoryOutcome::Note("No commits yet.".into()));
+    }
+    let count = format!("-n{}", limit + 1);
+    let args = [
+        os("log"),
+        os("--graph"),
+        os("--date-order"),
+        os("--no-color"),
+        os("--no-show-signature"),
+        // Ref names: HEAD, local branches and tags, short, whatever log.decorate says.
+        os("--decorate=short"),
+        os("--decorate-refs=HEAD"),
+        os("--decorate-refs=refs/heads/"),
+        os("--decorate-refs=refs/tags/"),
+        OsStr::new(&count),
+        os(FORMAT),
+        os("HEAD"),
+        os("--branches"),
+        os("--"),
+    ];
+    let out = git::run(worktree, &args, 16 * 1024 * 1024)?.ok()?;
+    let (lines, cut) = parse_history(&String::from_utf8_lossy(&out.stdout), limit);
+    let base_mark = branch::find_merge_base(worktree, base)?
+        .ok()
+        .map(|found| found.merge_base);
+    Ok(HistoryOutcome::Ready(History {
+        lines: lines.into(),
+        cut,
+        base_mark,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::review::git::tests::make_fixture;
+
+    /// Git's id of the empty tree (SHA-1 repositories).
+    const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+    /// Two lines per commit, as Git prints them with `--graph`: the fields, then the subject
+    /// under the lanes that go on.
+    const LOG: &str = "* \x1fAAA\x1faaa\x1fHEAD -> feature\x1fAnn\x1f2 days ago\n\
+| \x1eAdd x\n\
+| * \x1fBBB\x1fbbb\x1fmain\x1fBo\x1f3 days ago\n\
+| | \x1eFix: a, b\n\
+|/\n\
+* \x1fCCC\x1fccc\x1f\x1fCy\x1f4 days ago\n  \x1eInitial\n";
+
+    #[test]
+    fn the_text_graph_splits_into_lines_and_commits() {
+        let (lines, cut) = parse_history(LOG, 10);
+        assert!(!cut);
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            (lines[0].graph.as_str(), lines[0].graph2.as_str()),
+            ("* ", "| ")
+        );
+        let first = lines[0].commit.as_ref().unwrap();
+        assert_eq!(
+            (first.id.as_str(), first.short.as_str(), first.refs.as_str()),
+            ("AAA", "aaa", "HEAD -> feature")
+        );
+        assert_eq!(
+            (first.subject.as_str(), first.author.as_str()),
+            ("Add x", "Ann")
+        );
+        assert_eq!(first.when, "2 days ago");
+        assert_eq!(lines[1].graph2, "| | ");
+        assert_eq!(lines[1].commit.as_ref().unwrap().subject, "Fix: a, b");
+        assert_eq!(
+            lines[2],
+            TreeLine {
+                graph: "|/".into(),
+                graph2: String::new(),
+                commit: None
+            }
+        );
+        assert_eq!(
+            (
+                lines[3].graph2.as_str(),
+                lines[3].commit.as_ref().unwrap().subject.as_str()
+            ),
+            ("  ", "Initial")
+        );
+        assert_eq!(lines[3].commit.as_ref().unwrap().refs, "");
+    }
+
+    #[test]
+    fn the_text_graph_stops_after_the_limit() {
+        let (lines, cut) = parse_history(LOG, 2);
+        assert!(cut);
+        let shorts: Vec<&str> = lines
+            .iter()
+            .filter_map(|l| l.commit.as_ref().map(|c| c.short.as_str()))
+            .collect();
+        assert_eq!(shorts, ["aaa", "bbb"]);
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn a_commit_shows_its_files_against_its_parent() {
+        use crate::review::git::Category;
+        use crate::review::model::ChangeKind;
+        let (_dir, fx) = make_fixture();
+        let root = fx.join("branch");
+        let id = |rev: &str| branch::resolve(&root, rev).unwrap().unwrap();
+        let rows = |c: &CommitChanges| {
+            assert!(c.changes.iter().all(|ch| ch.category == Category::Commit));
+            let mut rows: Vec<(String, ChangeKind)> = c
+                .changes
+                .iter()
+                .map(|ch| (ch.path.display(), ch.kind.clone()))
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        let feature_1 = commit_changes(&root, &id("HEAD~1")).unwrap();
+        assert_eq!(feature_1.parent, id("main~1"));
+        assert_eq!(
+            rows(&feature_1),
+            [
+                ("added.txt".to_string(), ChangeKind::Added),
+                ("change.txt".to_string(), ChangeKind::Modified),
+                ("delete-me.txt".to_string(), ChangeKind::Deleted),
+                (
+                    "renamed.txt".to_string(),
+                    ChangeKind::Renamed { score: 100 }
+                ),
+            ]
+        );
+        let renamed = feature_1
+            .changes
+            .iter()
+            .find(|c| c.path.display() == "renamed.txt");
+        assert_eq!(
+            renamed
+                .and_then(|c| c.orig_path.as_ref())
+                .map(|p| p.display()),
+            Some("rename-me.txt".to_string())
+        );
+        let root_commit = commit_changes(&root, &id("main~1")).unwrap();
+        assert_eq!(root_commit.parent, EMPTY_TREE);
+        assert!(
+            rows(&root_commit)
+                .iter()
+                .all(|(_, kind)| *kind == ChangeKind::Added)
+        );
+        assert_eq!(rows(&root_commit).len(), 4);
+    }
+
+    #[test]
+    fn ref_names_become_badges() {
+        let badge = |name: &str, tag| Badge {
+            name: name.into(),
+            tag,
+        };
+        assert_eq!(
+            ref_badges("HEAD -> feature, main, tag: v1"),
+            [
+                badge("HEAD", false),
+                badge("feature", false),
+                badge("main", false),
+                badge("v1", true)
+            ]
+        );
+        assert_eq!(ref_badges("HEAD"), [badge("HEAD", false)]);
+        assert!(ref_badges("").is_empty());
+    }
+
+    #[test]
+    fn the_history_of_the_branch_fixture_shows_the_split() {
+        let (_dir, fx) = make_fixture();
+        // A remote-tracking ref must not show among the ref names.
+        let branch_dir = fx.join("branch");
+        let main = branch::resolve(&branch_dir, "main").unwrap().unwrap();
+        let out = std::process::Command::new("git")
+            .args(["update-ref", "refs/remotes/origin/main", &main])
+            .current_dir(&branch_dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let HistoryOutcome::Ready(history) = load_history(&fx.join("branch"), None, 500).unwrap()
+        else {
+            panic!("no history");
+        };
+        assert!(!history.cut);
+        let subjects: Vec<&str> = history
+            .lines
+            .iter()
+            .filter_map(|l| l.commit.as_ref().map(|c| c.subject.as_str()))
+            .collect();
+        let mut sorted = subjects.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["base", "feature 1", "feature 2", "main moves on"]);
+        assert_eq!(subjects.last(), Some(&"base"));
+        let refs = |s: &str| {
+            history
+                .lines
+                .iter()
+                .filter_map(|l| l.commit.as_ref())
+                .find(|c| c.subject == s)
+                .map(|c| c.refs.clone())
+                .unwrap()
+        };
+        assert!(
+            refs("feature 2").contains("HEAD -> feature"),
+            "{}",
+            refs("feature 2")
+        );
+        assert_eq!(
+            refs("main moves on"),
+            "main",
+            "short local names, no remote refs"
+        );
+        // Git draws the split on a commit's second line, or on a line of its own.
+        assert!(
+            history
+                .lines
+                .iter()
+                .any(|l| l.graph.contains('/') || l.graph2.contains('/')),
+            "the split shows"
+        );
+        let base = crate::review::branch::resolve(&fx.join("branch"), "main~1").unwrap();
+        assert_eq!(
+            history.base_mark, base,
+            "the base mark is the merge base with main"
+        );
+        assert!(matches!(
+            load_history(&fx.join("unborn"), None, 500).unwrap(),
+            HistoryOutcome::Note(n) if n == "No commits yet."
+        ));
+    }
+}

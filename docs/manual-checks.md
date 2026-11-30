@@ -157,6 +157,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 81 | Look at the open projects of the test workspace; in a terminal of `repo` run `git switch -c try` and then `git checkout --detach`; open About RAD | Rows read `git · main` (repo), `in repo · main` (repo/src), `linked worktree · repo-linked · feature`, `git · feature` (branch); after the switch `repo` shows `git · try` within a second, after the detach a 7-character commit id, with no refresh; About says "Read · Ask · Decide" | Not run yet |
 
+## Review Tree (added 2026-11-30, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 82 | Select `branch`, open Review and click Tree; click `feature 1`; click its files; Open in Browse; right-click `feature 1` → Use as Base, then `main moves on` → Use as Base; right-click a commit → Copy Commit Id and paste it in a terminal; close the Tree while a commit is shown; quit and reopen; select `unborn` and `plain folder`; commit in a terminal while the tree is open; `git checkout --detach` in a terminal | The panel shows the text graph with the split; each commit on two lines (author, badges `HEAD` `feature` / `main`, date on the right; short id and subject), with "base" on `base`; `feature 1` lists change.txt, added.txt, renamed.txt and delete-me.txt with Parent → Commit diffs and no checkboxes or commit box, and no mode button is filled; Open in Browse opens the commit's file read-only; Use as Base on `feature 1` fills Branch commits with 1 commit since its short id and moves "base" to `feature 1`, on `main moves on` the mark goes back to `base` (the split point); closing the Tree goes back to the mode's list; ref names show only local branches and tags; a long row keeps part of its subject; the full id is pasted; the tree, its width and the base stay after the restart; `unborn` shows "No commits yet.", `plain folder` "The selected project is not in a Git worktree."; the new commit appears without Refresh; a detached HEAD shows `HEAD` without a branch | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

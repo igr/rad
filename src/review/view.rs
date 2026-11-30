@@ -15,6 +15,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
     label::Label,
+    native_menu::NativeMenu,
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
@@ -25,6 +26,7 @@ use super::branch::{self, BranchOutcome};
 use super::checks::{Checks, checkable};
 use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
+use super::history::{self, CommitChanges, HISTORY_LIMIT, HistoryOutcome, TreeCommit, TreeLine};
 use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::status::{BranchInfo, GitPath};
@@ -40,6 +42,52 @@ enum Load<T> {
     Loading,
     Ready(T),
     Failed(String),
+}
+
+/// Review's Tree: the history of the shown worktree.
+struct TreeState {
+    worktree: PathBuf,
+    history: Load<HistoryOutcome>,
+    /// A read is running; `again` asks for one more after it (a rebase or fetch changes the Git
+    /// folders many times).
+    reading: bool,
+    again: bool,
+    _task: Option<Task<()>>,
+}
+
+/// The commit the list shows after a click in the Tree.
+struct ShownCommit {
+    worktree: PathBuf,
+    id: String,
+    /// Short id and subject.
+    title: String,
+    changes: Load<CommitChanges>,
+    _task: Option<Task<()>>,
+}
+
+impl ShownCommit {
+    /// The parent and the commit, for a row's patch.
+    fn range(&self) -> Option<(String, String)> {
+        match &self.changes {
+            Load::Ready(c) => Some((c.parent.clone(), self.id.clone())),
+            _ => None,
+        }
+    }
+}
+
+/// Tree menu: Branch commits compares against this commit from now on.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct UseAsBase {
+    worktree: PathBuf,
+    id: String,
+}
+
+/// Tree menu: copies the full commit id.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct CopyCommitId {
+    id: String,
 }
 
 struct WorktreeReview {
@@ -88,6 +136,12 @@ fn is_branch(category: Category) -> bool {
     category == Category::BranchCommits
 }
 
+/// Rows of a comparison between two commits (Branch commits, a commit of the Tree): their patch
+/// needs the two ids.
+fn two_commits(category: Category) -> bool {
+    matches!(category, Category::BranchCommits | Category::Commit)
+}
+
 /// The first `n` lines of a Git message, then "…" when there are more.
 fn first_lines(text: &str, n: usize) -> String {
     let mut lines = text.lines();
@@ -118,6 +172,9 @@ fn generate_tooltip(configured: bool, some_checked: bool) -> Option<&'static str
 }
 
 fn commits_since(n: usize, base: &str) -> String {
+    // A full commit id (from Use as Base) reads better short.
+    let full_id = base.len() >= 40 && base.bytes().all(|b| b.is_ascii_hexdigit());
+    let base = if full_id { &base[..7] } else { base };
     format!("{n} commit{} since {base}", if n == 1 { "" } else { "s" })
 }
 
@@ -141,6 +198,8 @@ enum Tone {
 
 #[derive(Clone)]
 enum Row {
+    /// The short id and subject of the commit the list shows.
+    CommitTitle { text: String },
     Worktree {
         name: String,
         linked: bool,
@@ -200,6 +259,7 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
         DiffSide::Modified => match change.category {
             Category::Staged => snapshot(GitRev::Index, &change.path, &change.new_blob),
             Category::BranchCommits => snapshot(GitRev::Head, &change.path, &change.new_blob),
+            Category::Commit => snapshot(GitRev::Commit, &change.path, &change.new_blob),
             Category::Unstaged | Category::Untracked | Category::Conflicted => {
                 Some(DocUri::File(worktree.join(change.path.as_path())))
             }
@@ -208,6 +268,7 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
             let rev = match change.category {
                 Category::Staged => GitRev::Head,
                 Category::BranchCommits => GitRev::Base,
+                Category::Commit => GitRev::Parent,
                 Category::Unstaged | Category::Untracked | Category::Conflicted => GitRev::Index,
             };
             let path = change.orig_path.as_ref().unwrap_or(&change.path);
@@ -259,6 +320,12 @@ pub struct ReviewView {
     /// The worktree whose commit message the `commit_message` command is writing.
     generating: Option<PathBuf>,
     _generate_task: Option<Task<()>>,
+    /// The Tree, while it is open.
+    tree: Option<TreeState>,
+    /// The Tree's rows: a commit takes two lines, a graph-only line one.
+    tree_list: ListState,
+    /// The commit the list shows instead of the mode's rows.
+    shown_commit: Option<ShownCommit>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -313,6 +380,9 @@ impl ReviewView {
             _write_task: None,
             generating: None,
             _generate_task: None,
+            tree: None,
+            tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
+            shown_commit: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
@@ -341,8 +411,19 @@ impl ReviewView {
                     })
                     .map(|w| w.info.root.clone())
                     .collect();
+                // A commit, a checkout or a fetch changes the Git folders: read the tree again.
+                let tree_changed = self.tree.as_ref().is_some_and(|t| {
+                    self.worktrees.iter().any(|w| {
+                        w.info.root == t.worktree
+                            && (change.touches(&w.info.git_dir)
+                                || change.touches(&w.info.common_dir))
+                    })
+                });
                 for root in touched {
                     self.refresh(&root, cx);
+                }
+                if tree_changed {
+                    self.load_tree(cx);
                 }
             }
             SessionEvent::RefreshRequested => self.refresh_all(cx),
@@ -356,6 +437,7 @@ impl ReviewView {
                 {
                     self.clear_selection(cx);
                 }
+                self.sync_tree(cx);
                 cx.notify();
             }
             SessionEvent::Notice(_) => {}
@@ -411,6 +493,7 @@ impl ReviewView {
         for root in new_ones {
             self.refresh(&root, cx);
         }
+        self.sync_tree(cx);
         cx.notify();
     }
 
@@ -418,6 +501,9 @@ impl ReviewView {
         let roots: Vec<PathBuf> = self.worktrees.iter().map(|w| w.info.root.clone()).collect();
         for root in roots {
             self.refresh(&root, cx);
+        }
+        if self.tree.is_some() {
+            self.load_tree(cx);
         }
     }
 
@@ -486,7 +572,11 @@ impl ReviewView {
 
     /// After a status refresh: keep the selection when it still exists, reload its patch.
     fn revalidate_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(sel) = self.selection.clone() else {
+        let Some(sel) = self
+            .selection
+            .clone()
+            .filter(|s| s.category != Category::Commit)
+        else {
             return;
         };
         let Some(w) = self.worktrees.iter().find(|w| w.info.root == sel.worktree) else {
@@ -571,18 +661,21 @@ impl ReviewView {
             self.preview = Preview::Loading;
         }
         let worktree = sel.worktree.clone();
-        let range = self
-            .worktrees
-            .iter()
-            .find(|w| w.info.root == sel.worktree)
-            .and_then(WorktreeReview::branch_range);
+        let range = if change.category == Category::Commit {
+            self.shown_commit.as_ref().and_then(ShownCommit::range)
+        } else {
+            self.worktrees
+                .iter()
+                .find(|w| w.info.root == sel.worktree)
+                .and_then(WorktreeReview::branch_range)
+        };
         self._preview_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let c = change.clone();
                 // Git and parsing both run off the UI thread.
                 let loaded = cx
                     .background_spawn(async move {
-                        let patch = match (is_branch(c.category), &range) {
+                        let patch = match (two_commits(c.category), &range) {
                             (false, _) => git::patch(
                                 &worktree,
                                 c.category,
@@ -758,7 +851,177 @@ impl ReviewView {
             w.branch = Load::Loading;
             self.refresh(&worktree, cx);
         }
+        // The base mark of the tree follows the base.
+        if self.tree.as_ref().is_some_and(|t| t.worktree == worktree) {
+            self.load_tree(cx);
+        }
         cx.notify();
+    }
+
+    /// The worktree of the selected project, which Review shows.
+    fn shown_worktree(&self, cx: &App) -> Option<PathBuf> {
+        let selected = self.session.read(cx).selected_project();
+        self.worktrees
+            .iter()
+            .find(|w| w.shown_for(selected))
+            .map(|w| w.info.root.clone())
+    }
+
+    /// Opens or closes the Tree.
+    fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        self.session.update(cx, |s, cx| {
+            s.store.ui.review_tree = !s.store.ui.review_tree;
+            s.mark_dirty(cx);
+        });
+        // Closing the Tree goes back to the mode's list.
+        if !self.session.read(cx).store.ui.review_tree {
+            self.leave_commit(cx);
+        }
+        self.load_tree(cx);
+        cx.notify();
+    }
+
+    /// Reads the history of the shown worktree while the Tree is open. The old tree of the same
+    /// worktree stays on screen until the new one is read.
+    fn load_tree(&mut self, cx: &mut Context<Self>) {
+        let open = self.session.read(cx).store.ui.review_tree;
+        let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
+            self.tree = None;
+            return;
+        };
+        if let Some(t) = self
+            .tree
+            .as_mut()
+            .filter(|t| t.worktree == root && t.reading)
+        {
+            t.again = true;
+            return;
+        }
+        let base = self
+            .session
+            .read(cx)
+            .store
+            .ui
+            .review_base
+            .get(&root)
+            .cloned();
+        let history = match self.tree.take() {
+            Some(t) if t.worktree == root => t.history,
+            _ => {
+                self.tree_list.reset(0);
+                Load::Loading
+            }
+        };
+        let (r, w) = (root.clone(), root.clone());
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let read = cx
+                .background_spawn(async move {
+                    history::load_history(&r, base.as_deref(), HISTORY_LIMIT)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(t) = this.tree.as_mut().filter(|t| t.worktree == w) {
+                    t.history = match read {
+                        Ok(outcome) => Load::Ready(outcome),
+                        Err(e) => Load::Failed(format!("{e:#}")),
+                    };
+                    let rows = match &t.history {
+                        Load::Ready(HistoryOutcome::Ready(h)) => h.lines.len() + usize::from(h.cut),
+                        _ => 0,
+                    };
+                    let old = this.tree_list.item_count();
+                    this.tree_list.splice(0..old, rows);
+                    t.reading = false;
+                    let again = std::mem::take(&mut t.again);
+                    cx.notify();
+                    if again {
+                        this.load_tree(cx);
+                    }
+                }
+            });
+        });
+        self.tree = Some(TreeState {
+            worktree: root,
+            history,
+            reading: true,
+            again: false,
+            _task: Some(task),
+        });
+        cx.notify();
+    }
+
+    /// The tree follows the shown worktree; a shown commit of another worktree goes away.
+    fn sync_tree(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_worktree(cx);
+        if self
+            .shown_commit
+            .as_ref()
+            .is_some_and(|c| Some(&c.worktree) != shown.as_ref())
+        {
+            self.leave_commit(cx);
+        }
+        let open = self.session.read(cx).store.ui.review_tree;
+        let current = self.tree.as_ref().map(|t| &t.worktree);
+        if (open && current != shown.as_ref()) || (!open && self.tree.is_some()) {
+            self.load_tree(cx);
+        }
+    }
+
+    /// Shows one commit's files in the list (a click in the Tree).
+    fn show_commit(&mut self, worktree: PathBuf, commit: TreeCommit, cx: &mut Context<Self>) {
+        if self
+            .shown_commit
+            .as_ref()
+            .is_some_and(|c| c.id == commit.id)
+        {
+            return;
+        }
+        self.clear_selection(cx);
+        let (root, id) = (worktree.clone(), commit.id.clone());
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let (r, i) = (root.clone(), id.clone());
+            let read = cx
+                .background_spawn(async move { history::commit_changes(&r, &i) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(c) = this.shown_commit.as_mut().filter(|c| c.id == id) {
+                    c.changes = match read {
+                        Ok(changes) => Load::Ready(changes),
+                        Err(e) => Load::Failed(format!("{e:#}")),
+                    };
+                    cx.notify();
+                }
+            });
+        });
+        self.shown_commit = Some(ShownCommit {
+            worktree,
+            id: commit.id,
+            title: format!("{} {}", commit.short, commit.subject),
+            changes: Load::Loading,
+            _task: Some(task),
+        });
+        cx.notify();
+    }
+
+    /// Goes back from a shown commit to the mode's list.
+    fn leave_commit(&mut self, cx: &mut Context<Self>) {
+        if self.shown_commit.take().is_some() {
+            if self
+                .selection
+                .as_ref()
+                .is_some_and(|s| s.category == Category::Commit)
+            {
+                self.clear_selection(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Tree menu: Branch commits compares against `id` from now on.
+    fn use_as_base(&mut self, worktree: PathBuf, id: String, cx: &mut Context<Self>) {
+        self.leave_commit(cx);
+        self.set_base(worktree, id, cx);
+        self.set_mode(ReviewMode::BranchCommits, cx);
     }
 
     /// Opens the picked line in Browse. Index and HEAD sides open read-only snapshots, so an
@@ -859,7 +1122,7 @@ impl ReviewView {
             });
         }
         if items.len() > MAX_ROWS_PER_CATEGORY {
-            let tool = if is_branch(category) {
+            let tool = if two_commits(category) {
                 "git diff"
             } else {
                 "git status"
@@ -952,6 +1215,34 @@ impl ReviewView {
                 branch,
                 refreshing: w.refreshing,
             });
+            if let Some(c) = self
+                .shown_commit
+                .as_ref()
+                .filter(|c| c.worktree == w.info.root)
+            {
+                rows.push(Row::CommitTitle {
+                    text: c.title.clone(),
+                });
+                let note = |text: String, tone| Row::Note {
+                    text,
+                    tone,
+                    retry: None,
+                };
+                match &c.changes {
+                    Load::Loading => rows.push(note("Reading the commit…".into(), Tone::Muted)),
+                    Load::Failed(e) => rows.push(note(
+                        format!("Reading the commit failed: {e}"),
+                        Tone::Danger,
+                    )),
+                    Load::Ready(ch) if ch.changes.is_empty() => {
+                        rows.push(note("This commit changes no files.".into(), Tone::Muted))
+                    }
+                    Load::Ready(ch) => {
+                        self.push_category(&mut rows, &w.info.root, Category::Commit, &ch.changes)
+                    }
+                }
+                continue;
+            }
             match (&w.status, branch_mode) {
                 (Load::Loading, _) => rows.push(Row::Note {
                     text: "Reading Git status…".into(),
@@ -1001,7 +1292,9 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.session.read(cx).store.ui.review_mode == ReviewMode::BranchCommits {
+        if self.session.read(cx).store.ui.review_mode == ReviewMode::BranchCommits
+            || self.shown_commit.is_some()
+        {
             return None;
         }
         let (root, list) = self.shown_list(cx)?;
@@ -1256,6 +1549,11 @@ impl ReviewView {
                         .px_2()
                         .w_full();
                     match row {
+                        Row::CommitTitle { text } => base
+                            .pt_1()
+                            .child(Icon::new(gpui_kit::assets::IconName::GitBranch).small())
+                            .child(Label::new(text).font_semibold().text_sm().truncate())
+                            .into_any_element(),
                         Row::Worktree {
                             name,
                             linked,
@@ -1434,6 +1732,171 @@ impl ReviewView {
         .into_any_element()
     }
 
+    /// The Tree: Git's text graph of the shown worktree, a commit on two lines (author, ref names
+    /// and date; short id and subject). A click shows a commit's files; a right-click offers Use
+    /// as Base and Copy Commit Id.
+    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let note = |text: String| {
+            v_flex()
+                .p_2()
+                .child(
+                    Label::new(text)
+                        .text_xs()
+                        .text_color(theme.muted_foreground),
+                )
+                .into_any_element()
+        };
+        let Some(tree) = &self.tree else {
+            return note("The selected project is not in a Git worktree.".into());
+        };
+        let history = match &tree.history {
+            Load::Loading => return note("Loading…".into()),
+            Load::Failed(e) => return note(e.clone()),
+            Load::Ready(HistoryOutcome::Note(text)) => return note(text.clone()),
+            Load::Ready(HistoryOutcome::Ready(history)) => history,
+        };
+        let lines: Arc<[TreeLine]> = history.lines.clone();
+        let base_mark = history.base_mark.clone();
+        let shown = self.shown_commit.as_ref().map(|c| c.id.clone());
+        let worktree = tree.worktree.clone();
+        let view = cx.entity().downgrade();
+        let (mono, mono_size) = (theme.mono_font_family.clone(), theme.mono_font_size);
+        let line_height = px((f32::from(mono_size) * 1.4).ceil().max(18.));
+        list(self.tree_list.clone(), move |ix, _, _| {
+            let code = |text: String| {
+                Label::new(text)
+                    .font_family(mono.clone())
+                    .text_size(mono_size)
+                    .h(line_height)
+                    .flex_none()
+            };
+            let Some(line) = lines.get(ix) else {
+                let text = format!("Showing the newest {HISTORY_LIMIT} commits.");
+                return h_flex()
+                    .px_2()
+                    .h(line_height * 1.5)
+                    .child(
+                        Label::new(text)
+                            .text_xs()
+                            .text_color(theme.muted_foreground),
+                    )
+                    .into_any_element();
+            };
+            let graph = code(line.graph.clone()).text_color(theme.muted_foreground);
+            let Some(commit) = line.commit.clone() else {
+                return h_flex().px_2().child(graph).into_any_element();
+            };
+            let selected = shown.as_deref() == Some(commit.id.as_str());
+            let is_base = base_mark.as_deref() == Some(commit.id.as_str());
+            let (view, menu_view) = (view.clone(), view.clone());
+            let (worktree, menu_worktree) = (worktree.clone(), worktree.clone());
+            let id = commit.id.clone();
+            let badges = history::ref_badges(&commit.refs);
+            let more = badges.len() > 3;
+            let badge = |name: String, tag: bool| {
+                div()
+                    .flex_none()
+                    .px_1()
+                    .rounded(theme.radius)
+                    .text_xs()
+                    .when(!tag, |d| {
+                        d.bg(theme.primary).text_color(theme.primary_foreground)
+                    })
+                    .when(tag, |d| {
+                        d.bg(theme.secondary).text_color(theme.secondary_foreground)
+                    })
+                    .child(name)
+            };
+            let first_line = h_flex()
+                .h(line_height)
+                .gap_1()
+                .child(
+                    Label::new(commit.author.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .min_w_0()
+                        .max_w(px(140.))
+                        .truncate(),
+                )
+                .children(badges.into_iter().take(3).map(|b| badge(b.name, b.tag)))
+                .when(more, |h| h.child(badge("…".into(), true)))
+                .when(is_base, |h| {
+                    h.child(
+                        Label::new("base")
+                            .text_xs()
+                            .text_color(theme.warning)
+                            .flex_none(),
+                    )
+                })
+                .child(div().flex_1().min_w_0())
+                .child(
+                    Label::new(commit.when.clone())
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .flex_none(),
+                );
+            let second_line = h_flex()
+                .h(line_height)
+                .gap_2()
+                .child(code(commit.short.clone()).text_color(theme.muted_foreground))
+                .child(
+                    Label::new(commit.subject.clone())
+                        .text_sm()
+                        .truncate()
+                        .flex_1()
+                        .min_w_0(),
+                );
+            h_flex()
+                .id(("tree-row", ix))
+                .w_full()
+                .px_2()
+                .gap_2()
+                .items_start()
+                .cursor_pointer()
+                .rounded(theme.radius)
+                .when(selected, |r| r.bg(theme.accent))
+                .when(!selected, |r| r.hover(|r| r.bg(theme.accent.opacity(0.6))))
+                .child(
+                    v_flex()
+                        .flex_none()
+                        .child(graph)
+                        .child(code(line.graph2.clone()).text_color(theme.muted_foreground)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .border_b_1()
+                        .border_color(theme.border.opacity(0.6))
+                        .child(first_line)
+                        .child(second_line),
+                )
+                .on_click(move |_, _, cx| {
+                    let (w, c) = (worktree.clone(), commit.clone());
+                    let _ = view.update(cx, |this, cx| this.show_commit(w, c, cx));
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                    cx.stop_propagation();
+                    // The menu's actions go to the focused element: focus Review first.
+                    let _ = menu_view.update(cx, |this, cx| this.focus.focus(window, cx));
+                    NativeMenu::new()
+                        .menu(
+                            "Use as Base",
+                            Box::new(UseAsBase {
+                                worktree: menu_worktree.clone(),
+                                id: id.clone(),
+                            }),
+                        )
+                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
+                        .show(ev.position, window, cx);
+                })
+                .into_any_element()
+        })
+        .size_full()
+        .into_any_element()
+    }
+
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let (Some(sel), change) = (self.selection.as_ref(), self.selected_change.as_ref()) else {
             return v_flex()
@@ -1527,11 +1990,18 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_box = self.render_commit_box(window, cx);
-        let (mode, list_width) = {
+        let (mode, list_width, tree_open, tree_width) = {
             let ui = &self.session.read(cx).store.ui;
-            (ui.review_mode, ui.review_list_width)
+            (
+                ui.review_mode,
+                ui.review_list_width,
+                ui.review_tree,
+                ui.review_tree_width,
+            )
         };
         let session = self.session.clone();
+        // While a commit of the Tree is shown, no mode is.
+        let current = (self.shown_commit.is_none()).then_some(mode);
         let modes = [
             (ReviewMode::Uncommitted, "Uncommitted"),
             (ReviewMode::BranchCommits, "Branch commits"),
@@ -1540,14 +2010,68 @@ impl Render for ReviewView {
             Button::new(label)
                 .xsmall()
                 .label(label)
-                .when(mode == m, |b| b.primary())
-                .when(mode != m, |b| b.ghost())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_mode(m, cx)))
+                .when(current == Some(m), |b| b.primary())
+                .when(current != Some(m), |b| b.ghost())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.leave_commit(cx);
+                    this.set_mode(m, cx)
+                }))
         });
+        let mut layout = h_resizable("review-layout")
+            .on_resize(move |state, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                session.update(cx, |s, cx| {
+                    if let Some(w) = sizes.first() {
+                        s.store.ui.review_list_width = f32::from(*w);
+                    }
+                    if sizes.len() == 3 {
+                        s.store.ui.review_tree_width = f32::from(sizes[2]);
+                    }
+                    s.mark_dirty(cx);
+                });
+            })
+            .child(
+                resizable_panel()
+                    .size(px(list_width))
+                    .size_range(px(220.)..px(700.))
+                    .fixed()
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .bg(crate::config::colors(cx).panel_background)
+                            .border_r_1()
+                            .border_color(cx.theme().border)
+                            .child(div().flex_1().min_h_0().child(self.render_list(cx)))
+                            .children(commit_box),
+                    ),
+            )
+            .child(resizable_panel().child(self.render_preview(cx)));
+        if tree_open {
+            layout = layout.child(
+                resizable_panel()
+                    .size(px(tree_width))
+                    .size_range(px(220.)..px(700.))
+                    .fixed()
+                    .child(
+                        div()
+                            .size_full()
+                            .bg(crate::config::colors(cx).panel_background)
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .child(self.render_tree(cx)),
+                    ),
+            );
+        }
         v_flex()
             .size_full()
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::toggle_layout))
+            .on_action(cx.listener(|this, a: &UseAsBase, _, cx| {
+                this.use_as_base(a.worktree.clone(), a.id.clone(), cx)
+            }))
+            .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
+            }))
             .child(
                 h_flex()
                     .gap_2()
@@ -1558,6 +2082,16 @@ impl Render for ReviewView {
                     .children(modes)
                     .child(div().flex_1())
                     .child(
+                        Button::new("review-tree")
+                            .xsmall()
+                            .icon(Icon::new(gpui_kit::assets::IconName::GitBranch))
+                            .label("Tree")
+                            .when(tree_open, |b| b.primary())
+                            .when(!tree_open, |b| b.ghost())
+                            .tooltip("Show the commit history")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
+                    )
+                    .child(
                         Button::new("review-refresh")
                             .xsmall()
                             .ghost()
@@ -1566,35 +2100,7 @@ impl Render for ReviewView {
                             .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
                     ),
             )
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("review-layout")
-                        .on_resize(move |state, _, cx| {
-                            if let Some(w) = state.read(cx).sizes().first().copied() {
-                                session.update(cx, |s, cx| {
-                                    s.store.ui.review_list_width = f32::from(w);
-                                    s.mark_dirty(cx);
-                                });
-                            }
-                        })
-                        .child(
-                            resizable_panel()
-                                .size(px(list_width))
-                                .size_range(px(220.)..px(700.))
-                                .fixed()
-                                .child(
-                                    v_flex()
-                                        .size_full()
-                                        .bg(crate::config::colors(cx).panel_background)
-                                        .border_r_1()
-                                        .border_color(cx.theme().border)
-                                        .child(div().flex_1().min_h_0().child(self.render_list(cx)))
-                                        .children(commit_box),
-                                ),
-                        )
-                        .child(resizable_panel().child(self.render_preview(cx))),
-                ),
-            )
+            .child(div().flex_1().min_h_0().child(layout))
     }
 }
 
@@ -1630,6 +2136,13 @@ mod tests {
         assert_eq!(
             commits_since(3, "origin/main"),
             "3 commits since origin/main"
+        );
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(commits_since(2, id), "2 commits since 0123456");
+        assert_eq!(
+            commits_since(1, "cafe"),
+            "1 commit since cafe",
+            "a short name stays"
         );
     }
 
@@ -1688,6 +2201,16 @@ mod tests {
                 Category::BranchCommits,
                 old,
                 git(GitRev::Base, b"src/A.java", "old"),
+            ),
+            (
+                Category::Commit,
+                new,
+                git(GitRev::Commit, b"src/A.java", "new"),
+            ),
+            (
+                Category::Commit,
+                old,
+                git(GitRev::Parent, b"src/A.java", "old"),
             ),
         ];
         for (category, side, want) in cases {

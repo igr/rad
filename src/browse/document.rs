@@ -15,6 +15,10 @@ pub enum GitRev {
     Index,
     /// The merge base of a branch view.
     Base,
+    /// A commit shown from Review's Tree.
+    Commit,
+    /// The first parent of that commit.
+    Parent,
 }
 
 /// Identity of a document. Display strings are never identities.
@@ -91,6 +95,8 @@ impl DocUri {
                     GitRev::Head => "HEAD",
                     GitRev::Index => "Index",
                     GitRev::Base => "base",
+                    GitRev::Commit => "commit",
+                    GitRev::Parent => "parent",
                 }
             ),
             DocUri::Virtual(s) => virtual_name(s),

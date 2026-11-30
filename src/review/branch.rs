@@ -59,9 +59,66 @@ pub(crate) fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
     Ok((out.code == Some(0) && bare).then_some(id))
 }
 
+/// The merge base of a base and HEAD.
+#[derive(Debug)]
+pub struct MergeBase {
+    /// The base as typed, or the default that was found.
+    pub base: String,
+    pub merge_base: String,
+    pub head: String,
+}
+
 /// Compares the merge base of `base` (default `main`, then `master`) and HEAD with HEAD.
 pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome> {
-    let note = |text: String| Ok(BranchOutcome::Note(text));
+    let MergeBase {
+        base,
+        merge_base,
+        head,
+    } = match find_merge_base(worktree, base)? {
+        Ok(found) => found,
+        Err(text) => return Ok(BranchOutcome::Note(text)),
+    };
+    let range = format!("{merge_base}..{head}");
+    let commits = git::run(
+        worktree,
+        &[os("rev-list"), os("--count"), OsStr::new(&range)],
+        4096,
+    )?
+    .ok()
+    .context("git rev-list failed")?
+    .text()
+    .parse()
+    .context("git rev-list --count printed no number")?;
+    let args = [
+        os("diff"),
+        os("--raw"),
+        os("-z"),
+        os("--no-abbrev"),
+        os("--find-renames"),
+        os("--ignore-submodules=none"),
+        OsStr::new(&merge_base),
+        OsStr::new(&head),
+    ];
+    let out = git::run(worktree, &args, 64 * 1024 * 1024)?
+        .ok()
+        .context("git diff failed")?;
+    if out.truncated {
+        bail!("git diff output exceeded 64 MB");
+    }
+    let changes = parse_raw(&out.stdout)?;
+    Ok(BranchOutcome::Ready(BranchDiff {
+        base,
+        merge_base,
+        head,
+        commits,
+        changes: changes.into(),
+    }))
+}
+
+/// Finds the merge base of `base` (default `main`, then `master`) and HEAD. The inner error is
+/// the note to show instead of a comparison.
+pub fn find_merge_base(worktree: &Path, base: Option<&str>) -> Result<Result<MergeBase, String>> {
+    let note = |text: String| Ok(Err(text));
     let Some(head) = resolve(worktree, "HEAD")? else {
         return note("No commits yet.".into());
     };
@@ -102,40 +159,10 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
         return note(format!("HEAD and \"{base}\" have no common commit."));
     }
     let merge_base = out.ok().context("git merge-base failed")?.text();
-    let range = format!("{merge_base}..{head}");
-    let commits = git::run(
-        worktree,
-        &[os("rev-list"), os("--count"), OsStr::new(&range)],
-        4096,
-    )?
-    .ok()
-    .context("git rev-list failed")?
-    .text()
-    .parse()
-    .context("git rev-list --count printed no number")?;
-    let args = [
-        os("diff"),
-        os("--raw"),
-        os("-z"),
-        os("--no-abbrev"),
-        os("--find-renames"),
-        os("--ignore-submodules=none"),
-        OsStr::new(&merge_base),
-        OsStr::new(&head),
-    ];
-    let out = git::run(worktree, &args, 64 * 1024 * 1024)?
-        .ok()
-        .context("git diff failed")?;
-    if out.truncated {
-        bail!("git diff output exceeded 64 MB");
-    }
-    let changes = parse_raw(&out.stdout)?;
-    Ok(BranchOutcome::Ready(BranchDiff {
+    Ok(Ok(MergeBase {
         base,
         merge_base,
         head,
-        commits,
-        changes: changes.into(),
     }))
 }
 
@@ -231,6 +258,33 @@ mod tests {
 
     fn id(c: char) -> String {
         c.to_string().repeat(40)
+    }
+
+    #[test]
+    fn the_merge_base_is_found_for_a_saved_or_default_base() {
+        let (_dir, fx) = make_fixture();
+        let root = fx.join("branch");
+        let id = |rev: &str| resolve(&root, rev).unwrap().unwrap();
+        let found = find_merge_base(&root, None).unwrap().unwrap();
+        assert_eq!(found.base, "main");
+        assert_eq!(found.merge_base, id("main~1"));
+        assert_eq!(found.head, id("HEAD"));
+        let tip = find_merge_base(&root, Some(&id("main"))).unwrap().unwrap();
+        assert_eq!(
+            tip.merge_base,
+            id("main~1"),
+            "another branch's tip: the fork point"
+        );
+        let ancestor = find_merge_base(&root, Some(&id("HEAD~1")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            ancestor.merge_base,
+            id("HEAD~1"),
+            "an ancestor of HEAD is its own merge base"
+        );
+        let note = find_merge_base(&root, Some("-x")).unwrap().unwrap_err();
+        assert!(note.starts_with("Not a valid base"), "{note}");
     }
 
     fn ready(outcome: BranchOutcome) -> BranchDiff {

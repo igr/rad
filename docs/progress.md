@@ -580,6 +580,24 @@ Not checked in the GUI: manual check #80.
 
 Not checked in the GUI: manual check #81.
 
+## Review Tree (2026-11-30)
+
+- A Tree button in Review's top row opens a third panel on the right: Git's text graph of HEAD and the local branches (`git log --graph --date-order`, at most 500 commits, then a note), in the code font. A commit takes two lines: the author, its ref names as badges (HEAD and branches blue, tags gray, at most three and "…") and the relative date on the right; then the short id and the subject. Git draws both lines of the graph (a two-line `--format`), and the panel is a variable-height `list`. The merge base that Branch commits compares against has a "base" mark. A click shows the commit's files against its first parent (`Category::Commit`, sides Parent → Commit, Open in Browse opens the commit's or the parent's blob); the mode buttons go back. Right-click (a macOS menu): Use as Base (saves the full id as the worktree's base and switches to Branch commits) and Copy Commit Id. The panel's state and width are saved (`review_tree`, `review_tree_width`). The tree reloads after Git folder changes, Refresh and a base change; reloads during a rebase or fetch are combined (one run at a time, one more after it).
+- From the final review: tree rows keep room for the subject (ref names and author/date shrink and cut off); ref names are only HEAD, local branches and tags, short (`--decorate=short --decorate-refs=…`); a full commit id as the base reads as a 7-character id in Branch commits; closing the Tree leaves a shown commit.
+- `branch::find_merge_base` is the merge-base lookup that Branch commits and the tree share. Design and plan: `docs/superpowers/specs/2026-11-30-review-tree-design.md`, `docs/superpowers/plans/2026-11-30-review-tree.md`.
+
+| Test | Proves |
+| --- | --- |
+| `the_text_graph_splits_into_lines_and_commits`, `the_text_graph_stops_after_the_limit` | A commit's two lines and their graph text, graph-only lines, the 500 limit |
+| `ref_names_become_badges` | `HEAD -> feature, main, tag: v1` as four badges |
+| `the_history_of_the_branch_fixture_shows_the_split` | A real history: the split, `HEAD -> feature`, the base mark, "No commits yet." |
+| `the_merge_base_is_found_for_a_saved_or_default_base` | Default base, another branch's tip, an ancestor of HEAD, a bad base |
+| `a_commit_shows_its_files_against_its_parent` | A commit's added, modified, renamed and deleted files; a root commit against the empty tree |
+| `browse_target_maps_each_category_and_side` (extended) | Open in Browse for commit rows |
+| `the_tree_toggle_and_width_are_saved` | Saved panel state |
+
+Not checked in the GUI: manual check #82.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.

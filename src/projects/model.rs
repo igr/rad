@@ -107,6 +107,11 @@ pub struct UiState {
     pub review_split: bool,
     #[serde(default)]
     pub review_mode: ReviewMode,
+    /// Review's Tree panel is open.
+    #[serde(default)]
+    pub review_tree: bool,
+    #[serde(default = "default_review_tree_width")]
+    pub review_tree_width: f32,
     /// Base branch per worktree root. No entry means `main`, then `master`.
     #[serde(default)]
     pub review_base: BTreeMap<PathBuf, String>,
@@ -141,6 +146,9 @@ fn default_file_panel_width() -> f32 {
 fn default_review_list_width() -> f32 {
     320.
 }
+fn default_review_tree_width() -> f32 {
+    360.
+}
 
 impl Default for UiState {
     fn default() -> Self {
@@ -154,6 +162,8 @@ impl Default for UiState {
             review_list_width: default_review_list_width(),
             review_split: false,
             review_mode: ReviewMode::Uncommitted,
+            review_tree: false,
+            review_tree_width: default_review_tree_width(),
             review_base: BTreeMap::new(),
             projects: BTreeMap::new(),
         }
@@ -507,6 +517,18 @@ mod tests {
         let back: UiState = serde_json::from_str(&serde_json::to_string(&ui).unwrap()).unwrap();
         assert!(!back.sidebar_visible);
         assert_eq!(back.sidebar_width, 200.0);
+    }
+
+    #[test]
+    fn the_tree_toggle_and_width_are_saved() {
+        let mut ui: UiState = serde_json::from_str(r#"{"active_view":"review"}"#).unwrap();
+        assert!(!ui.review_tree);
+        assert_eq!(ui.review_tree_width, 360.0);
+        ui.review_tree = true;
+        ui.review_tree_width = 420.0;
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&ui).unwrap()).unwrap();
+        assert!(back.review_tree);
+        assert_eq!(back.review_tree_width, 420.0);
     }
 
     #[test]

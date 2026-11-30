@@ -1615,6 +1615,8 @@ impl BrowseView {
                     document::GitRev::Head => "HEAD",
                     document::GitRev::Index => "index (staged)",
                     document::GitRev::Base => "merge base",
+                    document::GitRev::Commit => "commit",
+                    document::GitRev::Parent => "parent commit",
                 },
                 &blob[..blob.len().min(10)],
                 tilde(worktree)
