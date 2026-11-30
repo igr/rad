@@ -120,16 +120,15 @@ impl RadWindow {
         let colors = crate::config::colors(cx);
         let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
         let id = project.id;
-        let (status, color) = match ws.runtime.get(&id).map(|r| (&r.discovery, r.exists)) {
+        let runtime = ws.runtime.get(&id);
+        let (status, color) = match runtime.map(|r| (&r.discovery, r.exists)) {
             Some((_, false)) => ("missing folder".to_string(), cx.theme().danger),
             Some((Discovery::Git(info), _)) => (
-                if info.is_linked() {
-                    format!("linked worktree · {}", info.name())
-                } else if info.root != project.root {
-                    format!("in {}", info.name())
-                } else {
-                    "git".to_string()
-                },
+                git_label(
+                    info,
+                    &project.root,
+                    runtime.and_then(|r| r.branch.as_deref()),
+                ),
                 cx.theme().muted_foreground,
             ),
             Some((Discovery::NotGit, _)) => {
@@ -486,5 +485,54 @@ impl Render for DraggedProject {
             .bg(cx.theme().popover)
             .text_sm()
             .child(self.name.clone())
+    }
+}
+
+/// The Git part of an open project's status line; the branch follows after a middle dot.
+fn git_label(
+    info: &crate::review::git::WorktreeInfo,
+    project_root: &std::path::Path,
+    branch: Option<&str>,
+) -> String {
+    let place = if info.is_linked() {
+        format!("linked worktree · {}", info.name())
+    } else if info.root != project_root {
+        format!("in {}", info.name())
+    } else {
+        "git".to_string()
+    };
+    match branch {
+        Some(branch) => format!("{place} · {branch}"),
+        None => place,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::git_label;
+    use crate::review::git::WorktreeInfo;
+
+    fn info(root: &str, git_dir: &str, common_dir: &str) -> WorktreeInfo {
+        WorktreeInfo {
+            root: root.into(),
+            git_dir: git_dir.into(),
+            common_dir: common_dir.into(),
+        }
+    }
+
+    #[test]
+    fn the_branch_follows_the_git_status_after_a_middle_dot() {
+        let main = info("/p/repo", "/p/repo/.git", "/p/repo/.git");
+        let label = |root: &str, branch| git_label(&main, Path::new(root), branch);
+        assert_eq!(label("/p/repo", Some("main")), "git · main");
+        assert_eq!(label("/p/repo/src", Some("main")), "in repo · main");
+        assert_eq!(label("/p/repo", None), "git");
+        let linked = info("/p/linked", "/p/repo/.git/worktrees/linked", "/p/repo/.git");
+        assert_eq!(
+            git_label(&linked, Path::new("/p/linked"), Some("feature")),
+            "linked worktree · linked · feature"
+        );
     }
 }

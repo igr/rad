@@ -280,6 +280,18 @@ pub(crate) const PATCH_FLAGS: [&str; 7] = [
 ];
 
 /// Finds the Git worktree containing `path`. `Ok(None)` means "not inside a Git checkout".
+/// The branch checked out in a worktree, from its `HEAD` file: the branch name, or the first 7
+/// characters of the commit id when no branch is checked out.
+pub fn head_branch(git_dir: &Path) -> Option<String> {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim();
+    match head.strip_prefix("ref: ") {
+        Some(name) => Some(name.strip_prefix("refs/heads/").unwrap_or(name).to_string()),
+        None => (head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| head[..7].to_string()),
+    }
+}
+
 pub fn discover(path: &Path) -> Result<Option<WorktreeInfo>> {
     if !path.is_dir() {
         bail!("{} is not a directory", crate::platform::tilde(path));
@@ -493,6 +505,33 @@ pub(crate) mod tests {
         );
         let target = target.canonicalize().unwrap();
         (dir, target)
+    }
+
+    #[test]
+    fn the_branch_comes_from_the_worktrees_head() {
+        let (_dir, fx) = make_fixture();
+        let main = discover(&fx.join("repo")).unwrap().unwrap();
+        assert_eq!(head_branch(&main.git_dir).as_deref(), Some("main"));
+        let linked = discover(&fx.join("repo-linked")).unwrap().unwrap();
+        assert_eq!(head_branch(&linked.git_dir).as_deref(), Some("feature"));
+        let unborn = discover(&fx.join("unborn")).unwrap().unwrap();
+        assert_eq!(head_branch(&unborn.git_dir).as_deref(), Some("main"));
+        let dir = tempfile::tempdir().unwrap();
+        let head = |text: &str| {
+            std::fs::write(dir.path().join("HEAD"), text).unwrap();
+            head_branch(dir.path())
+        };
+        assert_eq!(
+            head("ref: refs/heads/feature/x\n").as_deref(),
+            Some("feature/x")
+        );
+        let sha = "0123456789abcdef0123456789abcdef01234567\n";
+        assert_eq!(
+            head(sha).as_deref(),
+            Some("0123456"),
+            "detached: a short id"
+        );
+        assert_eq!(head_branch(&dir.path().join("nothing")), None);
     }
 
     #[test]

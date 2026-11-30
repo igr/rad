@@ -443,7 +443,7 @@ impl RadWindow {
                         .gap_3()
                         .py_4()
                         .child(img(super::assets::APP_ICON).size(px(96.)))
-                        .child(Label::new("Read Ask Decide").text_lg()),
+                        .child(Label::new("Read · Ask · Decide").text_lg()),
                 )
             },
             window,

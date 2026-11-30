@@ -26,6 +26,8 @@ pub enum Discovery {
 pub struct ProjectRuntime {
     pub exists: bool,
     pub discovery: Discovery,
+    /// The branch checked out in the project's worktree (a short commit id when none is).
+    pub branch: Option<String>,
     /// Increments per discovery run; older results are ignored.
     generation: u64,
 }
@@ -35,6 +37,7 @@ impl Default for ProjectRuntime {
         Self {
             exists: true,
             discovery: Discovery::Pending,
+            branch: None,
             generation: 0,
         }
     }
@@ -251,6 +254,20 @@ impl Session {
         for id in rediscover {
             self.discover(id, cx);
         }
+        // A checkout changes `HEAD` in the watched Git folder: read the branches again.
+        let mut branch_changed = false;
+        for rt in self.runtime.values_mut() {
+            if let Discovery::Git(info) = &rt.discovery {
+                let branch = git::head_branch(&info.git_dir);
+                if rt.branch != branch {
+                    rt.branch = branch;
+                    branch_changed = true;
+                }
+            }
+        }
+        if branch_changed {
+            cx.notify();
+        }
         cx.emit(SessionEvent::FsChanged(change));
     }
 
@@ -332,7 +349,14 @@ impl Session {
         let generation = rt.generation;
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let result = cx
-                .background_spawn(async move { git::discover(&root) })
+                .background_spawn(async move {
+                    git::discover(&root).map(|found| {
+                        found.map(|info| {
+                            let branch = git::head_branch(&info.git_dir);
+                            (info, branch)
+                        })
+                    })
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(rt) = this.runtime.get_mut(&id) else {
@@ -341,11 +365,15 @@ impl Session {
                 if rt.generation != generation {
                     return; // a newer discovery run owns the result
                 }
-                let discovery = match result {
-                    Ok(Some(info)) => Discovery::Git(info),
-                    Ok(None) => Discovery::NotGit,
-                    Err(e) => Discovery::Failed(format!("{e:#}")),
+                let (discovery, branch) = match result {
+                    Ok(Some((info, branch))) => (Discovery::Git(info), branch),
+                    Ok(None) => (Discovery::NotGit, None),
+                    Err(e) => (Discovery::Failed(format!("{e:#}")), None),
                 };
+                if rt.branch != branch {
+                    rt.branch = branch;
+                    cx.notify();
+                }
                 if rt.discovery == discovery {
                     return;
                 }

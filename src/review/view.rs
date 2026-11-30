@@ -106,6 +106,17 @@ fn files(n: usize) -> String {
     }
 }
 
+/// Why Generate is off, for its tooltip: no command in config.json, or no checked file.
+fn generate_tooltip(configured: bool, some_checked: bool) -> Option<&'static str> {
+    if !configured {
+        Some("Set commit_message in config.json (see docs/setup.md)")
+    } else if !some_checked {
+        Some("Check the files to describe first")
+    } else {
+        None
+    }
+}
+
 fn commits_since(n: usize, base: &str) -> String {
     format!("{n} commit{} since {base}", if n == 1 { "" } else { "s" })
 }
@@ -1061,10 +1072,8 @@ impl ReviewView {
                                     "Generate"
                                 })
                                 .disabled(!configured || !some_checked || self.generating.is_some())
-                                .when(!configured, |b| {
-                                    b.tooltip(
-                                        "Set commit_message in config.json (see docs/setup.md)",
-                                    )
+                                .when_some(generate_tooltip(configured, some_checked), |b, t| {
+                                    b.tooltip(t)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.generate_message(window, cx)
@@ -1600,6 +1609,18 @@ mod tests {
             category,
             path: GitPath(path.as_bytes().to_vec()),
         }
+    }
+
+    #[test]
+    fn a_disabled_generate_says_why() {
+        let config = Some("Set commit_message in config.json (see docs/setup.md)");
+        assert_eq!(generate_tooltip(false, false), config);
+        assert_eq!(generate_tooltip(false, true), config);
+        assert_eq!(
+            generate_tooltip(true, false),
+            Some("Check the files to describe first")
+        );
+        assert_eq!(generate_tooltip(true, true), None);
     }
 
     #[test]

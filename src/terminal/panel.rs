@@ -9,7 +9,8 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
+    menu::PopupMenu,
+    native_menu::NativeMenu,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -501,7 +502,6 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground),
             );
         }
-        let panel = cx.entity().downgrade();
         for project in ws.store.open_projects() {
             let mine: Vec<&TerminalSession> = self
                 .sessions
@@ -520,7 +520,6 @@ impl TerminalPanel {
             let running = crate::config::colors(cx).projects_open_mark;
             for s in mine {
                 let id = s.id;
-                let panel = panel.clone();
                 let active = Some(id) == self.active;
                 let state = match &s.state {
                     SessionState::Running => "running",
@@ -558,13 +557,13 @@ impl TerminalPanel {
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground),
                         )
-                        .context_menu(move |menu, window, cx| {
-                            Self::hide_under_menu(&panel, window, cx);
-                            menu.item(PopupMenuItem::new("Rename…").on_click(
-                                move |_, window, cx| {
-                                    window.dispatch_action(Box::new(RenameSession { id }), cx)
-                                },
-                            ))
+                        // A native menu opens above the terminal surface, so the terminal
+                        // stays visible.
+                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                            cx.stop_propagation();
+                            NativeMenu::new()
+                                .menu("Rename…", Box::new(RenameSession { id }))
+                                .show(ev.position, window, cx);
                         }),
                 );
             }

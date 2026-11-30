@@ -563,6 +563,23 @@ Not checked in the GUI yet: manual checks #78 and #79.
 
 Not checked in the GUI: manual check #80.
 
+## Session menu keeps the terminal visible (2026-11-30)
+
+- Right-clicking a session in the Terminal view hid the whole terminal: the menu was drawn by GPUI, and the native terminal surface sits above GPUI content, so RAD hid it while the menu was open. The session menu (Rename…) is now a macOS menu (`NativeMenu`), which opens above the terminal, so nothing hides. The menus of the Projects bar and the title bar still hide the terminal in the Terminal view. UI only, no new test.
+- A disabled Generate says why in its tooltip: no `commit_message` in `config.json`, or no checked file ("Check the files to describe first"). Test: `a_disabled_generate_says_why`.
+
+## Branch in the Projects bar (2026-11-30)
+
+- An open project's status line shows the checked-out branch after a middle dot: `git · main`, `in repo · main`, `linked worktree · repo-linked · feature`; with no branch checked out, the first 7 characters of the commit id. RAD reads the branch from the worktree's `HEAD` file when it finds the project, and again after each batch of file changes (it watches the Git folders), so a checkout in a terminal shows at once.
+- About RAD says "Read · Ask · Decide".
+
+| Test | Proves |
+| --- | --- |
+| `the_branch_comes_from_the_worktrees_head` | Branch of the main and a linked worktree, an unborn branch, a branch with `/`, a detached HEAD, no HEAD |
+| `the_branch_follows_the_git_status_after_a_middle_dot` | The status line for a project at the root, in a subfolder, in a linked worktree, and without a branch |
+
+Not checked in the GUI: manual check #81.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.
