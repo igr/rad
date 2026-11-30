@@ -512,6 +512,17 @@ The 10 migration tests were removed with the code. Not checked in the GUI: Go to
 
 Not checked in the GUI yet: the fixes for #31, #32, #36, #45, #50, #55, #61, #71, #74, #76 and #77. #32, #36, #45, #50 and #76 have no automated test (layout and native views).
 
+## Markdown icon in the file tree (2026-11-30)
+
+- The Browse file tree shows `.md` files (any case) with the Markdown icon of Material Icon Theme 5.40.0 (MIT), in its own blue. RAD's own icon files live in `assets/icons`, are embedded in the binary and load as `rad/icons/<name>.svg`.
+
+| Test | Proves |
+| --- | --- |
+| `markdown_files_show_the_markdown_icon` | `README.md` and `NOTES.MD` get it; `md`, `.md`, `page.mdx` and `main.rs` keep the file icon |
+| `rad_icons_load_from_the_app_assets` | The icon file is served and listed |
+
+Not checked in the GUI.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.
