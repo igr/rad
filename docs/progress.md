@@ -551,6 +551,16 @@ Not checked in the GUI.
 
 Not checked in the GUI yet: manual checks #78 and #79.
 
+## Copy a reference in Browse (2026-11-30)
+
+- A bar under the Browse editor has a copy button at the right. Its label and the copied text are the reference to the open file for a terminal or an AI prompt: the path from the project folder (where terminals start) and the selected lines, `docs/Foo.md:23-34` (one line `:23`; no selection, the path only; a selection that ends at the start of a line does not take that line). A file outside the project gets its absolute path. Only files on disk have the bar. The kit's `Clipboard` button shows a check after a copy.
+
+| Test | Proves |
+| --- | --- |
+| `a_copied_reference_has_the_path_from_the_project_and_the_selected_lines` | Path, one line, a range, a range that ends at a line start, backwards and past the end, a file outside the project |
+
+Not checked in the GUI: manual check #80.
+
 ## Next
 
 1. Run the manual checks #68–#73, and check the fixes listed above again.

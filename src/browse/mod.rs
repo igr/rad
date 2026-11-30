@@ -16,6 +16,7 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     WindowExt as _,
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     label::Label,
@@ -1135,6 +1136,34 @@ fn apply_reveal(editor: &Entity<EditorState>, text: &str, reveal: &Reveal, cx: &
     editor.update(cx, |e, cx| e.set_selected_range(range, cx));
 }
 
+/// The reference to a file for a terminal or an AI prompt: its path from the project folder (where
+/// terminals start), with the selected lines (`docs/Foo.md:23-34`; one line: `docs/Foo.md:23`).
+/// A selection that ends at the start of a line does not take that line. A file outside the
+/// project gets its absolute path.
+fn copy_reference(path: &Path, root: &Path, text: &str, selection: Range<usize>) -> String {
+    let path = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    let bytes = text.as_bytes();
+    let start = selection.start.min(selection.end).min(bytes.len());
+    let end = selection.start.max(selection.end).min(bytes.len());
+    if start == end {
+        return path;
+    }
+    let line = |offset: usize| bytes[..offset].iter().filter(|b| **b == b'\n').count() + 1;
+    let last = if bytes[end - 1] == b'\n' {
+        end - 1
+    } else {
+        end
+    };
+    match (line(start), line(last.max(start))) {
+        (first, last) if first == last => format!("{path}:{first}"),
+        (first, last) => format!("{path}:{first}-{last}"),
+    }
+}
+
 /// The height of a result row (Find References, Definition): room for a line of the code font.
 fn result_row_height(code_font_size: Pixels) -> Pixels {
     px((f32::from(code_font_size) * 1.5).ceil().max(20.))
@@ -1573,6 +1602,14 @@ impl BrowseView {
             ),
         };
         let lang = self.language.read(cx).status_for(&tab.uri);
+        // Only files on disk: a terminal or an AI can open them by this path.
+        let reference = match (&tab.uri, entry.and_then(|e| e.content.text())) {
+            (DocUri::File(path), Some(text)) => self.session.read(cx).store.project(id).map(|p| {
+                let selection = tab.editor.read(cx).selected_range();
+                copy_reference(path, &p.root, text, selection)
+            }),
+            _ => None,
+        };
         let can_back = p.history.can_go_back();
         let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
@@ -1680,7 +1717,23 @@ impl BrowseView {
                 ),
             ),
         };
-        col.into_any_element()
+        col.when_some(reference, |c, reference| {
+            c.child(
+                h_flex()
+                    .justify_end()
+                    .px_2()
+                    .overflow_hidden()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        Clipboard::new("copy-reference")
+                            .label(reference.clone())
+                            .value(reference)
+                            .tooltip("Copy the path and the selected lines, for a terminal or an AI prompt"),
+                    ),
+            )
+        })
+        .into_any_element()
     }
 
     fn render_outline(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
@@ -2087,8 +2140,8 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, RowIcon, nav_reply_action, released_uris, result_row_height,
-        saved_active, tree_row_icons,
+        DocUri, NavReplyAction, RowIcon, copy_reference, nav_reply_action, released_uris,
+        result_row_height, saved_active, tree_row_icons,
     };
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, Folder};
     use gpui_kit::px;
@@ -2125,6 +2178,27 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn a_copied_reference_has_the_path_from_the_project_and_the_selected_lines() {
+        let root = PathBuf::from("/p");
+        let file = root.join("docs/Foo.md");
+        let text = "a\nbb\nccc\nd";
+        let r = |range: std::ops::Range<usize>| copy_reference(&file, &root, text, range);
+        assert_eq!(r(3..3), "docs/Foo.md", "a cursor only");
+        assert_eq!(r(2..4), "docs/Foo.md:2", "inside one line");
+        assert_eq!(r(3..8), "docs/Foo.md:2-3");
+        assert_eq!(r(2..9), "docs/Foo.md:2-3", "ends at the start of line 4");
+        assert_eq!(r(0..text.len()), "docs/Foo.md:1-4");
+        let backwards = std::ops::Range { start: 8, end: 3 };
+        assert_eq!(r(backwards), "docs/Foo.md:2-3", "backwards");
+        assert_eq!(r(4..99), "docs/Foo.md:2-4", "past the end");
+        let other = PathBuf::from("/elsewhere/Bar.md");
+        assert_eq!(
+            copy_reference(&other, &root, text, 0..1),
+            "/elsewhere/Bar.md:1"
+        );
     }
 
     #[test]

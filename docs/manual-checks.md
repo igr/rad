@@ -145,6 +145,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 78 | Terminal view without `shell_commands` in `config.json`: look at "New in <project>"; click Claude, type `/exit`; click Claude again and exit it with Ctrl-C twice; click Codex; then set `"shell_commands": []` and click back into RAD | Buttons Terminal, Claude (orange Claude icon) and Codex (the Codex app icon; its light version in a light theme); each session row and header has the same icon and the command's name as title; after Claude exits (both ways), a shell prompt shows in the same session; with `[]` only Terminal is left; Terminal → Launch Settings… is gone | Not run yet |
 | 79 | Set a command that does not exist (`{"name": "X", "command": "nosuchcmd"}`) and one with a blank name; click back into RAD; start X; add `{"name": "Sleep", "command": "sleep 30"}`, start it and press Ctrl-C | A note names `shell_commands` (the blank entry is left out); X shows the shell's "command not found" and then a shell prompt; Sleep: in fish, zsh and bash 5 the session shows "Exited" (known limit, see docs/compatibility.md) | Not run yet |
 
+## Copy reference (added 2026-11-30, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 80 | In Browse, open a file in a subfolder of the project; click the button at the bottom right of the editor with no selection, with a selection inside one line, over lines 23 to 34, and over lines 23 to 34 up to the start of line 35; paste each into a Claude session in Terminal | The button shows and copies `sub/Foo.md`, `sub/Foo.md:23`, `sub/Foo.md:23-34` and `sub/Foo.md:23-34`; its icon turns into a check after a copy; Claude reads that file and those lines; no button for a dependency source or a Git snapshot tab | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
