@@ -16,7 +16,7 @@ mod projects_bar;
 /// Title bar icon buttons, as tall as the view tabs; the kit draws their icons at 18 px.
 const TITLE_ICON_BUTTON: Pixels = px(24.);
 
-use super::settings::{LanguageSettingsView, LaunchSettingsView};
+use super::settings::LanguageSettingsView;
 use super::*;
 use crate::browse::BrowseView;
 use crate::config::UiTheme;
@@ -87,6 +87,7 @@ impl RadWindow {
         let (config, loaded) = crate::config::load(&dir);
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
+        cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
         let mut notes = loaded.all();
         notes.extend(theme_notes);
         self.use_theme(theme, cx);
@@ -557,40 +558,6 @@ impl RadWindow {
         );
     }
 
-    fn open_launch_settings(
-        &mut self,
-        _: &EditLaunchConfigs,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(project) = self.session.read(cx).selected_project() else {
-            window.push_notification("Select a project first.", cx);
-            return;
-        };
-        let session = self.session.clone();
-        let view = cx.new(|cx| LaunchSettingsView::new(session, project, window, cx));
-        open_dialog(
-            &self.terminal,
-            move |dialog, _, _| {
-                let v = view.clone();
-                dialog
-                    .title("Launch Settings")
-                    .w(px(680.))
-                    .child(
-                        div()
-                            .id("launch-settings")
-                            .max_h(px(560.))
-                            .overflow_y_scroll()
-                            .child(view.clone()),
-                    )
-                    .footer(ok_cancel_footer("Save", false))
-                    .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
-            },
-            window,
-            cx,
-        );
-    }
-
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = self.session.read(cx);
         let view = ws.store.ui.active_view;
@@ -798,7 +765,6 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))
             .on_action(cx.listener(Self::clear_build_root))
-            .on_action(cx.listener(Self::open_launch_settings))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.session.update(cx, |s, cx| s.request_refresh(cx))

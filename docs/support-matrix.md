@@ -75,7 +75,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Two sessions in two projects | Verified |
 | Terminate with a foreground child or background jobs | Verified (no leftover processes) |
 | Quit, window close, project removal with running sessions | Verified (Cancel keeps them; confirm stops them and the language servers) |
-| Exit status of saved commands | Verified ("Exited with status 0"); shell sessions show "Exited" only |
+| Exit status | Sessions show "Exited" only (saved commands, which showed the status, were replaced by shell commands on 2026-11-30) |
+| Shell command stopped with Ctrl-C | The session ends in fish, zsh and bash 5 (the shell cancels the login shell that should follow); not in bash 3.2. Programs that read Ctrl-C as a key are not affected |
 | Reattaching processes after RAD quits | Unsupported by design |
 
 ## Known limitations

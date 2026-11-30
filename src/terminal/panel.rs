@@ -1,6 +1,6 @@
 //! Window-owned terminal sessions and the Terminal view.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,10 +18,12 @@ use gpui_libghostty::{
     ClipboardOperation, TerminalColor, TerminalConfiguration, TerminalOptions, TerminalTheme,
 };
 
-use super::launch::{LaunchSpec, read_status_file, terminal_command};
+use super::launch::{LaunchSpec, terminal_command};
 use crate::app::RenameSession;
+use crate::app::assets::rad_icon;
+use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
-use crate::projects::model::{LaunchConfig, ProjectId};
+use crate::projects::model::ProjectId;
 use crate::projects::session::{Session, SessionEvent};
 
 // The adapter macro uses GPUI names that this GPUI version marks deprecated.
@@ -37,7 +39,7 @@ pub struct TerminalSessionId(pub u64);
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionState {
     Running,
-    Exited { status: Option<i32> },
+    Exited,
 }
 
 pub struct TerminalSession {
@@ -46,10 +48,10 @@ pub struct TerminalSession {
     pub title: String,
     pub command_label: String,
     pub cwd: PathBuf,
-    pub launch: Option<LaunchConfig>,
+    /// `None`: the built-in Terminal (the login shell).
+    pub command: Option<ShellCommand>,
     pub terminal: Entity<Terminal>,
     pub state: SessionState,
-    status_file: Option<PathBuf>,
 }
 
 impl TerminalSession {
@@ -66,7 +68,6 @@ pub struct TerminalPanel {
     menu_open: bool,
     error: Option<String>,
     next_id: u64,
-    status_dir: PathBuf,
     focus: FocusHandle,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -136,7 +137,6 @@ impl TerminalPanel {
                 this.select_first_for_selected_project(cx);
             }
         });
-        let status_dir = std::env::temp_dir().join(format!("rad-{}", std::process::id()));
         Self {
             session,
             sessions: Vec::new(),
@@ -145,7 +145,6 @@ impl TerminalPanel {
             menu_open: false,
             error: None,
             next_id: 1,
-            status_dir,
             focus: cx.focus_handle(),
             _poll: poll,
             _subscriptions: vec![sub],
@@ -167,8 +166,7 @@ impl TerminalPanel {
         let mut changed = false;
         for s in &mut self.sessions {
             if s.state == SessionState::Running && !s.terminal.read(cx).is_alive() {
-                let status = s.status_file.as_deref().and_then(read_status_file);
-                s.state = SessionState::Exited { status };
+                s.state = SessionState::Exited;
                 changed = true;
             }
         }
@@ -257,15 +255,15 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Starts a session for `project`. `launch == None` starts the user's login shell.
+    /// Starts a session for `project`. `command == None` starts the built-in Terminal.
     pub fn start(
         &mut self,
         project: ProjectId,
-        launch: Option<LaunchConfig>,
+        command: Option<ShellCommand>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.spawn_session(project, launch, window, cx) {
+        match self.spawn_session(project, command, window, cx) {
             Ok(id) => {
                 self.error = None;
                 self.active = Some(id);
@@ -280,7 +278,7 @@ impl TerminalPanel {
     fn spawn_session(
         &mut self,
         project_id: ProjectId,
-        launch: Option<LaunchConfig>,
+        command: Option<ShellCommand>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<TerminalSessionId, String> {
@@ -296,67 +294,25 @@ impl TerminalPanel {
             ));
         }
         let id = TerminalSessionId(self.next_id);
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let cwd = launch
-            .as_ref()
-            .and_then(|l| l.cwd.as_ref())
-            .map(|c| PathBuf::from(platform::expand_home(&c.to_string_lossy(), home.as_deref())))
-            .map(|c| {
-                if c.is_absolute() {
-                    c
-                } else {
-                    project.root.join(c)
-                }
-            })
-            .unwrap_or_else(|| project.root.clone());
-        let (spec, title, command_label, status_file) = match &launch {
+        let cwd = project.root.clone();
+        let shell = ws.login_shell.clone();
+        let (spec, title, command_label) = match &command {
             None => {
-                let shell = ws.login_shell.clone();
                 let name = shell
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "shell".into());
                 let label = platform::tilde(&shell);
-                (LaunchSpec::LoginShell { shell }, name, label, None)
+                (LaunchSpec::LoginShell { shell }, name, label)
             }
-            Some(cfg) => {
-                let Some(env) = ws.login_env.as_deref() else {
-                    return Err(
-                        "Your login shell environment is still loading. Try again in a moment."
-                            .into(),
-                    );
-                };
-                let dirs = env.path_dirs();
-                let executable = platform::expand_home(&cfg.executable, home.as_deref());
-                let exe = platform::find_executable(&executable, &dirs, &cwd).ok_or_else(|| {
-                    format!(
-                        "Command not found: {}. Set an absolute path in the launch settings. Searched: {}",
-                        platform::tilde(Path::new(&cfg.executable)),
-                        dirs.iter().map(|d| platform::tilde(d)).collect::<Vec<_>>().join(":")
-                    )
-                })?;
-                let mut vars = cfg.env.clone();
-                if let Some(path) = env.path_var() {
-                    vars.entry("PATH".into())
-                        .or_insert_with(|| path.to_string());
-                }
-                std::fs::create_dir_all(&self.status_dir).map_err(|e| e.to_string())?;
-                let status = self.status_dir.join(format!("session-{}.status", id.0));
-                let _ = std::fs::remove_file(&status);
-                let mut label = vec![platform::tilde(&exe)];
-                label.extend(cfg.args.iter().cloned());
-                (
-                    LaunchSpec::Program {
-                        executable: exe,
-                        args: cfg.args.clone(),
-                        env: vars,
-                        status_file: Some(status.clone()),
-                    },
-                    cfg.name.clone(),
-                    label.join(" "),
-                    Some(status),
-                )
-            }
+            Some(c) => (
+                LaunchSpec::ShellCommand {
+                    shell,
+                    command: c.command.clone(),
+                },
+                c.name.clone(),
+                c.command.clone(),
+            ),
         };
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
         options.focus_on_spawn = self.shown;
@@ -378,34 +334,29 @@ impl TerminalPanel {
             title,
             command_label,
             cwd,
-            launch,
+            command,
             terminal,
             state: SessionState::Running,
-            status_file,
         });
         Ok(id)
     }
 
-    /// Restarts an exited session in place with the same launch settings.
+    /// Restarts an exited session in place with the same command.
     pub fn restart(&mut self, id: TerminalSessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
         let project = self.sessions[ix].project_id;
-        let launch = self.sessions[ix].launch.clone();
+        let command = self.sessions[ix].command.clone();
         self.remove_session(id, cx);
-        self.start(project, launch, window, cx);
+        self.start(project, command, window, cx);
     }
 
     /// Stops an owned session. Dropping the terminal closes its PTY; the component signals the
     /// process group it created (SIGHUP), never processes found by name.
     fn remove_session(&mut self, id: TerminalSessionId, cx: &mut Context<Self>) {
         if let Some(ix) = self.sessions.iter().position(|s| s.id == id) {
-            let s = self.sessions.remove(ix);
-            if let Some(f) = &s.status_file {
-                let _ = std::fs::remove_file(f);
-            }
-            drop(s);
+            drop(self.sessions.remove(ix));
         }
         if self.active == Some(id) {
             let selected = self.session.read(cx).selected_project();
@@ -489,7 +440,6 @@ impl TerminalPanel {
         for id in ids {
             self.remove_session(id, cx);
         }
-        let _ = std::fs::remove_dir_all(&self.status_dir);
     }
 
     pub fn new_shell_for_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -516,42 +466,27 @@ impl TerminalPanel {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             );
-            col = col.child(
-                Button::new("new-shell")
-                    .small()
-                    .icon(Icon::new(gpui_kit::assets::IconName::SquareTerminal))
-                    .label("Shell")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start(project_id, None, window, cx)
-                    })),
-            );
-            for (ix, cfg) in project.launch_configs.iter().enumerate() {
-                let cfg = cfg.clone();
+            // The built-in Terminal first, then the commands of config.json.
+            let commands = cx
+                .try_global::<ShellCommands>()
+                .map(|c| c.0.clone())
+                .unwrap_or_default();
+            let choices = std::iter::once(None).chain(commands.into_iter().map(Some));
+            for (ix, command) in choices.enumerate() {
+                let name = command.as_ref().map_or("Terminal", |c| c.name.as_str());
                 col = col.child(
-                    Button::new(("launch", ix))
+                    Button::new(("start", ix))
                         .small()
-                        .icon(Icon::new(gpui_kit::assets::IconName::Play))
-                        .label(cfg.name.clone())
-                        .tooltip(format!(
-                            "{} {}",
-                            platform::tilde(Path::new(&cfg.executable)),
-                            cfg.args.join(" ")
-                        ))
+                        .accessibility_label(name.to_string())
+                        .child(command_icon(command.as_ref()))
+                        .child(SharedString::from(name.to_string()))
+                        .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.start(project_id, Some(cfg.clone()), window, cx)
+                            this.start(project_id, command.clone(), window, cx)
                         })),
                 );
             }
         }
-        col = col.child(
-            Button::new("edit-launch")
-                .xsmall()
-                .ghost()
-                .label("Edit Commands…")
-                .on_click(|_, window, cx| {
-                    window.dispatch_action(Box::new(crate::app::EditLaunchConfigs), cx)
-                }),
-        );
         col = col.child(div().h_2());
         col = col.child(
             Label::new("Sessions")
@@ -587,9 +522,8 @@ impl TerminalPanel {
                 let panel = panel.clone();
                 let active = Some(id) == self.active;
                 let state = match &s.state {
-                    SessionState::Running => "running".to_string(),
-                    SessionState::Exited { status: Some(c) } => format!("exited {c}"),
-                    SessionState::Exited { status: None } => "exited".to_string(),
+                    SessionState::Running => "running",
+                    SessionState::Exited => "exited",
                 };
                 col = col.child(
                     h_flex()
@@ -612,6 +546,7 @@ impl TerminalPanel {
                         } else {
                             cx.theme().muted_foreground
                         }))
+                        .child(command_icon(s.command.as_ref()))
                         .child(
                             Label::new(format!("{} #{}", s.title, id.0))
                                 .text_sm()
@@ -637,6 +572,16 @@ impl TerminalPanel {
     }
 }
 
+/// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
+fn command_icon(command: Option<&ShellCommand>) -> AnyElement {
+    match command.and_then(|c| c.icon.as_deref()).and_then(rad_icon) {
+        Some(path) => img(path).flex_none().size_3p5().into_any_element(),
+        None => Icon::new(gpui_kit::assets::IconName::SquareTerminal)
+            .small()
+            .into_any_element(),
+    }
+}
+
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_visibility(window, cx);
@@ -659,7 +604,7 @@ impl Render for TerminalPanel {
                     .py_1()
                     .border_b_1()
                     .border_color(cx.theme().border)
-                    .child(Icon::new(gpui_kit::assets::IconName::SquareTerminal).small())
+                    .child(command_icon(s.command.as_ref()))
                     .child(
                         Label::new(format!("{} — {}", project_name, s.title))
                             .text_sm()
@@ -680,12 +625,7 @@ impl Render for TerminalPanel {
                         SessionState::Running => Label::new("Running")
                             .text_xs()
                             .text_color(cx.theme().success),
-                        SessionState::Exited { status: Some(c) } => {
-                            Label::new(format!("Exited with status {c}"))
-                                .text_xs()
-                                .text_color(cx.theme().danger)
-                        }
-                        SessionState::Exited { status: None } => {
+                        SessionState::Exited => {
                             Label::new("Exited").text_xs().text_color(cx.theme().danger)
                         }
                     })
@@ -767,17 +707,6 @@ impl Render for TerminalPanel {
                                 .child(Icon::new(gpui_kit::assets::IconName::CircleAlert).small())
                                 .child(Label::new(e).text_sm().flex_1())
                                 .child(
-                                    Button::new("launch-settings")
-                                        .xsmall()
-                                        .label("Launch Settings…")
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(
-                                                Box::new(crate::app::EditLaunchConfigs),
-                                                cx,
-                                            )
-                                        }),
-                                )
-                                .child(
                                     Button::new("dismiss-error")
                                         .xsmall()
                                         .ghost()
@@ -791,11 +720,5 @@ impl Render for TerminalPanel {
                     })
                     .child(main),
             )
-    }
-}
-
-impl Drop for TerminalPanel {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.status_dir);
     }
 }

@@ -39,7 +39,7 @@ Driver: a guarded helper that sends keys only to VCR's process and refuses any c
 | 11 | Scrollback with mouse wheel after 300 lines | Earlier lines visible | **Passed** (400 lines) |
 | 12 | Switch Browse/Terminal/Review while output streams | Same process (same PID), all lines arrive | **Passed** (8 switches and a window resize during 80 streamed lines) |
 | 13 | Two sessions in two projects | Independent; selecting a project never moves a session | **Passed** |
-| 14 | Run `claude` from a saved command, send one short prompt | CLI works; exit shows status | **Passed after fix.** Every saved command failed at once (`shell:` prefix reached bash). Fixed; Claude Code ran one prompt that edited two files; `/exit` showed "Exited with status 0" |
+| 14 | Run `claude` from a saved command, send one short prompt | CLI works; exit shows status | **Passed after fix.** Every saved command failed at once (`shell:` prefix reached bash). Fixed; Claude Code ran one prompt that edited two files; `/exit` showed "Exited with status 0". Check text outdated (2026-11-30): saved commands were replaced by shell commands (#78) |
 | 15 | Terminate a session with a foreground child, and with a background job | Confirmation; no leftover processes | **Passed** (foreground `sleep`; two background jobs in their own process groups) |
 | 16 | Close window / Cmd-Q with running sessions | Confirmation with Cancel; Cancel keeps sessions | **Passed** (Cancel keeps both shells; Terminate and Quit leaves no shells or language servers) |
 | 17 | Remove a project with sessions | Cancel or Terminate and Remove; files untouched | **Passed** (its language server stops too) |
@@ -96,7 +96,7 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 
 ## Projects and groups (added 2026-11-27, not run yet)
 
-Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second hand-made workspace file that has one of the same project folders with another saved command and another build root.
+Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second hand-made workspace file that has one of the same project folders with another build root.
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
@@ -137,6 +137,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 75 | In Terminal, click Rename… in the session header, type a name, press Rename; double-click another session in the list; right-click a third and choose Rename…; try an empty name; then ⌘W on the renamed running session | The list, the header and the Terminate prompt show the new name; double-click selects the session and opens the same dialog over a hidden terminal; an empty name cannot be confirmed; the terminal comes back after the dialog closes | **Passed** (2026-11-29) |
 | 76 | Open three tabs in Browse and move the cursor in one; quit RAD from the Dock (right-click → Quit); reopen it | The same tabs open with the same active tab, cursor and scroll; the Projects bar and the panel widths are as before | **Failed** (2026-11-29): tabs, active tab, cursors and widths come back, the scroll position does not (the saved `scroll_y` is never applied at start). Fixed on 2026-11-30; check it again |
 | 77 | Start RAD from Finder; in a repository with a pre-commit hook that runs a tool from your login `PATH` (for example `npx` or `cargo fmt --check`), check a file and click Commit | The hook finds the tool; when the hook rejects the commit, the staged files are as before | **Failed** (2026-11-29): the hook found `cargo` through the login PATH, and a rejected commit kept the tracked staging; checked new (untracked) files stay staged after the rejection. Fixed on 2026-11-30; check it again |
+
+## Shell commands (added 2026-11-30, not run yet)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 78 | Terminal view without `shell_commands` in `config.json`: look at "New in <project>"; click Claude, type `/exit`; click Claude again and exit it with Ctrl-C twice; click Codex; then set `"shell_commands": []` and click back into RAD | Buttons Terminal, Claude (orange Claude icon) and Codex (terminal icon); each session row and header has the same icon and the command's name as title; after Claude exits (both ways), a shell prompt shows in the same session; with `[]` only Terminal is left; Terminal → Launch Settings… is gone | Not run yet |
+| 79 | Set a command that does not exist (`{"name": "X", "command": "nosuchcmd"}`) and one with a blank name; click back into RAD; start X; add `{"name": "Sleep", "command": "sleep 30"}`, start it and press Ctrl-C | A note names `shell_commands` (the blank entry is left out); X shows the shell's "command not found" and then a shell prompt; Sleep: in fish, zsh and bash 5 the session shows "Exited" (known limit, see docs/compatibility.md) | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

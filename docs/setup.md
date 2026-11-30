@@ -88,7 +88,11 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   },
   "theme": "default-light",
   "code_font": { "family": "Menlo", "size": 13 },
-  "commit_message": { "command": "~/prj/igr/rad/scripts/commit-message-codex.sh", "args": [] }
+  "commit_message": { "command": "~/prj/igr/rad/scripts/commit-message-codex.sh", "args": [] },
+  "shell_commands": [
+    { "name": "Claude", "command": "claude", "icon": "claude" },
+    { "name": "Codex", "command": "codex", "icon": "codex" }
+  ]
 }
 ```
 
@@ -99,6 +103,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `code_font.size` | Its size in pixels, from 6 to 72 |
 | `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off |
 | `commit_message.args` | Arguments for that command |
+| `shell_commands` | The commands the Terminal view starts, after the built-in Terminal. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `claude --resume`), and an optional `icon`: the name of an icon RAD ships (`claude`); without one, the terminal icon. Missing: Claude and Codex. `[]`: none. An entry without a name or a command is left out with a note |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 
@@ -132,7 +137,7 @@ Language Settings (Language menu) changes only the commands and JDK homes in `la
 ## 5 Terminal notes
 
 - New shells start your login shell from the user database (`/opt/homebrew/bin/fish` on the test Mac) in the project folder.
-- Saved commands (**Terminal → Launch Settings…**) store an executable, arguments, a start folder and non-secret environment overrides. RAD finds the executable with your login shell's `PATH`, so a Finder launch finds `claude` too. A leading `~/` in the executable or the start folder is your home folder.
+- The Terminal view starts **Terminal** (your login shell, ⌘T) or a command of `shell_commands` (Claude and Codex by default) in the project folder. A command runs as `<shell> -i -c` with your command, a new line and `exec <shell> -l`: your shell runs it with your `PATH` and aliases, so a Finder launch finds `claude` too, and when the program ends a new login shell takes over in the same session. The command is not added to the shell's history. Limit: a program that Ctrl-C stops by its signal (for example `npm run dev`) ends the session in fish, zsh and bash 5; start such programs from the Terminal button. Each button and each session shows the command's icon.
 - RAD does not change your shell files, `PATH` or terminal preferences.
 - The terminal is drawn above the rest of the window, so it hides while a dialog, a menu or a note is open. A note shows for a few seconds.
 - Quitting RAD or closing its window asks before it stops running sessions. Quitting from the Dock or at logout cannot be cancelled by RAD; sessions are then stopped without a prompt, and RAD still saves its window and tab state.

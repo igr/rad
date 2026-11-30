@@ -40,7 +40,6 @@ actions!(
         RestartLanguageServer,
         ReimportProject,
         ShowLanguageLog,
-        EditLaunchConfigs,
         OpenLanguageSettings,
         SetBuildRoot,
         ClearBuildRoot,
@@ -175,10 +174,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
         ]),
-        Menu::new("Terminal").items([
-            MenuItem::action("New Shell in Selected Project", NewShell),
-            MenuItem::action("Launch Settings…", EditLaunchConfigs),
-        ]),
+        Menu::new("Terminal").items([MenuItem::action("New Shell in Selected Project", NewShell)]),
         Menu::new("Language").items([
             MenuItem::action("Language Settings…", OpenLanguageSettings),
             MenuItem::separator(),

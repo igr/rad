@@ -51,6 +51,13 @@ pub struct RadIcons;
 
 pub const RAD_ICONS: &str = "rad/icons/";
 
+/// The path of icon `<name>.svg` when RAD ships it.
+pub fn rad_icon(name: &str) -> Option<SharedString> {
+    let file = format!("{name}.svg");
+    (!name.is_empty() && !name.contains('/') && RadIcons::get(&file).is_some())
+        .then(|| format!("{RAD_ICONS}{file}").into())
+}
+
 /// The app icon at 192 px (from `assets/rad-icon.png`), for the About dialog.
 pub const APP_ICON: &str = "rad/icons/app-icon.png";
 
@@ -98,6 +105,14 @@ mod tests {
             AppAssets.load("rad/icons/no-such.svg"),
             Ok(Some(_))
         ));
+    }
+
+    #[test]
+    fn rad_icons_are_found_by_name() {
+        assert_eq!(rad_icon("claude").as_deref(), Some("rad/icons/claude.svg"));
+        for missing in ["codex", "../claude", "", "icons/claude"] {
+            assert_eq!(rad_icon(missing), None, "{missing}");
+        }
     }
 
     #[test]

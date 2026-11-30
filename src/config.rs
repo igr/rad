@@ -25,6 +25,7 @@ pub struct AppConfig {
     pub code_font: CodeFont,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_message: Option<MessageCommand>,
+    pub shell_commands: Vec<ShellCommand>,
 }
 
 impl Default for AppConfig {
@@ -35,6 +36,7 @@ impl Default for AppConfig {
             theme: DEFAULT_THEME.into(),
             code_font: CodeFont::default(),
             commit_message: None,
+            shell_commands: default_shell_commands(),
         }
     }
 }
@@ -51,6 +53,34 @@ pub struct MessageCommand {
 pub struct CommitMessage(pub Option<MessageCommand>);
 
 impl gpui_kit::Global for CommitMessage {}
+
+/// A command the Terminal view starts in the login shell, after the built-in Terminal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShellCommand {
+    pub name: String,
+    /// What the shell runs, in the shell's own syntax.
+    pub command: String,
+    /// The name of an icon RAD ships (`assets/icons/<icon>.svg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+}
+
+/// The commands when `config.json` has no `shell_commands`.
+pub fn default_shell_commands() -> Vec<ShellCommand> {
+    [("Claude", "claude"), ("Codex", "codex")]
+        .into_iter()
+        .map(|(name, command)| ShellCommand {
+            name: name.into(),
+            command: command.into(),
+            icon: Some(command.into()),
+        })
+        .collect()
+}
+
+/// The `shell_commands` of the current `config.json`.
+pub struct ShellCommands(pub Vec<ShellCommand>);
+
+impl gpui_kit::Global for ShellCommands {}
 
 pub const DEFAULT_THEME: &str = "default-light";
 
@@ -97,6 +127,7 @@ pub struct Notes {
     pub language_servers: Option<String>,
     pub theme: Vec<String>,
     pub commit_message: Option<String>,
+    pub shell_commands: Option<String>,
 }
 
 impl Notes {
@@ -106,6 +137,7 @@ impl Notes {
             .iter()
             .chain(&self.language_servers)
             .chain(&self.commit_message)
+            .chain(&self.shell_commands)
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
@@ -231,14 +263,43 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
             Err(e) => off(e.to_string()),
         },
     };
+    let shell_commands = shell_commands_from(value.get("shell_commands"), &mut notes);
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
         theme,
         code_font,
         commit_message,
+        shell_commands,
     };
     (config, notes)
+}
+
+/// The `shell_commands` list. An entry without a name or a command is left out with a note.
+fn shell_commands_from(value: Option<&Value>, notes: &mut Notes) -> Vec<ShellCommand> {
+    let entries = match value {
+        None | Some(Value::Null) => return default_shell_commands(),
+        Some(Value::Array(entries)) => entries,
+        Some(_) => {
+            notes.shell_commands =
+                Some("config.json shell_commands is not a list; using Claude and Codex.".into());
+            return default_shell_commands();
+        }
+    };
+    let mut commands = Vec::new();
+    for entry in entries {
+        match serde_json::from_value::<ShellCommand>(entry.clone()) {
+            Ok(c) if !c.name.trim().is_empty() && !c.command.trim().is_empty() => commands.push(c),
+            _ => {
+                notes.shell_commands = Some(
+                    "config.json shell_commands: an entry needs a name and a command; it is left \
+                     out."
+                        .into(),
+                )
+            }
+        }
+    }
+    commands
 }
 
 /// The theme name and the code font. An old `theme` object (with `appearance`, colors and
@@ -689,6 +750,66 @@ mod tests {
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
         assert!(text.contains("\"theme\": \"default-light\""), "{text}");
         assert!(!text.contains("projects_active"), "{text}");
+    }
+
+    #[test]
+    fn shell_commands_default_to_claude_and_codex() {
+        let defaults = default_shell_commands();
+        let names: Vec<&str> = defaults.iter().map(|c| c.name.as_str()).collect();
+        let commands: Vec<&str> = defaults.iter().map(|c| c.command.as_str()).collect();
+        let icons: Vec<Option<&str>> = defaults.iter().map(|c| c.icon.as_deref()).collect();
+        assert_eq!(names, ["Claude", "Codex"]);
+        assert_eq!(commands, ["claude", "codex"]);
+        assert_eq!(icons, [Some("claude"), Some("codex")]);
+        for value in [
+            serde_json::json!({}),
+            serde_json::json!({ "shell_commands": null }),
+        ] {
+            let (config, notes) = from_value(&value);
+            assert_eq!(config.shell_commands, defaults, "{value}");
+            assert_eq!(notes, Notes::default(), "{value}");
+        }
+        let (config, notes) = from_value(&serde_json::json!({ "shell_commands": [] }));
+        assert!(config.shell_commands.is_empty());
+        assert_eq!(notes, Notes::default());
+        let dir = tempfile::tempdir().unwrap();
+        load(dir.path());
+        let text = fs::read_to_string(config_path(dir.path())).unwrap();
+        assert!(
+            text.contains("\"shell_commands\"")
+                && text.contains("Claude")
+                && text.contains("Codex"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn bad_shell_commands_are_left_out_with_a_note() {
+        let (config, notes) = from_value(&serde_json::json!({ "shell_commands": [
+            { "name": "A", "command": "a" },
+            { "name": " ", "command": "b" },
+            { "name": "C" },
+            7
+        ] }));
+        assert_eq!(
+            config.shell_commands,
+            [ShellCommand {
+                name: "A".into(),
+                command: "a".into(),
+                icon: None
+            }]
+        );
+        assert!(
+            notes
+                .shell_commands
+                .as_deref()
+                .is_some_and(|n| n.contains("shell_commands")),
+            "{notes:?}"
+        );
+        let (config, notes) = from_value(&serde_json::json!({ "shell_commands": "claude" }));
+        assert_eq!(config.shell_commands, default_shell_commands());
+        assert!(notes.shell_commands.is_some());
+        assert!(notes.all().iter().any(|n| n.contains("shell_commands")));
     }
 
     #[test]

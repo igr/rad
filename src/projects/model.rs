@@ -38,7 +38,6 @@ macro_rules! id_type {
 
 id_type!(ProjectId);
 id_type!(GroupId);
-id_type!(LaunchConfigId);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,8 +68,6 @@ pub struct Project {
     /// Optional Maven/Gradle import root chosen by the user.
     #[serde(default)]
     pub build_root_override: Option<PathBuf>,
-    #[serde(default)]
-    pub launch_configs: Vec<LaunchConfig>,
     /// The group that holds the project; `None` means no group.
     #[serde(default)]
     pub group: Option<GroupId>,
@@ -83,38 +80,7 @@ impl Project {
             name: name.into(),
             root,
             build_root_override: None,
-            launch_configs: Vec::new(),
             group: None,
-        }
-    }
-}
-
-/// A saved way to start a terminal program. Contains no secrets.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct LaunchConfig {
-    pub id: LaunchConfigId,
-    pub name: String,
-    /// Executable name or path; `~/` is the home folder.
-    pub executable: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Initial directory. `None` means the project root.
-    #[serde(default)]
-    pub cwd: Option<PathBuf>,
-    /// Explicit non-secret environment overrides.
-    #[serde(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-impl LaunchConfig {
-    pub fn new(name: impl Into<String>, executable: impl Into<String>, args: Vec<String>) -> Self {
-        Self {
-            id: LaunchConfigId::new(),
-            name: name.into(),
-            executable: executable.into(),
-            args,
-            cwd: None,
-            env: BTreeMap::new(),
         }
     }
 }

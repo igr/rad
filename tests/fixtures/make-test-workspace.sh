@@ -16,12 +16,10 @@ import json, os, sys, uuid
 target, root = sys.argv[1], sys.argv[2]
 fx = os.path.join(target, "fx")
 gid = str(uuid.uuid4())
-def project(name, path, launch=()):
-    return {"id": str(uuid.uuid4()), "name": name, "root": path, "launch_configs": list(launch),
-            "group": gid}
-claude = {"id": str(uuid.uuid4()), "name": "Claude", "executable": "claude", "args": []}
+def project(name, path):
+    return {"id": str(uuid.uuid4()), "name": name, "root": path, "group": gid}
 projects = [
-    project("repo", f"{fx}/repo", [claude]),
+    project("repo", f"{fx}/repo"),
     project("repo-linked", f"{fx}/repo-linked"),
     project("unborn", f"{fx}/unborn"),
     project("conflict", f"{fx}/conflict"),

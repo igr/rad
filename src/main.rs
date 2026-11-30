@@ -19,6 +19,7 @@ fn main() {
             let dir = projects::persistence::config_dir();
             let (config, _) = config::load(&dir);
             cx.set_global(config::CommitMessage(config.commit_message.clone()));
+            cx.set_global(config::ShellCommands(config.shell_commands.clone()));
             let (theme, _) = config::UiTheme::load(&dir, &config.theme);
             config::apply_theme(&theme, cx);
             cx.set_global(theme);

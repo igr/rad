@@ -1,10 +1,10 @@
-//! Language Settings and Launch Settings dialogs (recovery: choose an executable or runtime).
+//! Language Settings dialog (recovery: choose an executable or runtime).
 
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, StyledExt as _,
-    button::{Button, ButtonVariants as _},
+    ActiveTheme as _, Sizable as _, StyledExt as _,
+    button::Button,
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
@@ -17,9 +17,7 @@ use crate::language::LanguageManager;
 use crate::language::launch::{JDT_MIN_JAVA, java_major};
 use crate::language::settings::{LanguageSettings, ServerCommand, resolve};
 use crate::platform;
-use crate::projects::model::{LaunchConfig, LaunchConfigId, ProjectId};
 use crate::projects::session::Session;
-use crate::terminal::launch::{join_args, parse_args_and_env};
 
 fn input(
     window: &mut Window,
@@ -262,199 +260,5 @@ impl Render for LanguageSettingsView {
                     .text_color(cx.theme().muted_foreground),
             )
             .when_some(self.error.clone(), |d, e| d.child(Label::new(e).text_sm().text_color(cx.theme().danger)))
-    }
-}
-
-struct ConfigRow {
-    id: LaunchConfigId,
-    name: Entity<InputState>,
-    executable: Entity<InputState>,
-    args: Entity<InputState>,
-    cwd: Entity<InputState>,
-    env: Entity<InputState>,
-}
-
-pub struct LaunchSettingsView {
-    session: Entity<Session>,
-    project: ProjectId,
-    rows: Vec<ConfigRow>,
-    error: Option<String>,
-}
-
-impl LaunchSettingsView {
-    pub fn new(
-        session: Entity<Session>,
-        project: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let configs = session
-            .read(cx)
-            .store
-            .project(project)
-            .map(|p| p.launch_configs.clone())
-            .unwrap_or_default();
-        let mut this = Self {
-            session,
-            project,
-            rows: Vec::new(),
-            error: None,
-        };
-        for c in configs {
-            this.push_row(&c, window, cx);
-        }
-        this
-    }
-
-    fn push_row(&mut self, c: &LaunchConfig, window: &mut Window, cx: &mut Context<Self>) {
-        let env: Vec<String> = c.env.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        self.rows.push(ConfigRow {
-            id: c.id,
-            name: input(window, cx, &c.name, "Name"),
-            executable: input(
-                window,
-                cx,
-                &c.executable,
-                "Executable (name or absolute path)",
-            ),
-            args: input(window, cx, &join_args(&c.args), "Arguments"),
-            cwd: input(
-                window,
-                cx,
-                &c.cwd
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default(),
-                "Start in (default: project root)",
-            ),
-            env: input(
-                window,
-                cx,
-                &join_args(&env),
-                "Environment overrides: KEY=value …",
-            ),
-        });
-    }
-
-    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let c = LaunchConfig::new("Claude", "claude", Vec::new());
-        self.push_row(&c, window, cx);
-        cx.notify();
-    }
-
-    /// Validates and stores the configurations. Returns false and shows the problem otherwise.
-    pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut out = Vec::new();
-        for (ix, r) in self.rows.iter().enumerate() {
-            let v = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
-            let name = v(&r.name);
-            let executable = v(&r.executable);
-            if name.is_empty() || executable.is_empty() {
-                self.error = Some(format!(
-                    "Configuration {} needs a name and an executable.",
-                    ix + 1
-                ));
-                cx.notify();
-                return false;
-            }
-            let (args, env) = match parse_args_and_env(&v(&r.args), &v(&r.env)) {
-                Ok(parsed) => parsed,
-                Err(e) => {
-                    self.error = Some(format!("{name}: {e}"));
-                    cx.notify();
-                    return false;
-                }
-            };
-            let cwd = Some(v(&r.cwd)).filter(|s| !s.is_empty()).map(PathBuf::from);
-            out.push(LaunchConfig {
-                id: r.id,
-                name,
-                executable,
-                args,
-                cwd,
-                env,
-            });
-        }
-        let project = self.project;
-        self.session.update(cx, |s, cx| {
-            if let Some(p) = s.store.project_mut(project) {
-                p.launch_configs = out;
-            }
-            s.mark_dirty(cx);
-            cx.notify();
-        });
-        true
-    }
-}
-
-impl Render for LaunchSettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .session
-            .read(cx)
-            .store
-            .project(self.project)
-            .map(|p| p.name.clone())
-            .unwrap_or_default();
-        let mut col = v_flex().gap_3().w(px(620.)).child(
-            Label::new(format!(
-                "Saved commands for “{name}”. They run in the project folder unless you set another. Secrets do not belong here."
-            ))
-            .text_sm()
-            .text_color(cx.theme().muted_foreground),
-        );
-        for (ix, r) in self.rows.iter().enumerate() {
-            let exe = r.executable.clone();
-            col = col.child(
-                v_flex()
-                    .gap_1()
-                    .p_2()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .rounded(cx.theme().radius)
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(div().flex_1().child(Input::new(&r.name).small()))
-                            .child(
-                                Button::new(("remove-launch", ix))
-                                    .small()
-                                    .ghost()
-                                    .icon(IconName::Close)
-                                    .tooltip("Remove")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.rows.remove(ix);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(div().flex_1().child(Input::new(&r.executable).small()))
-                            .child(
-                                Button::new(("choose-exe", ix))
-                                    .small()
-                                    .label("Choose…")
-                                    .on_click(move |_, window, cx| {
-                                        choose_file(exe.clone(), window, cx)
-                                    }),
-                            ),
-                    )
-                    .child(Input::new(&r.args).small())
-                    .child(Input::new(&r.cwd).small())
-                    .child(Input::new(&r.env).small()),
-            );
-        }
-        col.child(
-            Button::new("add-launch")
-                .small()
-                .icon(IconName::Plus)
-                .label("Add Command")
-                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-        )
-        .when_some(self.error.clone(), |d, e| {
-            d.child(Label::new(e).text_sm().text_color(cx.theme().danger))
-        })
     }
 }

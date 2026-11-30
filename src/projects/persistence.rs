@@ -155,7 +155,7 @@ pub fn save_projects(base: &Path, store: &ProjectStore) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::model::{LaunchConfig, ProjectId, ProjectUi};
+    use crate::projects::model::{ProjectId, ProjectUi};
 
     #[test]
     fn config_dir_prefers_overrides() {
@@ -204,14 +204,6 @@ mod tests {
         let g = s.new_group("Work").unwrap();
         let a = s.add_project("/tmp/with space/a".into(), Some(g));
         s.add_project("/tmp/b".into(), None);
-        s.project_mut(a)
-            .unwrap()
-            .launch_configs
-            .push(LaunchConfig::new(
-                "Claude",
-                "claude",
-                vec!["--verbose".into()],
-            ));
         s.open_project(a);
         s.ui.sidebar_width = 300.0;
         s.ui.projects.insert(
@@ -223,6 +215,29 @@ mod tests {
         );
         save_projects(dir.path(), &s).unwrap();
         assert_eq!(load_projects(dir.path()).unwrap(), s);
+    }
+
+    #[test]
+    fn an_old_projects_file_with_saved_commands_loads_and_drops_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = ProjectStore::default();
+        let a = s.add_project("/tmp/a".into(), None);
+        save_projects(dir.path(), &s).unwrap();
+        // A saved command as an earlier RAD wrote it.
+        let path = projects_path(dir.path());
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["projects"][0]["launch_configs"] = serde_json::json!([{
+            "id": "6f2c1d0e-9c3a-4b8e-8a51-0d3b5c2a7e11",
+            "name": "Claude",
+            "executable": "claude"
+        }]);
+        std::fs::write(&path, value.to_string()).unwrap();
+        let loaded = load_projects(dir.path()).unwrap();
+        assert_eq!(loaded.project(a).map(|p| p.name.as_str()), Some("a"));
+        save_projects(dir.path(), &loaded).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("launch_configs"), "{text}");
     }
 
     #[test]
