@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::{DialogAction, DialogClose, DialogFooter},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
@@ -2326,24 +2326,36 @@ impl Render for ReviewView {
             .map(|w| {
                 let text = base_button(&w.branch);
                 let root = w.info.root.clone();
-                let (colors, warning) = (crate::config::colors(cx), cx.theme().warning);
-                let look = if text.problem {
-                    ButtonCustomVariant::new(cx)
-                        .foreground(warning)
-                        .hover(warning.opacity(0.15))
-                        .active(warning.opacity(0.25))
+                let colors = crate::config::colors(cx);
+                let theme = cx.theme();
+                // Drawn by hand: the kit's custom button shows its color at 20%, never solid.
+                let (bg, fg) = if text.problem {
+                    (theme.transparent, theme.warning)
                 } else {
-                    ButtonCustomVariant::new(cx)
-                        .color(colors.base_badge)
-                        .foreground(colors.base_badge_foreground)
-                        .hover(colors.base_badge.opacity(0.85))
-                        .active(colors.base_badge.opacity(0.7))
+                    (colors.base_badge, colors.base_badge_foreground)
                 };
-                Button::new("review-base")
-                    .xsmall()
-                    .custom(look)
-                    .label(text.label)
-                    .tooltip(text.tooltip)
+                let hover = if text.problem {
+                    theme.warning.opacity(0.15)
+                } else {
+                    colors.base_badge.opacity(0.85)
+                };
+                let tooltip = SharedString::from(text.tooltip);
+                h_flex()
+                    .id("review-base")
+                    .flex_none()
+                    .h_5()
+                    .px_2()
+                    .rounded(theme.radius)
+                    .text_xs()
+                    .bg(bg)
+                    .text_color(fg)
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover))
+                    .child(text.label)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    })
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.change_base(root.clone(), window, cx)
                     }))

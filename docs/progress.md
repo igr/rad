@@ -706,6 +706,7 @@ Not checked in the GUI: manual check #85.
 ## Base button in Review (2026-12-01)
 
 - In Branch commits mode, Review's top row has a yellow base button after Branch commits: `base: main` (a commit as Use as Base set it: its short id). Its tooltip says how many commits HEAD has since the base; a click opens Change base. When there is no base or the comparison fails, it reads "Choose base…" in the warning color, and the list says why.
+- The button is drawn by hand: the kit's custom button shows its color at 20%, so it was a faint tint, unreadable in the dark theme (found by the site's screenshot run).
 - The list no longer has the base row with its Change base… button. The Tree keeps its "base" badge. The notes that pointed to Change base… now point to Choose base….
 
 | Test | Proves |
