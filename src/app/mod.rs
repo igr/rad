@@ -37,6 +37,7 @@ actions!(
         CopyReference,
         NewShell,
         ToggleOutline,
+        ToggleCompactFolders,
         ToggleTree,
         ToggleProjects,
         ToggleDiffLayout,
@@ -136,8 +137,10 @@ pub fn init(cx: &mut App) {
     set_menus(cx);
 }
 
-/// The app menus; View → Theme lists the themes and marks the current one.
+/// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
+/// Folders has a check mark while it is on.
 pub fn set_menus(cx: &mut App) {
+    let compact = crate::config::compact_folders(cx);
     let theme = cx.global::<crate::config::UiTheme>();
     let themes: Vec<MenuItem> = theme
         .names
@@ -187,6 +190,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),
+            MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
             MenuItem::action("Toggle Tree", ToggleTree),
             MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),

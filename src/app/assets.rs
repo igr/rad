@@ -39,6 +39,10 @@ gpui_kit::assets::icon_assets!(
         Settings,
         TextSearch,
         FileSearch,
+        CirclePlus,
+        GitCommitHorizontal,
+        ArrowUpFromLine,
+        ArrowBigUpDash,
         Package,
         Sparkles
     ]

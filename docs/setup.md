@@ -92,7 +92,8 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
   "shell_commands": [
     { "name": "Claude", "command": "claude", "icon": "claude" },
     { "name": "Codex", "command": "codex", "icon": "codex" }
-  ]
+  ],
+  "compact_folders": true
 }
 ```
 
@@ -104,6 +105,7 @@ RAD writes the file with defaults when it is missing, and reads it again each ti
 | `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off. Generate also stays off until a file is checked in Review; its tooltip says why |
 | `commit_message.args` | Arguments for that command |
 | `shell_commands` | The commands the Terminal view starts, after the built-in Terminal. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `claude --resume`), and an optional `icon`: the name of an icon RAD ships (`claude`, `codex`; a light theme uses its light version when there is one); without one, the terminal icon. Missing: Claude and Codex. `[]`: none. An entry without a name or a command is left out with a note |
+| `compact_folders` | Browse's file tree joins a chain of folders that each hold only one folder on one row, such as `src/main/java`; one click opens or closes the chain. `true` by default. View → Compact Folders sets it too. A value that is not `true` or `false` gives a note and uses `true` |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 
@@ -122,13 +124,16 @@ A theme is a JSON file in the UI kit's theme format (`name`, `mode`, `colors`, `
 | `git_new` | Browse file tree: a new file (untracked, or added to the index) |
 | `git_modified` | Browse file tree: a changed or renamed file |
 | `git_conflict` | Browse file tree: a file with a merge conflict |
+| `branch_badge`, `branch_badge_foreground` | Review Tree: the badge of a branch name, and its text |
+| `head_badge`, `head_badge_foreground` | Review Tree: the HEAD badge, and its text |
+| `base_badge`, `base_badge_foreground` | Review: the base button after Branch commits (it shows the base, such as `base: main`, and a click opens Change base) and the Tree's "base" badge on the commit that Branch commits compares against, and their text. A tag uses the kit's secondary color |
 | `terminal` | The terminal colors: `background`, `foreground`, and a `palette` of the 16 ANSI colors, each `#rrggbb`. Without it the terminal uses Ghostty's own colors (as `default-light` does). A theme change recolors running terminals |
 
 In `default-dark` the title bar, the Projects bar and the side panels use Islands' main-window color (`#26282C`), and the center uses the darker island color (`#191A1C`). Its terminal uses IntelliJ's console colors.
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing `rad` key, or `null`, uses the color of the built-in theme with the same mode. An invalid color does the same and shows a note; invalid `terminal` colors give a note and Ghostty's colors. A theme that is missing or cannot be read uses `default-light` and shows a note. The light Git colors are GitHub's; the dark ones are IntelliJ's.
 
-**Tree.** The Tree button in Review's top row (or ⌘T while Review shows, View → Toggle Tree) opens a panel on the right with Git's text graph of HEAD and the local branches (`git log --graph`, at most 500 commits). Each commit takes two lines: the author, the ref names as badges and the date; then the short id and the subject. A click on a commit shows its files against its first parent in the list, and their diffs; the Uncommitted and Branch commits buttons go back. Right-click a commit for Use as Base (Branch commits then compares HEAD with that commit, or with the point where its branch splits off from HEAD) or Copy Commit Id. The tree marks that point ("base"), shows only local branch and tag names, and reads Git again after a commit, a checkout or a fetch. Closing the Tree goes back to the mode's list.
+**Tree.** The Tree button in Review's top row (or ⌘T while Review shows, View → Toggle Tree) opens a panel on the right with Git's text graph of HEAD and the local branches (`git log --graph`, at most 500 commits). Each commit takes two lines: the author, the ref names as badges and the date; then the short id and the subject. A click on a commit shows its files against its first parent in the list, and their diffs. Above the files, a block shows the commit's author and committer with their dates (local time), its ref names, its full id and its whole message; it grows up to half of the panel, then scrolls; the Uncommitted and Branch commits buttons go back. Right-click a commit for Use as Base (Branch commits then compares HEAD with that commit, or with the point where its branch splits off from HEAD) or Copy Commit Id. The tree marks that point ("base"), shows only local branch and tag names, and reads Git again after a commit, a checkout or a fetch. Closing the Tree goes back to the mode's list.
 
 **Push and Force Push.** The buttons under the Tree push the current branch. Push sends it to its upstream; a branch without an upstream goes to `origin` under the same name and gets `origin` as its upstream. Force Push asks first and uses `--force-with-lease`: Git refuses it when the remote branch changed after your last fetch. Git runs without a terminal, so a remote that asks for a password fails; use an SSH key in an agent or a credential helper. Git's error text shows under the buttons. A detached HEAD, or a branch without an upstream in a repository without `origin`, is refused with a note.
 

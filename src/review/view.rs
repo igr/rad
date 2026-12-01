@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     checkbox::Checkbox,
     dialog::{DialogAction, DialogClose, DialogFooter},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
@@ -26,7 +26,10 @@ use super::branch::{self, BranchOutcome};
 use super::checks::{Checks, checkable};
 use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
-use super::history::{self, CommitChanges, HISTORY_LIMIT, HistoryOutcome, TreeCommit, TreeLine};
+use super::history::{
+    self, CommitChanges, CommitDetails, HISTORY_LIMIT, HistoryOutcome, RefKind, TreeCommit,
+    TreeLine,
+};
 use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::push;
@@ -46,6 +49,15 @@ enum Load<T> {
     Failed(String),
 }
 
+impl<T> Load<T> {
+    fn from_result(result: anyhow::Result<T>) -> Self {
+        match result {
+            Ok(value) => Self::Ready(value),
+            Err(e) => Self::Failed(format!("{e:#}")),
+        }
+    }
+}
+
 /// Review's Tree: the history of the shown worktree.
 struct TreeState {
     worktree: PathBuf,
@@ -61,9 +73,8 @@ struct TreeState {
 struct ShownCommit {
     worktree: PathBuf,
     id: String,
-    /// Short id and subject.
-    title: String,
     changes: Load<CommitChanges>,
+    details: Load<CommitDetails>,
     _task: Option<Task<()>>,
 }
 
@@ -134,6 +145,28 @@ impl WorktreeReview {
     }
 }
 
+/// A ref name as a badge, in the colors of its kind (the Tree and the commit details).
+fn ref_badge(
+    name: String,
+    kind: RefKind,
+    theme: &gpui_kit::component::Theme,
+    colors: &crate::config::Colors,
+) -> Div {
+    let (bg, fg) = match kind {
+        RefKind::Head => (colors.head_badge, colors.head_badge_foreground),
+        RefKind::Branch => (colors.branch_badge, colors.branch_badge_foreground),
+        RefKind::Tag => (theme.secondary, theme.secondary_foreground),
+    };
+    div()
+        .px_1()
+        .rounded(theme.radius)
+        .text_xs()
+        .truncate()
+        .bg(bg)
+        .text_color(fg)
+        .child(name)
+}
+
 fn is_branch(category: Category) -> bool {
     category == Category::BranchCommits
 }
@@ -186,11 +219,49 @@ fn generate_tooltip(configured: bool, some_checked: bool) -> Option<&'static str
     }
 }
 
-fn commits_since(n: usize, base: &str) -> String {
-    // A full commit id (from Use as Base) reads better short.
+/// A base as Review shows it: a full commit id (from Use as Base) reads better short.
+fn base_name(base: &str) -> &str {
     let full_id = base.len() >= 40 && base.bytes().all(|b| b.is_ascii_hexdigit());
-    let base = if full_id { &base[..7] } else { base };
-    format!("{n} commit{} since {base}", if n == 1 { "" } else { "s" })
+    if full_id { &base[..7] } else { base }
+}
+
+fn commits_since(n: usize, base: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} commit{s} since {}", base_name(base))
+}
+
+/// The base button of Review's top row.
+#[derive(Debug, PartialEq)]
+struct BaseButton {
+    label: String,
+    tooltip: String,
+    /// No base to compare with, or the comparison failed: the button shows a warning.
+    problem: bool,
+}
+
+fn base_button(branch: &Load<BranchOutcome>) -> BaseButton {
+    let button = |label: &str, tooltip: String, problem| BaseButton {
+        label: label.into(),
+        tooltip,
+        problem,
+    };
+    match branch {
+        Load::Loading => button("base…", "Reading the branch…".into(), false),
+        Load::Ready(BranchOutcome::Ready(d)) => BaseButton {
+            label: format!("base: {}", base_name(&d.base)),
+            tooltip: format!(
+                "{}. Click to change the base.",
+                commits_since(d.commits, &d.base)
+            ),
+            problem: false,
+        },
+        Load::Ready(BranchOutcome::Note(text)) => button("Choose base…", text.clone(), true),
+        Load::Failed(e) => button(
+            "Choose base…",
+            format!("Branch comparison failed: {e}"),
+            true,
+        ),
+    }
 }
 
 /// Identity of the selected row: worktree, category and raw path.
@@ -213,8 +284,6 @@ enum Tone {
 
 #[derive(Clone)]
 enum Row {
-    /// The short id and subject of the commit the list shows.
-    CommitTitle { text: String },
     Worktree {
         name: String,
         linked: bool,
@@ -225,12 +294,6 @@ enum Row {
         text: String,
         tone: Tone,
         retry: Option<PathBuf>,
-    },
-    /// The branch summary or a branch note, with a Change base button.
-    Base {
-        worktree: PathBuf,
-        text: String,
-        tone: Tone,
     },
     Category {
         category: Category,
@@ -1009,15 +1072,18 @@ impl ReviewView {
         let (root, id) = (worktree.clone(), commit.id.clone());
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let (r, i) = (root.clone(), id.clone());
-            let read = cx
-                .background_spawn(async move { history::commit_changes(&r, &i) })
+            let (changes, details) = cx
+                .background_spawn(async move {
+                    (
+                        history::commit_changes(&r, &i),
+                        history::commit_details(&r, &i),
+                    )
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(c) = this.shown_commit.as_mut().filter(|c| c.id == id) {
-                    c.changes = match read {
-                        Ok(changes) => Load::Ready(changes),
-                        Err(e) => Load::Failed(format!("{e:#}")),
-                    };
+                    c.changes = Load::from_result(changes);
+                    c.details = Load::from_result(details);
                     cx.notify();
                 }
             });
@@ -1025,8 +1091,8 @@ impl ReviewView {
         self.shown_commit = Some(ShownCommit {
             worktree,
             id: commit.id,
-            title: format!("{} {}", commit.short, commit.subject),
             changes: Load::Loading,
+            details: Load::Loading,
             _task: Some(task),
         });
         cx.notify();
@@ -1133,6 +1199,7 @@ impl ReviewView {
                             Button::new("force-push")
                                 .small()
                                 .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::ArrowBigUpDash))
                                 .label(if running == Some(true) {
                                     "Force Pushing…"
                                 } else {
@@ -1149,7 +1216,8 @@ impl ReviewView {
                         .child(
                             Button::new("push")
                                 .small()
-                                .primary()
+                                .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::ArrowUpFromLine))
                                 .label(if running == Some(false) {
                                     "Pushing…"
                                 } else {
@@ -1289,38 +1357,27 @@ impl ReviewView {
         }
     }
 
+    /// The rows of Branch commits. The base and its button are in the top row; the list says only
+    /// why there is nothing to compare.
     fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview) {
-        let worktree = w.info.root.clone();
+        let note = |text: String, tone| Row::Note {
+            text,
+            tone,
+            retry: None,
+        };
         match &w.branch {
-            Load::Loading => rows.push(Row::Note {
-                text: "Reading branch…".into(),
-                tone: Tone::Muted,
-                retry: None,
-            }),
-            // Change base… stays reachable: a saved base can be the cause.
-            Load::Failed(e) => rows.push(Row::Base {
-                worktree,
-                text: format!("Branch comparison failed: {e}"),
-                tone: Tone::Danger,
-            }),
-            Load::Ready(BranchOutcome::Note(text)) => rows.push(Row::Base {
-                worktree,
-                text: text.clone(),
-                tone: Tone::Warning,
-            }),
+            Load::Loading => rows.push(note("Reading branch…".into(), Tone::Muted)),
+            Load::Failed(e) => {
+                rows.push(note(format!("Branch comparison failed: {e}"), Tone::Danger))
+            }
+            Load::Ready(BranchOutcome::Note(text)) => rows.push(note(text.clone(), Tone::Warning)),
             Load::Ready(BranchOutcome::Ready(d)) => {
-                rows.push(Row::Base {
-                    worktree,
-                    text: commits_since(d.commits, &d.base),
-                    tone: Tone::Muted,
-                });
                 if d.changes.is_empty() {
                     let what = if d.commits == 0 { "commits" } else { "changes" };
-                    rows.push(Row::Note {
-                        text: format!("No {what} since {}.", d.base),
-                        tone: Tone::Muted,
-                        retry: None,
-                    });
+                    rows.push(note(
+                        format!("No {what} since {}.", base_name(&d.base)),
+                        Tone::Muted,
+                    ));
                 } else {
                     self.push_category(rows, &w.info.root, Category::BranchCommits, &d.changes);
                 }
@@ -1370,9 +1427,6 @@ impl ReviewView {
                 .as_ref()
                 .filter(|c| c.worktree == w.info.root)
             {
-                rows.push(Row::CommitTitle {
-                    text: c.title.clone(),
-                });
                 let note = |text: String, tone| Row::Note {
                     text,
                     tone,
@@ -1525,6 +1579,8 @@ impl ReviewView {
                         .child(
                             Button::new("stage")
                                 .small()
+                                .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::CirclePlus))
                                 .label(label("Stage", "Staging…"))
                                 .disabled(busy || !some_to_add)
                                 .on_click(
@@ -1536,7 +1592,8 @@ impl ReviewView {
                         .child(
                             Button::new("commit")
                                 .small()
-                                .primary()
+                                .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
                                 .label(label("Commit", "Committing…"))
                                 .disabled(busy || !some_checked || blank)
                                 .on_click(
@@ -1702,11 +1759,6 @@ impl ReviewView {
                         .px_2()
                         .w_full();
                     match row {
-                        Row::CommitTitle { text } => base
-                            .pt_1()
-                            .child(Icon::new(gpui_kit::assets::IconName::GitBranch).small())
-                            .child(Label::new(text).font_semibold().text_sm().truncate())
-                            .into_any_element(),
                         Row::Worktree {
                             name,
                             linked,
@@ -1738,32 +1790,6 @@ impl ReviewView {
                                         .truncate(),
                                 )
                             })
-                            .into_any_element(),
-                        Row::Base {
-                            worktree,
-                            text,
-                            tone,
-                        } => base
-                            .pl_3()
-                            .child(
-                                Label::new(text)
-                                    .text_xs()
-                                    .truncate()
-                                    .flex_1()
-                                    .text_color(tone_color(tone)),
-                            )
-                            .child(
-                                Button::new(("change-base", ix))
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Change base…")
-                                    .on_click(move |_, window, cx| {
-                                        let worktree = worktree.clone();
-                                        let _ = view.update(cx, |this, cx| {
-                                            this.change_base(worktree, window, cx)
-                                        });
-                                    }),
-                            )
                             .into_any_element(),
                         Row::Note { text, tone, retry } => base
                             .child(
@@ -1896,11 +1922,93 @@ impl ReviewView {
         .into_any_element()
     }
 
+    /// The block above a shown commit's files: who made it and when, its ref names, its id and
+    /// its whole message. It grows up to half of the panel, then scrolls.
+    fn render_commit_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let c = self.shown_commit.as_ref()?;
+        let theme = cx.theme().clone();
+        let colors = crate::config::colors(cx);
+        // Each commit gets its own id, so a new commit's message starts at the top.
+        let block = v_flex()
+            .id(SharedString::from(format!("commit-details-{}", c.id)))
+            .flex_shrink_0()
+            .max_h(relative(0.5))
+            .overflow_y_scroll()
+            .p_2()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border);
+        let d = match &c.details {
+            Load::Loading => return None,
+            Load::Failed(e) => {
+                let text = format!("Reading the commit's details failed: {e}");
+                return Some(
+                    block
+                        .child(Label::new(text).text_xs().text_color(theme.danger))
+                        .into_any_element(),
+                );
+            }
+            Load::Ready(d) => d,
+        };
+        let field = |label: &'static str, value: AnyElement| {
+            h_flex()
+                .gap_2()
+                .child(
+                    Label::new(label)
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .w(px(92.))
+                        .flex_shrink_0()
+                        .text_right(),
+                )
+                .child(div().flex_1().min_w_0().child(value))
+        };
+        let text = |s: &str| {
+            Label::new(s.to_string())
+                .text_xs()
+                .truncate()
+                .into_any_element()
+        };
+        // The names as the Tree shows them now: they move with a commit, a checkout or a tag.
+        let refs = match self.tree.as_ref().map(|t| &t.history) {
+            Some(Load::Ready(HistoryOutcome::Ready(h))) => h.refs_of(&c.id).unwrap_or(&d.refs),
+            _ => &d.refs,
+        };
+        let badges = history::ref_badges(refs);
+        let fields = v_flex()
+            .gap_0p5()
+            .child(field("Author", text(&d.author)))
+            .child(field("Author Date", text(&d.author_date)))
+            .child(field("Committer", text(&d.committer)))
+            .child(field("Committer Date", text(&d.committer_date)))
+            .when(!badges.is_empty(), |v| {
+                let refs = h_flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .children(
+                        badges
+                            .into_iter()
+                            .map(|b| ref_badge(b.name, b.kind, &theme, &colors)),
+                    )
+                    .into_any_element();
+                v.child(field("Refs", refs))
+            })
+            .child(field("Commit Hash", text(&d.id)));
+        Some(
+            block
+                .child(fields)
+                .child(div().h_px().flex_shrink_0().bg(theme.border))
+                .child(Label::new(d.message.clone()).text_sm())
+                .into_any_element(),
+        )
+    }
+
     /// The Tree: Git's text graph of the shown worktree, a commit on two lines (author, ref names
     /// and date; short id and subject). A click shows a commit's files; a right-click offers Use
     /// as Base and Copy Commit Id.
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let colors = crate::config::colors(cx);
         let note = |text: String| {
             v_flex()
                 .p_2()
@@ -1961,20 +2069,7 @@ impl ReviewView {
             let badges = history::ref_badges(&commit.refs);
             let more = badges.len() > 3;
             let has_refs = !badges.is_empty() || is_base;
-            let badge = |name: String, tag: bool| {
-                div()
-                    .px_1()
-                    .rounded(theme.radius)
-                    .text_xs()
-                    .truncate()
-                    .when(!tag, |d| {
-                        d.bg(theme.primary).text_color(theme.primary_foreground)
-                    })
-                    .when(tag, |d| {
-                        d.bg(theme.secondary).text_color(theme.secondary_foreground)
-                    })
-                    .child(name)
-            };
+            let badge = |name: String, kind: RefKind| ref_badge(name, kind, &theme, &colors);
             // In a narrow Tree the author gives up its width first, then the date, then the badges:
             // the refs and the part after the author do not shrink, but are never wider than
             // their container.
@@ -1985,19 +2080,17 @@ impl ReviewView {
                 .flex_shrink_0()
                 .min_w_0()
                 .max_w_full()
-                .children(badges.into_iter().take(3).map(|b| badge(b.name, b.tag)))
-                .when(more, |h| h.child(badge("…".into(), true)))
-                // An outlined badge in the text color: readable on light and dark themes.
+                .children(badges.into_iter().take(3).map(|b| badge(b.name, b.kind)))
+                .when(more, |h| h.child(badge("…".into(), RefKind::Tag)))
                 .when(is_base, |h| {
                     h.child(
                         div()
                             .flex_none()
                             .px_1()
                             .rounded(theme.radius)
-                            .border_1()
-                            .border_color(theme.muted_foreground)
                             .text_xs()
-                            .text_color(theme.foreground)
+                            .bg(colors.base_badge)
+                            .text_color(colors.base_badge_foreground)
                             .child("base"),
                     )
                 });
@@ -2222,6 +2315,39 @@ impl Render for ReviewView {
                     this.set_mode(m, cx)
                 }))
         });
+        // Branch commits' base, after its mode button, yellow as the Tree's base badge. A click
+        // opens Change base.
+        let selected = self.session.read(cx).selected_project();
+        let base_chip = self
+            .worktrees
+            .iter()
+            .find(|w| w.shown_for(selected))
+            .filter(|_| mode == ReviewMode::BranchCommits)
+            .map(|w| {
+                let text = base_button(&w.branch);
+                let root = w.info.root.clone();
+                let (colors, warning) = (crate::config::colors(cx), cx.theme().warning);
+                let look = if text.problem {
+                    ButtonCustomVariant::new(cx)
+                        .foreground(warning)
+                        .hover(warning.opacity(0.15))
+                        .active(warning.opacity(0.25))
+                } else {
+                    ButtonCustomVariant::new(cx)
+                        .color(colors.base_badge)
+                        .foreground(colors.base_badge_foreground)
+                        .hover(colors.base_badge.opacity(0.85))
+                        .active(colors.base_badge.opacity(0.7))
+                };
+                Button::new("review-base")
+                    .xsmall()
+                    .custom(look)
+                    .label(text.label)
+                    .tooltip(text.tooltip)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_base(root.clone(), window, cx)
+                    }))
+            });
         let mut layout = h_resizable("review-layout")
             .with_state(&state)
             .on_resize(move |state, _, cx| {
@@ -2249,6 +2375,7 @@ impl Render for ReviewView {
                             .bg(crate::config::colors(cx).panel_background)
                             .border_r_1()
                             .border_color(cx.theme().border)
+                            .children(self.render_commit_details(cx))
                             .child(div().flex_1().min_h_0().child(self.render_list(cx)))
                             .children(commit_box),
                     ),
@@ -2291,7 +2418,16 @@ impl Render for ReviewView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .children(modes)
+                    .children(base_chip)
                     .child(div().flex_1())
+                    .child(
+                        Button::new("review-refresh")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
+                            .label("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+                    )
                     .child(
                         Button::new("review-tree")
                             .xsmall()
@@ -2301,14 +2437,6 @@ impl Render for ReviewView {
                             .when(!tree_open, |b| b.ghost())
                             .tooltip("Show the commit history (⌘T)")
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
-                    )
-                    .child(
-                        Button::new("review-refresh")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
                     ),
             )
             .child(div().flex_1().min_h_0().child(layout))
@@ -2326,6 +2454,55 @@ mod tests {
             category,
             path: GitPath(path.as_bytes().to_vec()),
         }
+    }
+
+    #[test]
+    fn the_base_button_names_the_base_and_says_how_far_head_is() {
+        let ready = |base: &str, commits| {
+            Load::Ready(BranchOutcome::Ready(branch::BranchDiff {
+                base: base.into(),
+                merge_base: "m".into(),
+                head: "h".into(),
+                commits,
+                changes: Vec::new().into(),
+            }))
+        };
+        assert_eq!(
+            base_button(&ready("main", 3)),
+            BaseButton {
+                label: "base: main".into(),
+                tooltip: "3 commits since main. Click to change the base.".into(),
+                problem: false,
+            }
+        );
+        // A full commit id (from Use as Base) reads better short.
+        let id = "34286a2e0c1d4b5a6f7e8d9c0b1a2f3e4d5c6b7a";
+        let by_id = base_button(&ready(id, 1));
+        assert_eq!(by_id.label, "base: 34286a2");
+        assert_eq!(
+            by_id.tooltip,
+            "1 commit since 34286a2. Click to change the base."
+        );
+        let note = "No base branch: main and master do not exist.";
+        let missing = base_button(&Load::Ready(BranchOutcome::Note(note.into())));
+        assert_eq!(
+            (
+                missing.label.as_str(),
+                missing.tooltip.as_str(),
+                missing.problem
+            ),
+            ("Choose base…", note, true)
+        );
+        let failed = base_button(&Load::Failed("boom".into()));
+        assert_eq!(
+            (
+                failed.label.as_str(),
+                failed.tooltip.as_str(),
+                failed.problem
+            ),
+            ("Choose base…", "Branch comparison failed: boom", true)
+        );
+        assert_eq!(base_button(&Load::Loading).label, "base…");
     }
 
     #[test]

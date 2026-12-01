@@ -26,6 +26,8 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_message: Option<MessageCommand>,
     pub shell_commands: Vec<ShellCommand>,
+    /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
+    pub compact_folders: bool,
 }
 
 impl Default for AppConfig {
@@ -37,6 +39,7 @@ impl Default for AppConfig {
             code_font: CodeFont::default(),
             commit_message: None,
             shell_commands: default_shell_commands(),
+            compact_folders: true,
         }
     }
 }
@@ -81,6 +84,16 @@ pub fn default_shell_commands() -> Vec<ShellCommand> {
 pub struct ShellCommands(pub Vec<ShellCommand>);
 
 impl gpui_kit::Global for ShellCommands {}
+
+/// The `compact_folders` of the current `config.json`.
+pub struct CompactFolders(pub bool);
+
+impl gpui_kit::Global for CompactFolders {}
+
+/// Whether Browse joins folder chains on one row; on until a config is read.
+pub fn compact_folders(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<CompactFolders>().is_none_or(|c| c.0)
+}
 
 pub const DEFAULT_THEME: &str = "default-light";
 
@@ -128,6 +141,7 @@ pub struct Notes {
     pub theme: Vec<String>,
     pub commit_message: Option<String>,
     pub shell_commands: Option<String>,
+    pub compact_folders: Option<String>,
 }
 
 impl Notes {
@@ -138,6 +152,7 @@ impl Notes {
             .chain(&self.language_servers)
             .chain(&self.commit_message)
             .chain(&self.shell_commands)
+            .chain(&self.compact_folders)
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
@@ -264,6 +279,15 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         },
     };
     let shell_commands = shell_commands_from(value.get("shell_commands"), &mut notes);
+    let compact_folders = match value.get("compact_folders") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            notes.compact_folders =
+                Some("config.json compact_folders is not true or false; using true.".into());
+            true
+        }
+    };
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
@@ -271,6 +295,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         code_font,
         commit_message,
         shell_commands,
+        compact_folders,
     };
     (config, notes)
 }
@@ -427,9 +452,16 @@ pub struct Colors {
     pub git_new: Hsla,
     pub git_modified: Hsla,
     pub git_conflict: Hsla,
+    /// The badges of the Review Tree, and their text: a branch name, HEAD, and the base.
+    pub branch_badge: Hsla,
+    pub branch_badge_foreground: Hsla,
+    pub head_badge: Hsla,
+    pub head_badge_foreground: Hsla,
+    pub base_badge: Hsla,
+    pub base_badge_foreground: Hsla,
 }
 
-const COLOR_KEYS: [&str; 7] = [
+const COLOR_KEYS: [&str; 13] = [
     "projects_background",
     "projects_active",
     "projects_open_mark",
@@ -437,6 +469,12 @@ const COLOR_KEYS: [&str; 7] = [
     "git_new",
     "git_modified",
     "git_conflict",
+    "branch_badge",
+    "branch_badge_foreground",
+    "head_badge",
+    "head_badge_foreground",
+    "base_badge",
+    "base_badge_foreground",
 ];
 
 pub fn themes_dir(dir: &Path) -> PathBuf {
@@ -591,6 +629,12 @@ fn parse_theme(text: &str) -> Result<(ParsedTheme, Vec<String>), String> {
         git_new: color(4),
         git_modified: color(5),
         git_conflict: color(6),
+        branch_badge: color(7),
+        branch_badge_foreground: color(8),
+        head_badge: color(9),
+        head_badge_foreground: color(10),
+        base_badge: color(11),
+        base_badge_foreground: color(12),
     };
     let terminal = match rad.and_then(|r| r.get("terminal")) {
         None | Some(Value::Null) => None,
@@ -635,7 +679,7 @@ fn terminal_colors(value: &Value) -> Result<TerminalTheme, String> {
 }
 
 /// The `rad` colors of a built-in theme.
-fn default_colors(name: &str) -> [Hsla; 7] {
+fn default_colors(name: &str) -> [Hsla; 13] {
     let value: Value = serde_json::from_str(built_in(name).expect("a built-in theme"))
         .expect("built-in themes parse");
     COLOR_KEYS.map(|key| {
@@ -695,6 +739,15 @@ pub fn update_theme(dir: &Path, name: &str) -> io::Result<()> {
     write_atomic(&path, &json)
 }
 
+/// View → Compact Folders: saves `compact_folders` and keeps the rest of `config.json`.
+pub fn update_compact_folders(dir: &Path, on: bool) -> io::Result<()> {
+    let path = config_path(dir);
+    let mut value = current_value(&path)?;
+    value["compact_folders"] = Value::Bool(on);
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    write_atomic(&path, &json)
+}
+
 /// Parses an opaque `#rrggbb`.
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
     let hex = s
@@ -750,6 +803,52 @@ mod tests {
         let text = fs::read_to_string(config_path(dir.path())).unwrap();
         assert!(text.contains("\"theme\": \"default-light\""), "{text}");
         assert!(!text.contains("projects_active"), "{text}");
+    }
+
+    #[test]
+    fn compact_folders_is_on_unless_the_file_says_false() {
+        let dir = tempfile::tempdir().unwrap();
+        // No file: the default, and the written file has the key.
+        let (config, _) = load(dir.path());
+        assert!(config.compact_folders);
+        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(written["compact_folders"], true);
+        // false is read.
+        fs::write(config_path(dir.path()), r#"{"compact_folders": false}"#).unwrap();
+        assert!(!load(dir.path()).0.compact_folders);
+        // A wrong type: a note, true, and the other keys still apply.
+        fs::write(
+            config_path(dir.path()),
+            r#"{"compact_folders": "no", "theme": "default-dark"}"#,
+        )
+        .unwrap();
+        let (config, notes) = load(dir.path());
+        assert!(config.compact_folders);
+        assert_eq!(config.theme, "default-dark");
+        assert_eq!(
+            notes.compact_folders.as_deref(),
+            Some("config.json compact_folders is not true or false; using true.")
+        );
+        assert!(
+            notes
+                .all()
+                .contains(&notes.compact_folders.clone().unwrap())
+        );
+    }
+
+    #[test]
+    fn the_menu_writes_compact_folders_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r#"{"theme": "default-dark", "shell_commands": []}"#,
+        )
+        .unwrap();
+        update_compact_folders(dir.path(), false).unwrap();
+        let (config, _) = load(dir.path());
+        assert!(!config.compact_folders);
+        assert_eq!(config.theme, "default-dark");
+        assert!(config.shell_commands.is_empty());
     }
 
     #[test]
@@ -1148,6 +1247,52 @@ mod tests {
         let ghost = theme_color("default-dark", "accent.background").opacity(0.5);
         for base in ["#26282C", "#191A1C"] {
             assert!(visible_on(ghost, bg(base)), "dark ghost hover on {base}");
+        }
+    }
+
+    /// The WCAG contrast ratio of two colors.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |c: Hsla| {
+            let c = gpui_kit::Rgba::from(c);
+            let lin = |v: f32| {
+                if v <= 0.03928 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+        };
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn tree_badges_are_green_red_and_yellow_with_readable_text() {
+        // The hue in degrees from -180 to 180, so that red is one range.
+        let hue = |c: Hsla| {
+            let h = c.h * 360.;
+            if h > 180. { h - 360. } else { h }
+        };
+        for name in ["default-light", "default-dark"] {
+            let c = built_in_colors(name);
+            let panel = gpui_kit::Rgba::from(c.panel_background);
+            for (badge, bg, fg, hues) in [
+                (
+                    "branch",
+                    c.branch_badge,
+                    c.branch_badge_foreground,
+                    90.0..160.0,
+                ),
+                ("HEAD", c.head_badge, c.head_badge_foreground, -15.0..15.0),
+                ("base", c.base_badge, c.base_badge_foreground, 40.0..65.0),
+            ] {
+                let hue = hue(bg);
+                assert!(hues.contains(&hue), "{badge} hue, {name}: {hue}");
+                let text = contrast(fg, bg);
+                assert!(text >= 4.5, "{badge} text, {name}: {text}");
+                assert!(visible_on(bg, panel), "{badge} on the Tree, {name}");
+            }
         }
     }
 

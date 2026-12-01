@@ -45,25 +45,34 @@ pub struct TreeLine {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Badge {
     pub name: String,
-    /// A tag, not a branch or HEAD.
-    pub tag: bool,
+    pub kind: RefKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RefKind {
+    Head,
+    /// A local or a remote-tracking branch.
+    Branch,
+    Tag,
 }
 
 /// The badges of a commit's ref names, such as `HEAD -> feature, main, tag: v1`.
 pub fn ref_badges(refs: &str) -> Vec<Badge> {
     let mut badges = Vec::new();
     for part in refs.split(", ").filter(|p| !p.is_empty()) {
-        let badge = |name: &str, tag| Badge {
+        let badge = |name: &str, kind| Badge {
             name: name.to_string(),
-            tag,
+            kind,
         };
         if let Some(branch) = part.strip_prefix("HEAD -> ") {
-            badges.push(badge("HEAD", false));
-            badges.push(badge(branch, false));
+            badges.push(badge("HEAD", RefKind::Head));
+            badges.push(badge(branch, RefKind::Branch));
         } else if let Some(tag) = part.strip_prefix("tag: ") {
-            badges.push(badge(tag, true));
+            badges.push(badge(tag, RefKind::Tag));
+        } else if part == "HEAD" {
+            badges.push(badge(part, RefKind::Head));
         } else {
-            badges.push(badge(part, false));
+            badges.push(badge(part, RefKind::Branch));
         }
     }
     badges
@@ -76,6 +85,23 @@ pub struct History {
     pub cut: bool,
     /// The commit that Branch commits compares against, when there is a base.
     pub base_mark: Option<String>,
+}
+
+impl History {
+    /// The ref names of commit `id` as this history shows them. A commit that is not in it has
+    /// none (it left every branch), unless the history is cut: then it may be older (`None`).
+    pub fn refs_of(&self, id: &str) -> Option<&str> {
+        let found = self
+            .lines
+            .iter()
+            .filter_map(|l| l.commit.as_ref())
+            .find(|c| c.id == id);
+        match found {
+            Some(c) => Some(&c.refs),
+            None if self.cut => None,
+            None => Some(""),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +201,59 @@ pub fn commit_changes(worktree: &Path, commit: &str) -> Result<CommitChanges> {
     Ok(CommitChanges {
         parent,
         changes: changes.into(),
+    })
+}
+
+/// Who made a commit and when, its ref names and its whole message, for the block above its
+/// files.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommitDetails {
+    pub id: String,
+    /// `Name <email>`.
+    pub author: String,
+    /// Local time in the long form, such as "30 November 2026 at 10:45:48 CET".
+    pub author_date: String,
+    pub committer: String,
+    pub committer_date: String,
+    /// As `git log` shows them (`HEAD -> main, tag: v1`): HEAD, local branches and tags.
+    pub refs: String,
+    pub message: String,
+}
+
+pub fn commit_details(worktree: &Path, commit: &str) -> Result<CommitDetails> {
+    let args = [
+        os("show"),
+        os("-s"),
+        os("--no-color"),
+        os("--no-show-signature"),
+        // The ref names of the Tree: HEAD, local branches and tags.
+        os("--decorate=short"),
+        os("--decorate-refs=HEAD"),
+        os("--decorate-refs=refs/heads/"),
+        os("--decorate-refs=refs/tags/"),
+        os("--date=format-local:%e %B %Y at %H:%M:%S %Z"),
+        os("--format=%H%x1f%an <%ae>%x1f%ad%x1f%cn <%ce>%x1f%cd%x1f%D%x1f%B"),
+        OsStr::new(commit),
+    ];
+    let text = git::run(worktree, &args, 1024 * 1024)?
+        .ok()
+        .context("git show failed")?
+        .text();
+    let mut parts = text.splitn(7, '\u{1f}').map(str::trim);
+    let mut next = || {
+        parts
+            .next()
+            .map(str::to_string)
+            .context("git show gave too few fields")
+    };
+    Ok(CommitDetails {
+        id: next()?,
+        author: next()?,
+        author_date: next()?,
+        committer: next()?,
+        committer_date: next()?,
+        refs: next()?,
+        message: next()?,
     })
 }
 
@@ -334,20 +413,21 @@ mod tests {
 
     #[test]
     fn ref_names_become_badges() {
-        let badge = |name: &str, tag| Badge {
+        let badge = |name: &str, kind| Badge {
             name: name.into(),
-            tag,
+            kind,
         };
         assert_eq!(
-            ref_badges("HEAD -> feature, main, tag: v1"),
+            ref_badges("HEAD -> feature, main, origin/main, tag: v1"),
             [
-                badge("HEAD", false),
-                badge("feature", false),
-                badge("main", false),
-                badge("v1", true)
+                badge("HEAD", RefKind::Head),
+                badge("feature", RefKind::Branch),
+                badge("main", RefKind::Branch),
+                badge("origin/main", RefKind::Branch),
+                badge("v1", RefKind::Tag)
             ]
         );
-        assert_eq!(ref_badges("HEAD"), [badge("HEAD", false)]);
+        assert_eq!(ref_badges("HEAD"), [badge("HEAD", RefKind::Head)]);
         assert!(ref_badges("").is_empty());
     }
 
@@ -413,5 +493,98 @@ mod tests {
             load_history(&fx.join("unborn"), None, 500).unwrap(),
             HistoryOutcome::Note(n) if n == "No commits yet."
         ));
+    }
+
+    #[test]
+    fn the_shown_ref_names_come_from_the_tree_as_it_is_now() {
+        let line = |id: &str, refs: &str| TreeLine {
+            graph: "*".into(),
+            graph2: "|".into(),
+            commit: Some(TreeCommit {
+                id: id.into(),
+                short: id.into(),
+                refs: refs.into(),
+                subject: "s".into(),
+                author: "a".into(),
+                when: "now".into(),
+            }),
+        };
+        let history = |cut| History {
+            lines: vec![line("aaa", "HEAD -> main"), line("bbb", "")].into(),
+            cut,
+            base_mark: None,
+        };
+        assert_eq!(history(false).refs_of("aaa"), Some("HEAD -> main"));
+        assert_eq!(history(false).refs_of("bbb"), Some(""));
+        // A commit that left every branch has no names; in a cut history it may be older.
+        assert_eq!(history(false).refs_of("ccc"), Some(""));
+        assert_eq!(history(true).refs_of("ccc"), None);
+    }
+
+    /// Runs git in `dir` without the user's or the system's config, so commits never sign.
+    fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "RAD Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "RAD Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .envs(env.iter().copied())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn commit_details_show_who_when_the_refs_and_the_whole_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        git_env(repo, &["init", "-q", "-b", "main"], &[]);
+        git_env(repo, &["commit", "-q", "--allow-empty", "-m", "first"], &[]);
+        let first = branch::resolve(repo, "HEAD").unwrap().unwrap();
+        std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+        git_env(repo, &["add", "a.txt"], &[]);
+        let message = "Subject line\n\nBody line one.\nBody line two.";
+        git_env(
+            repo,
+            &["commit", "-q", "-m", message],
+            &[
+                ("GIT_AUTHOR_NAME", "Ana Šimić"),
+                ("GIT_AUTHOR_EMAIL", "ana@example.invalid"),
+                // A one-digit day: `%e` pads it with a space.
+                ("GIT_AUTHOR_DATE", "2026-11-05T10:45:48+01:00"),
+                ("GIT_COMMITTER_NAME", "Cid Committer"),
+                ("GIT_COMMITTER_EMAIL", "cid@example.invalid"),
+                ("GIT_COMMITTER_DATE", "2026-11-30T12:34:15+01:00"),
+            ],
+        );
+        git_env(repo, &["tag", "v1"], &[]);
+        git_env(
+            repo,
+            &["update-ref", "refs/remotes/origin/main", "HEAD"],
+            &[],
+        );
+        let id = branch::resolve(repo, "HEAD").unwrap().unwrap();
+        let d = commit_details(repo, &id).unwrap();
+        assert_eq!(d.id, id);
+        assert_eq!(d.author, "Ana Šimić <ana@example.invalid>");
+        assert_eq!(d.committer, "Cid Committer <cid@example.invalid>");
+        // As in the Tree: no remote-tracking name.
+        assert_eq!(d.refs, "HEAD -> main, tag: v1");
+        assert_eq!(d.message, message);
+        // Local time in the long form, such as "30 November 2026 at 10:45:48 CET".
+        for date in [&d.author_date, &d.committer_date] {
+            assert!(date.contains(" 2026 at "), "{date}");
+            assert!(!date.starts_with(' '), "{date}");
+        }
+        assert_ne!(d.author_date, d.committer_date);
+        assert_eq!(commit_details(repo, &first).unwrap().refs, "");
     }
 }

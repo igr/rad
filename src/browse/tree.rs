@@ -28,11 +28,16 @@ pub struct Row {
     pub note: Option<String>,
 }
 
+/// The most folders one compact row joins. It also ends a loop of folder links.
+pub const MAX_CHAIN: usize = 16;
+
 pub struct FileTree {
     pub root: PathBuf,
     pub dirs: HashMap<PathBuf, DirState>,
     pub expanded: BTreeSet<PathBuf>,
     pub selected: Option<PathBuf>,
+    /// A folder whose only entry is a folder shares its row with that folder (`src/main/java`).
+    pub compact: bool,
     /// Listed folders that must be read again; their old entries stay visible meanwhile.
     stale: HashSet<PathBuf>,
     /// Folders being read now.
@@ -103,6 +108,7 @@ impl FileTree {
             expanded: BTreeSet::new(),
             dirs: HashMap::new(),
             selected: None,
+            compact: false,
             root: root.clone(),
             stale: HashSet::new(),
             loading: HashSet::new(),
@@ -138,12 +144,94 @@ impl FileTree {
         self.loading.remove(&dir);
         self.stale.remove(&dir);
         self.dirs.insert(
-            dir,
+            dir.clone(),
             match result {
                 Ok(e) => DirState::Loaded(e),
                 Err(e) => DirState::Failed(e),
             },
         );
+        self.open_chains();
+    }
+
+    /// Turns compact rows on or off. On opens the rest of each open chain that is already read;
+    /// off keeps the chains' folders open, as normal rows.
+    pub fn set_compact(&mut self, on: bool) {
+        self.compact = on;
+        self.open_chains();
+    }
+
+    /// With `compact`, opens the next folder of each open folder whose only entry is a folder,
+    /// until nothing changes. So every folder of an open row is open, also when a read makes a
+    /// chain longer through folders that were read before.
+    fn open_chains(&mut self) {
+        if !self.compact {
+            return;
+        }
+        loop {
+            let open: Vec<PathBuf> = self.expanded.iter().cloned().collect();
+            let mut opened = false;
+            for dir in &open {
+                opened |= self.open_next(dir);
+            }
+            if !opened {
+                break;
+            }
+        }
+    }
+
+    /// With `compact`, an open folder whose only entry is a folder opens that folder too, so a
+    /// chain opens with one click. Returns true when it opened one.
+    fn open_next(&mut self, dir: &Path) -> bool {
+        if !self.compact
+            || dir == self.root
+            || !self.expanded.contains(dir)
+            || self.row_position(dir) >= MAX_CHAIN
+        {
+            return false;
+        }
+        match self.only_folder(dir).map(|e| e.path.clone()) {
+            Some(next) => self.expanded.insert(next),
+            None => false,
+        }
+    }
+
+    /// The only entry of a read folder, when it is a folder.
+    fn only_folder(&self, dir: &Path) -> Option<&Entry> {
+        match self.dirs.get(dir) {
+            Some(DirState::Loaded(entries)) if entries.len() == 1 && entries[0].is_dir => {
+                entries.first()
+            }
+            _ => None,
+        }
+    }
+
+    /// The folders of the row that starts at `head`: with `compact`, each read folder whose only
+    /// entry is a folder adds that folder, up to `MAX_CHAIN` folders.
+    fn chain(&self, head: &Path) -> Vec<PathBuf> {
+        let mut chain = vec![head.to_path_buf()];
+        while self.compact && chain.len() < MAX_CHAIN {
+            match self.only_folder(chain.last().expect("a chain has a head")) {
+                Some(next) => chain.push(next.path.clone()),
+                None => break,
+            }
+        }
+        chain
+    }
+
+    /// The place of `dir` in its compact row: 1 for the first folder. A run of more than
+    /// `MAX_CHAIN` folders goes on in a new row, as `chain` cuts it. The root's only folder starts
+    /// a row: the root has no row.
+    fn row_position(&self, dir: &Path) -> usize {
+        let mut run = 1;
+        let mut cur = dir;
+        while let Some(parent) = cur.parent() {
+            if parent == self.root || self.only_folder(parent).is_none_or(|e| e.path != cur) {
+                break;
+            }
+            run += 1;
+            cur = parent;
+        }
+        (run - 1) % MAX_CHAIN + 1
     }
 
     fn is_visible_dir(&self, dir: &Path) -> bool {
@@ -163,9 +251,15 @@ impl FileTree {
         false
     }
 
+    /// Opens or closes the row of `dir`: with `compact`, all folders of its chain.
     pub fn toggle(&mut self, dir: &Path) {
-        if !self.expanded.remove(dir) {
-            self.expanded.insert(dir.to_path_buf());
+        let chain = self.chain(dir);
+        if self.expanded.contains(dir) {
+            for d in &chain {
+                self.expanded.remove(d);
+            }
+        } else {
+            self.expanded.extend(chain);
         }
     }
 
@@ -239,15 +333,40 @@ impl FileTree {
             }),
             Some(DirState::Loaded(entries)) => {
                 for e in entries {
-                    let expanded = e.is_dir && self.expanded.contains(&e.path);
+                    if !e.is_dir {
+                        rows.push(Row {
+                            depth,
+                            entry: e.clone(),
+                            expanded: false,
+                            note: None,
+                        });
+                        continue;
+                    }
+                    // A compact row: the head's path, the joined names, the last folder's entries.
+                    let chain = self.chain(&e.path);
+                    let name = chain
+                        .iter()
+                        .map(|d| {
+                            d.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        })
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let expanded = self.expanded.contains(&e.path);
                     rows.push(Row {
                         depth,
-                        entry: e.clone(),
+                        entry: Entry {
+                            name,
+                            path: e.path.clone(),
+                            is_dir: true,
+                        },
                         expanded,
                         note: None,
                     });
                     if expanded {
-                        self.push_rows(&e.path, depth + 1, rows);
+                        let last = chain.last().expect("a chain has a head");
+                        self.push_rows(last, depth + 1, rows);
                     }
                 }
             }
@@ -345,5 +464,368 @@ mod tests {
         tree.invalidate(&[], true);
         assert_eq!(tree.rows().len(), before);
         assert_eq!(tree.dirs_to_load().len(), 3);
+    }
+
+    fn write(root: &Path, rel: &str) {
+        let path = root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "").unwrap();
+    }
+
+    fn folder(files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        for f in files {
+            write(dir.path(), f);
+        }
+        let root = dir.path().to_path_buf();
+        (dir, root)
+    }
+
+    /// Fixture F of the plan.
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        folder(&[
+            "README.md",
+            "src/main/java/Main.java",
+            "src/main/java/com/acme/App.java",
+        ])
+    }
+
+    /// Reads every folder the tree waits for, until none is left.
+    fn load_all(tree: &mut FileTree) {
+        for _ in 0..100 {
+            let dirs = tree.dirs_to_load();
+            if dirs.is_empty() {
+                return;
+            }
+            for d in dirs {
+                let listing = list_dir(&d);
+                tree.finish_loading(d, listing);
+            }
+        }
+        panic!("the tree kept loading");
+    }
+
+    /// Each row as (name or note, depth, expanded).
+    fn shown(tree: &FileTree) -> Vec<(String, usize, bool)> {
+        tree.rows()
+            .into_iter()
+            .map(|r| (r.note.unwrap_or(r.entry.name), r.depth, r.expanded))
+            .collect()
+    }
+
+    fn row(name: &str, depth: usize, expanded: bool) -> (String, usize, bool) {
+        (name.into(), depth, expanded)
+    }
+
+    /// A tree of `root`, read as far as it is open.
+    fn tree_of(root: &Path, compact: bool) -> FileTree {
+        let mut tree = FileTree::new(root.to_path_buf(), []);
+        tree.compact = compact;
+        load_all(&mut tree);
+        tree
+    }
+
+    /// The fixture with `src` opened and read.
+    fn src_open(compact: bool) -> (tempfile::TempDir, PathBuf, FileTree) {
+        let (dir, root) = fixture();
+        let mut tree = tree_of(&root, compact);
+        tree.toggle(&root.join("src"));
+        load_all(&mut tree);
+        (dir, root, tree)
+    }
+
+    #[test]
+    fn a_chain_of_single_folders_is_one_row() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, true);
+        // Before the first click "src" is not read, so it shows its own name.
+        assert_eq!(
+            shown(&tree),
+            [row("src", 0, false), row("README.md", 0, false)]
+        );
+        tree.toggle(&root.join("src"));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src/main/java", 0, true),
+                row("com", 1, false),
+                row("Main.java", 1, false),
+                row("README.md", 0, false)
+            ]
+        );
+        assert_eq!(tree.rows()[0].entry.path, root.join("src"));
+    }
+
+    #[test]
+    fn one_click_closes_a_chain_and_keeps_its_name() {
+        let (_dir, root, mut tree) = src_open(true);
+        tree.toggle(&root.join("src"));
+        assert_eq!(
+            shown(&tree),
+            [row("src/main/java", 0, false), row("README.md", 0, false)]
+        );
+        assert!(tree.expanded_relative().is_empty());
+        tree.toggle(&root.join("src"));
+        assert!(
+            tree.dirs_to_load().is_empty(),
+            "the chain is known, nothing to read"
+        );
+        assert_eq!(shown(&tree)[0], row("src/main/java", 0, true));
+        assert_eq!(
+            tree.expanded_relative(),
+            [
+                PathBuf::from("src"),
+                PathBuf::from("src/main"),
+                PathBuf::from("src/main/java")
+            ]
+        );
+    }
+
+    #[test]
+    fn a_chain_stops_at_a_folder_with_a_file_or_two_folders() {
+        let (_dir, root) = folder(&["a/b/c/x.txt", "a/b/d/y.txt", "e/f.txt", "e/g/h.txt"]);
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("a"));
+        tree.toggle(&root.join("e"));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("a/b", 0, true),
+                row("c", 1, false),
+                row("d", 1, false),
+                row("e", 0, true),
+                row("g", 1, false),
+                row("f.txt", 1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn hidden_names_do_not_break_a_chain() {
+        let (_dir, root) = folder(&["src/.DS_Store", "src/main/x.txt"]);
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("src"));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [row("src/main", 0, true), row("x.txt", 1, false)]
+        );
+    }
+
+    #[test]
+    fn without_compact_the_tree_is_as_before() {
+        let (_dir, _root, tree) = src_open(false);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src", 0, true),
+                row("main", 1, false),
+                row("README.md", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_roots_only_folder_stays_closed() {
+        let (_dir, root) = folder(&["src/main/x.txt"]);
+        std::fs::create_dir(root.join(".git")).unwrap();
+        let tree = tree_of(&root, true);
+        assert_eq!(shown(&tree), [row("src", 0, false)]);
+        assert!(tree.dirs_to_load().is_empty());
+    }
+
+    #[test]
+    fn revealing_a_file_in_a_chain_shows_it() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, true);
+        let file = root.join("src/main/java/com/acme/App.java");
+        tree.reveal(&file);
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src/main/java", 0, true),
+                row("com/acme", 1, true),
+                row("App.java", 2, false),
+                row("Main.java", 1, false),
+                row("README.md", 0, false)
+            ]
+        );
+        assert_eq!(tree.selected, Some(file));
+    }
+
+    #[test]
+    fn a_chain_splits_when_a_file_appears() {
+        let (_dir, root, mut tree) = src_open(true);
+        write(&root, "src/main/notes.txt");
+        assert!(tree.invalidate(&[root.join("src/main/notes.txt")], false));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src/main", 0, true),
+                row("java", 1, true),
+                row("com", 2, false),
+                row("Main.java", 2, false),
+                row("notes.txt", 1, false),
+                row("README.md", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn turning_compact_on_opens_the_rest_of_an_open_chain() {
+        let (_dir, _root, mut tree) = src_open(false);
+        tree.set_compact(true);
+        load_all(&mut tree);
+        assert_eq!(shown(&tree)[0], row("src/main/java", 0, true));
+    }
+
+    #[test]
+    fn turning_compact_off_keeps_the_chain_open() {
+        let (_dir, _root, mut tree) = src_open(true);
+        tree.set_compact(false);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src", 0, true),
+                row("main", 1, true),
+                row("java", 2, true),
+                row("com", 3, false),
+                row("Main.java", 3, false),
+                row("README.md", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_folder_ends_the_chain() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, true);
+        let src = root.join("src");
+        tree.toggle(&src);
+        tree.finish_loading(src.clone(), list_dir(&src));
+        tree.finish_loading(src.join("main"), Err("denied".into()));
+        assert_eq!(
+            shown(&tree),
+            [
+                row("src/main", 0, true),
+                row("Cannot list folder: denied", 1, false),
+                row("README.md", 0, false)
+            ]
+        );
+        assert!(tree.dirs_to_load().is_empty());
+    }
+
+    #[test]
+    fn a_chain_that_grows_after_a_change_opens_all_its_read_folders() {
+        let (_dir, root) = folder(&["a/x.txt", "a/b/c/y.txt", "a/b/c/d/z.txt"]);
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("a"));
+        load_all(&mut tree);
+        tree.toggle(&root.join("a/b"));
+        load_all(&mut tree);
+        tree.toggle(&root.join("a/b"));
+        // An agent deletes the file, so "a" now holds only "b".
+        std::fs::remove_file(root.join("a/x.txt")).unwrap();
+        assert!(tree.invalidate(&[root.join("a/x.txt")], false));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("a/b/c", 0, true),
+                row("d", 1, false),
+                row("y.txt", 1, false)
+            ]
+        );
+        // Every folder of the open row is open, so its subfolders load.
+        tree.toggle(&root.join("a/b/c/d"));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree)[1..],
+            [
+                row("d", 1, true),
+                row("z.txt", 2, false),
+                row("y.txt", 1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn folders_read_before_the_option_was_on_open_after_a_change() {
+        let (_dir, root) = folder(&["a/x.txt", "a/b/c/y.txt"]);
+        let mut tree = tree_of(&root, false);
+        tree.toggle(&root.join("a"));
+        load_all(&mut tree);
+        tree.toggle(&root.join("a/b"));
+        load_all(&mut tree);
+        tree.toggle(&root.join("a/b"));
+        tree.set_compact(true);
+        std::fs::remove_file(root.join("a/x.txt")).unwrap();
+        assert!(tree.invalidate(&[root.join("a/x.txt")], false));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [row("a/b/c", 0, true), row("y.txt", 1, false)]
+        );
+    }
+
+    #[test]
+    fn a_long_chain_that_splits_opens_the_folders_of_its_new_row() {
+        let names: Vec<String> = (1..=20).map(|i| format!("f{i:02}")).collect();
+        let (_dir, root) = folder(&[&format!("{}/x.txt", names.join("/"))]);
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("f01"));
+        load_all(&mut tree);
+        let new = format!("{}/new.txt", names[..5].join("/"));
+        write(&root, &new);
+        assert!(tree.invalidate(&[root.join(&new)], false));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row(&names[..5].join("/"), 0, true),
+                row(&names[5..].join("/"), 1, true),
+                row("x.txt", 2, false),
+                row("new.txt", 1, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_longer_chain_goes_on_in_a_new_row_that_opens_with_one_click() {
+        let names: Vec<String> = (1..=20).map(|i| format!("f{i:02}")).collect();
+        let (_dir, root) = folder(&[&format!("{}/x.txt", names.join("/"))]);
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("f01"));
+        load_all(&mut tree);
+        assert_eq!(shown(&tree)[0], row(&names[..16].join("/"), 0, true));
+        assert_eq!(shown(&tree)[1], row("f17", 1, false));
+        let f17 = root.join(names[..17].join("/"));
+        tree.toggle(&f17);
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree)[1..],
+            [row(&names[16..].join("/"), 1, true), row("x.txt", 2, false)]
+        );
+    }
+
+    #[test]
+    fn a_folder_loop_stops_after_sixteen_folders() {
+        let (_dir, root) = folder(&[]);
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::os::unix::fs::symlink(root.join("src"), root.join("src/loop")).unwrap();
+        let mut tree = tree_of(&root, true);
+        tree.toggle(&root.join("src"));
+        load_all(&mut tree);
+        let rows = shown(&tree);
+        let name = std::iter::once("src")
+            .chain(std::iter::repeat_n("loop", MAX_CHAIN - 1))
+            .collect::<Vec<_>>()
+            .join("/");
+        assert_eq!(rows[0], (name, 0, true));
+        assert_eq!(rows[1], row("loop", 1, false));
     }
 }

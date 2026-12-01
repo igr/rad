@@ -200,6 +200,12 @@
     "panel_background": "#ffffff",
     "git_new": "#1A7F37",
     "git_modified": "#0969DA",
-    "git_conflict": "#CF222E"
+    "git_conflict": "#CF222E",
+    "branch_badge": "#166534",
+    "branch_badge_foreground": "#FFFFFF",
+    "head_badge": "#B91C1C",
+    "head_badge_foreground": "#FFFFFF",
+    "base_badge": "#FACC15",
+    "base_badge_foreground": "#1C1917"
   }
 }

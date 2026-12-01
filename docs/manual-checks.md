@@ -106,7 +106,7 @@ Use the `branch` project of the test workspace. Its branch `feature` has 2 commi
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 40 | In Browse, click the button at the right end of the title bar, then press ⌘O; select another project; switch to Terminal and Review | The outline hides and shows; the icon and the tooltip (Hide/Show Outline) follow the state, also after ⌘O; each project keeps its own state; Terminal and Review have no outline button | **Passed** (2026-11-29) |
+| 40 | In Browse, click the button at the right end of the title bar, then press ⌘O; select another project; switch to Terminal and Review | The outline hides and shows; the icon and the tooltip (Hide/Show Outline) follow the state, also after ⌘O; each project keeps its own state; Terminal and Review have no outline button | **Passed** (2026-11-29). On 2026-12-01 the title bar button was replaced by the Outline button in Browse's top row (#86) |
 
 ## Projects and groups (added 2026-11-27)
 
@@ -133,7 +133,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 57 | Open a GitHub workflow (YAML), `package.json`, `Cargo.toml`, `README.md`, a Rust file and a shell script; click outline items | Each outline shows the file's structure (YAML/JSON keys with values, TOML tables, Markdown headings by level, Rust items with members, shell functions); a click selects the item in the editor | **Passed** (2026-11-29) |
 | 58 | In a Git project: edit a file, create a file, stage a new file, make a merge conflict, then commit | In the Browse tree a changed file is blue, a new file (untracked or staged) green, a conflicted file red; the colors follow each step within a second and go away after the commit; light and dark | **Passed** (2026-11-29) |
 | 59 | View → Theme: default-light, default-dark; quit and reopen; open a Java file in default-dark | The checkmark follows the choice; default-dark is IntelliJ's Islands Dark (`#26282C` title bar, Projects bar and side panels around a darker `#191A1C` editor, diff and terminal; orange keywords, green strings, blue method names); a running terminal changes colors with the theme; `config.json` has the new `theme`; the choice survives the restart | **Passed** (2026-11-29): dark frames #26282C, editor, diff and terminal #191A1C; a running shell recolors |
-| 60 | In Browse, look at the file tree header; press ⌘⇧F, then click × in the header; click the loupe | The header has only the loupe (no Files or Search buttons); ⌘⇧F (or Edit → Find in Project…) shows the text search with "Find in Project" and × in the header; × goes back to the tree; the loupe opens Go to File | **Passed** (2026-11-29) |
+| 60 | In Browse, look at the file tree header; press ⌘⇧F, then click × in the header; click the loupe | The header has only the loupe (no Files or Search buttons); ⌘⇧F (or Edit → Find in Project…) shows the text search with "Find in Project" and × in the header; × goes back to the tree; the loupe opens Go to File | **Passed** (2026-11-29). On 2026-12-01 the loupe moved to Browse's top row as Go to File…, and the file tree has a header only while Find in Project shows (#86) |
 | 61 | In `config.json` set `theme.code_font` to `{"family": "Courier New", "size": 16}` and click back into RAD; then a font that is not installed; then `"size": 200` | The Browse editor, the Review diff and the Definition/References lines use Courier New at 16 px at once; a missing font or a bad size shows a note and uses Menlo or 13 px; nothing crashes; the terminal is unchanged | **Passed after fix** (2026-11-30 evening): the References lines use the family and size of the code font (Courier New 16: the same line is 370 px wide in the editor and 369 px in the results); a missing font and `"size": 200` give notes; the terminal is unchanged (check text outdated: top-level `code_font`). Failed on 2026-11-29: the result lines kept their small size |
 | 62 | Review header; then quit, set `"review_mode": "branch_all"` in `projects.json` and start RAD | The switch has only Uncommitted and Branch commits; the old mode opens as Branch commits and the project list loads | **Passed** (2026-11-29) |
 | 63 | Review with three open projects: two in one worktree, one in another, one not in Git; select a change, then select each project in the Projects bar | The header has only Uncommitted, Branch commits and the buttons on the right; Review lists only the worktree of the selected project; the open diff stays for a project in the same worktree and closes for the other one; the project not in Git shows "The selected project is not in a Git worktree." | **Passed** (2026-11-29) |
@@ -188,6 +188,36 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 84 | Open `repo` and `branch`; start a Terminal in `branch`, then a Terminal and Claude in `repo`; in the Terminal view press ⌥1, ⌥2, ⌥3 and ⌥4; press ⌥1 in Browse's editor and in Review's commit message; press ⌘T in the Terminal view and in Review | ⌥1, ⌥2 and ⌥3 select the first, second and third row of the Sessions list (grouped by project, in the list's order); the selected session shows and gets the focus, and no character reaches the terminal; ⌥4 does nothing; ⌥1 does nothing in Browse and types its character in the commit message; ⌘T starts a new Terminal in the selected project in the Terminal view and opens or closes the Tree in Review | **Passed** (2026-11-30 evening), adapted: three Terminal sessions instead of a Terminal and Claude. ⌥1–⌥3 select rows 1–3 and give that session the focus, with no character in the shell; ⌥4 does nothing; ⌥1 does nothing in Browse and types "¡" in the commit message; ⌘T works in both views. ⌥N changes only the session, not the selected project |
+
+## Branch badges in the Tree (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 85 | Open the Tree of `repo` and of `branch`, in `default-light` and in `default-dark` | Branch names (`main`, `feature`) have a deep green badge with white text; HEAD is red with white text; "base" is a filled yellow badge with dark text; a tag and the "…" marker are grey | Not run yet |
+
+## Top rows of Browse and Review (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 86 | Open Browse and Review on `repo`, switching between them; in Browse click Go to File…, then Find in Project… and × in the file tree's header, then Outline, press ⌘O, then select another project; press ⌘⇧F and click ×; look at the title bar | Browse has a top row under the title bar, as high as Review's, with Go to File… (loupe) and Find in Project… (text lines with a loupe) at its left end and Outline (list-tree icon) at its right end; Go to File… opens Go to File; Find in Project… opens the text search, as ⌘⇧F does; the file tree has no header row, except "Find in Project" with × while the text search shows; Outline is highlighted while the outline shows; the click and ⌘O hide and show the outline; each project keeps its own state; the title bar has no outline icon; Review's top row ends with Refresh, then Tree | Not run yet |
+
+## Compact folders (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 87 | Browse on java-maven (Compact Folders on): open `app`, click `src` under it, click it again; open a Java file of `core` with ⌘K; turn View → Compact Folders off and on; set `"compact_folders": false` in `config.json` by hand and click back into RAD | `src` under `app` opens as one row `src/main/java/com/example/app` with one click and closes with one click, and keeps its name when closed; the opened file shows inside the compact rows; with the option off the folders show as normal rows and stay open, and the menu item has no check mark; `config.json` follows the menu; the hand edit applies when RAD becomes active | Not run yet |
+
+## Commit details (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 88 | Review on `branch`, Tree open: click `feature 2` (HEAD), then `feature 1`; give a scratch commit a long message (30 lines) and click it; narrow the list to 160 px | Above the files: Author, Author Date, Committer, Committer Date, Refs (HEAD red, `feature` green; no Refs line for `feature 1`), Commit Hash (the full id), a line, then the whole message, wrapped; dates in local time such as "30 November 2026 at 10:45:48 CET"; no branch icon and no title row; the long message stops at half of the panel and scrolls; at 160 px the labels stay whole and the values end in "…" | Not run yet |
+
+## Base button (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 89 | Review on `branch`: Uncommitted, then Branch commits; hover the base button; click it and choose `main`; right-click a commit in the Tree → Use as Base; set a base that does not exist; look at the list | In Uncommitted no base button; in Branch commits a yellow `base: main` after the mode buttons, with a tooltip like "2 commits since main. Click to change the base."; a click opens Change base; after Use as Base it shows the short id; a missing base shows "Choose base…" in the warning color and the list says why; the list has no base row; the Tree still shows its "base" badge | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

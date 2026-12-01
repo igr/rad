@@ -657,6 +657,78 @@ Not checked in the GUI: manual check #84.
 
 Checked in the GUI on 2026-11-30 (re-check): #31, #50, #73 and #80 pass, and #32, #45 and #71 still pass. The views, the drop area and the menu state have no automated test. The narrow rows were checked in the GUI on 2026-12-01 (batches F3 to F5) and pass, also the 8 pt gap before the date that was restored after F4. At 160 px a commit with four refs shows only dots in its badges.
 
+## Badge colors in the Tree (2026-12-01)
+
+- Each kind of badge has its own theme colors (a badge and its text). Before, branches and HEAD used the kit's primary color (black in light, blue in dark), and "base" was an outlined badge.
+
+  | Badge | Theme keys | Light | Dark |
+  | --- | --- | --- | --- |
+  | A branch name (local or remote-tracking) | `branch_badge`, `branch_badge_foreground` | deep green `#166534`, white text | `#1E7A46`, white text |
+  | HEAD | `head_badge`, `head_badge_foreground` | red `#B91C1C`, white text | `#C0392B`, white text |
+  | base | `base_badge`, `base_badge_foreground` | yellow `#FACC15`, dark text `#1C1917` | `#E8C547`, dark text |
+
+- "base" is filled yellow, so it is the easiest badge to find. Its text is dark: white text on yellow is not readable.
+- Tags and the "…" marker stay grey. A ref is now a HEAD, a branch or a tag (`RefKind`).
+
+| Test | Proves |
+| --- | --- |
+| `ref_names_become_badges` (changed) | HEAD (also a detached one), branches and tags are told apart (failed while HEAD counted as a branch) |
+| `tree_badges_are_green_red_and_yellow_with_readable_text` | Both built-in themes: branch green, HEAD red, base yellow, text contrast of at least 4.5:1, each visible on the Tree (failed with the old black and blue branch badge, while the HEAD and base colors were missing, and with an orange base) |
+
+Not checked in the GUI: manual check #85.
+
+## Top rows in Browse and Review (2026-12-01)
+
+- Browse has a top row under the title bar, like Review's. Its Outline button at the right end shows or hides the outline (as ⌘O and View → Toggle Outline do), and is highlighted while the outline shows, like Review's Tree button. The title bar has no outline icon any more.
+- Go to File… (the loupe, ⌘K) and Find in Project… (text lines with a loupe, ⌘⇧F) are the first buttons of Browse's top row. The loupe left the file tree's header, which now shows only while Find in Project is open ("Find in Project" and ×). Outline uses the list-tree icon. Both icons are Lucide icons that RAD already embedded.
+- Review's top row has Refresh before Tree, so the panel button is at the right end in both views.
+- UI only, no new test. Not checked in the GUI: manual check #86.
+
+## Base button in Review (2026-12-01)
+
+- In Branch commits mode, Review's top row has a yellow base button after Branch commits: `base: main` (a commit as Use as Base set it: its short id). Its tooltip says how many commits HEAD has since the base; a click opens Change base. When there is no base or the comparison fails, it reads "Choose base…" in the warning color, and the list says why.
+- The list no longer has the base row with its Change base… button. The Tree keeps its "base" badge. The notes that pointed to Change base… now point to Choose base….
+
+| Test | Proves |
+| --- | --- |
+| `the_base_button_names_the_base_and_says_how_far_head_is` | The label, the tooltip and the warning for a named base, a commit id, a missing base, a failed comparison and while it loads (failed first: the function was missing) |
+
+Not checked in the GUI: manual check #89.
+
+## Projects bar buttons (2026-12-01)
+
+- The Project and Group buttons at the bottom of the Projects bar use Lucide's `circle-plus` icon instead of the thin `plus`. UI only, no new test.
+- Review's bottom buttons look the same: small, without a background, with an icon. Generate (`sparkles`), Stage (`circle-plus`), Commit (`git-commit-horizontal`) under the list; Force Push (`arrow-big-up-dash`) and Push (`arrow-up-from-line`) under the Tree. Commit and Push are no longer filled primary buttons. UI only, no new test.
+
+## Compact folders (2026-12-01)
+
+- In Browse's file tree, a chain of folders that each hold only one folder is one row, such as `src/main/java`. One click opens or closes the whole chain. The tree still reads a folder only when it opens: a folder that was never opened shows its own name, and becomes a compact row after its first click. The chain's folders are saved as open, so turning the option off keeps them open as normal rows. A row joins at most 16 folders; a longer chain goes on in a new row (this also ends a loop of folder links). Design: `docs/superpowers/specs/2026-12-01-compact-folders-design.md`.
+- `config.json` has `compact_folders` (`true` by default; a wrong value gives a note and uses `true`). View → Compact Folders turns it on and off, shows a check mark while it is on, and writes `config.json`. A hand edit applies when the window becomes active.
+
+| Test | Proves |
+| --- | --- |
+| `a_chain_of_single_folders_is_one_row`, `one_click_closes_a_chain_and_keeps_its_name` | The joined row; one click opens and closes it; its folders are saved as open |
+| `a_chain_stops_at_a_folder_with_a_file_or_two_folders`, `hidden_names_do_not_break_a_chain`, `the_roots_only_folder_stays_closed` | Where a chain starts and ends |
+| `without_compact_the_tree_is_as_before`, `turning_compact_on_opens_the_rest_of_an_open_chain`, `turning_compact_off_keeps_the_chain_open` | The option, also while folders are open |
+| `revealing_a_file_in_a_chain_shows_it`, `a_chain_splits_when_a_file_appears`, `a_failed_folder_ends_the_chain` | Opening a file, a changed folder, a folder that cannot be read |
+| `a_chain_that_grows_after_a_change_opens_all_its_read_folders`, `folders_read_before_the_option_was_on_open_after_a_change`, `a_long_chain_that_splits_opens_the_folders_of_its_new_row` | A chain that gets longer opens all its folders that were read before (found by the final review: an open row showed "Loading…" forever) |
+| `a_longer_chain_goes_on_in_a_new_row_that_opens_with_one_click`, `a_folder_loop_stops_after_sixteen_folders` | The 16-folder limit (the first failed with a count over the whole chain) |
+| `compact_folders_is_on_unless_the_file_says_false`, `the_menu_writes_compact_folders_and_keeps_the_rest` | The setting and the menu's write |
+
+All tests failed first (the feature was missing). Not checked in the GUI: manual check #87.
+
+## Commit details (2026-12-01)
+
+- A click on a commit in the Tree shows a block at the top of Review's left panel, above the commit's files: Author and Committer (`Name <email>`) with their dates in local time ("30 November 2026 at 10:45:48 CET"), Refs as the Tree's badges (left out when the commit has none; HEAD, local branches and tags, as in the Tree), Commit Hash, then the whole message. It replaces the title row with the branch icon. It grows up to half of the panel, then scrolls. Git formats the dates (`--date=format-local:…`). Design: `docs/superpowers/specs/2026-12-01-commit-details-design.md`.
+- The Tree and the block share one badge function (`ref_badge`).
+
+| Test | Proves |
+| --- | --- |
+| `commit_details_show_who_when_the_refs_and_the_whole_message` | Names with e-mails (also non-ASCII), the whole message, the ref names without a remote-tracking one, a commit with no names, dates in the long form without the padding space of a one-digit day (failed first: the function was missing) |
+| `the_shown_ref_names_come_from_the_tree_as_it_is_now` | The Refs line follows a commit, a checkout or a tag: the names come from the reloaded Tree (found by the final review) |
+
+Not checked in the GUI: manual check #88.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

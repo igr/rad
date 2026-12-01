@@ -218,6 +218,12 @@
     "git_new": "#73BD79",
     "git_modified": "#70AEFF",
     "git_conflict": "#DE6A66",
+    "branch_badge": "#1E7A46",
+    "branch_badge_foreground": "#FFFFFF",
+    "head_badge": "#C0392B",
+    "head_badge_foreground": "#FFFFFF",
+    "base_badge": "#E8C547",
+    "base_badge_foreground": "#1C1917",
     "terminal": {
       "background": "#191A1C",
       "foreground": "#BCBEC4",

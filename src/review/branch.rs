@@ -35,7 +35,9 @@ pub fn check_base(name: &str) -> Result<(), String> {
         || name.starts_with('-')
         || name.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        return Err(format!("Not a valid base: \"{name}\". Use Change base…"));
+        return Err(format!(
+            "Not a valid base: \"{name}\". Click Choose base… above."
+        ));
     }
     Ok(())
 }
@@ -129,7 +131,11 @@ pub fn find_merge_base(worktree: &Path, base: Option<&str>) -> Result<Result<Mer
             }
             match resolve(worktree, name)? {
                 Some(id) => (name.to_string(), id),
-                None => return note(format!("Base \"{name}\" not found. Use Change base…")),
+                None => {
+                    return note(format!(
+                        "Base \"{name}\" not found. Click Choose base… above."
+                    ));
+                }
             }
         }
         None => {
@@ -144,7 +150,8 @@ pub fn find_merge_base(worktree: &Path, base: Option<&str>) -> Result<Result<Mer
                 Some(found) => found,
                 None => {
                     return note(
-                        "No base branch: main and master do not exist. Use Change base…".into(),
+                        "No base branch: main and master do not exist. Click Choose base… above."
+                            .into(),
                     );
                 }
             }

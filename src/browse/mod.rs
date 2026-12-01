@@ -166,14 +166,16 @@ impl BrowseView {
         self.language.read(cx).status_summary()
     }
 
-    /// Whether the selected project shows the outline panel.
-    pub fn outline_shown(&self, cx: &App) -> bool {
-        self.selected(cx)
-            .and_then(|id| self.projects.get(&id))
-            .is_none_or(|p| p.show_outline)
+    /// Turns compact folder rows on or off in every project's file tree.
+    pub fn set_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
+        for p in self.projects.values_mut() {
+            p.tree.set_compact(on);
+        }
+        self.load_tree_dirs(cx);
+        cx.notify();
     }
 
-    pub fn toggle_outline(&mut self, cx: &mut Context<Self>) {
+    fn toggle_outline(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
         if let Some(p) = self.projects.get_mut(&id) {
             p.show_outline = !p.show_outline;
@@ -351,8 +353,10 @@ impl BrowseView {
             return;
         };
         let saved = ws.store.ui.projects.get(&id).cloned().unwrap_or_default();
+        let mut tree = FileTree::new(project.root.clone(), saved.expanded_dirs.clone());
+        tree.compact = crate::config::compact_folders(cx);
         let browse = ProjectBrowse {
-            tree: FileTree::new(project.root.clone(), saved.expanded_dirs.clone()),
+            tree,
             tabs: Vec::new(),
             active: None,
             history: History::default(),
@@ -1452,30 +1456,18 @@ impl BrowseView {
             .size_full()
             .border_r_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .p_1()
-                    .when(searching, |h| {
-                        h.child(
+            .when(searching, |v| {
+                v.child(
+                    h_flex()
+                        .gap_1()
+                        .p_1()
+                        .child(
                             Label::new("Find in Project")
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground),
                         )
-                    })
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("go-to-file")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Search)
-                            .tooltip("Go to File (⌘K)")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.quick_open(window, cx)),
-                            ),
-                    )
-                    .when(searching, |h| {
-                        h.child(
+                        .child(div().flex_1())
+                        .child(
                             Button::new("close-search")
                                 .xsmall()
                                 .ghost()
@@ -1487,9 +1479,9 @@ impl BrowseView {
                                         cx.notify();
                                     }
                                 })),
-                        )
-                    }),
-            )
+                        ),
+                )
+            })
             .child(div().flex_1().min_h_0().child(match mode {
                 LeftMode::Files => self.render_tree(id, cx),
                 LeftMode::Search => self.render_search(id, cx),
@@ -2169,7 +2161,42 @@ impl Render for BrowseView {
                     .child(side_panel(self.render_outline(id, cx), cx)),
             );
         }
-        div()
+        let top_row = h_flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                Button::new("go-to-file")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Search)
+                    .label("Go to File…")
+                    .tooltip("Go to File (⌘K)")
+                    .on_click(cx.listener(|this, _, window, cx| this.quick_open(window, cx))),
+            )
+            .child(
+                Button::new("find-in-project")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(gpui_kit::assets::IconName::TextSearch))
+                    .label("Find in Project…")
+                    .tooltip("Find in Project (⌘⇧F)")
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_project(window, cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("browse-outline")
+                    .xsmall()
+                    .icon(Icon::new(gpui_kit::assets::IconName::ListTree))
+                    .label("Outline")
+                    .when(show_outline, |b| b.primary())
+                    .when(!show_outline, |b| b.ghost())
+                    .tooltip("Show the file's outline (⌘O)")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+            );
+        v_flex()
             .size_full()
             .key_context(BROWSE_CONTEXT)
             .track_focus(&self.focus)
@@ -2217,7 +2244,8 @@ impl Render for BrowseView {
                 window.push_notification(format!("Language server logs: {}", tilde(&log)), cx);
                 cx.open_url(&format!("file://{}", log.display()));
             }))
-            .child(layout)
+            .child(top_row)
+            .child(div().flex_1().min_h_0().child(layout))
             .into_any_element()
     }
 }

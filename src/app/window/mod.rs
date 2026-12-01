@@ -66,6 +66,29 @@ impl RadWindow {
         window.refresh();
     }
 
+    /// View → Compact Folders: turns compact folder rows on or off and saves it in `config.json`.
+    fn toggle_compact_folders(
+        &mut self,
+        _: &ToggleCompactFolders,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !crate::config::compact_folders(cx);
+        let dir = self.session.read(cx).config_dir.clone();
+        if let Err(e) = crate::config::update_compact_folders(&dir, on) {
+            window.push_notification(format!("Could not save Compact Folders: {e}"), cx);
+        }
+        self.use_compact_folders(on, cx);
+    }
+
+    /// Gives the compact-folders setting to Browse and to the menu's check mark.
+    fn use_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
+        cx.set_global(crate::config::CompactFolders(on));
+        self.browse
+            .update(cx, |b, cx| b.set_compact_folders(on, cx));
+        crate::app::set_menus(cx);
+    }
+
     /// Applies `theme` when it differs from the current one, and lists the themes in the menu.
     fn use_theme(&mut self, theme: UiTheme, cx: &mut Context<Self>) {
         let current = cx.global::<UiTheme>();
@@ -91,6 +114,9 @@ impl RadWindow {
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
+        if config.compact_folders != crate::config::compact_folders(cx) {
+            self.use_compact_folders(config.compact_folders, cx);
+        }
         let mut notes = loaded.all();
         notes.extend(theme_notes);
         self.use_theme(theme, cx);
@@ -587,8 +613,6 @@ impl RadWindow {
         };
         let status = self.browse.read(cx).status_summary(cx);
         let projects_shown = ws.store.ui.sidebar_visible;
-        let outline_button = view == ViewKind::Browse && project.is_some();
-        let outline_shown = self.browse.read(cx).outline_shown(cx);
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -675,27 +699,7 @@ impl RadWindow {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.session.update(cx, |s, cx| s.request_refresh(cx))
                         })),
-                )
-                .when(outline_button, |h| {
-                    h.child(
-                        Button::new("toggle-outline")
-                            .with_size(TITLE_ICON_BUTTON)
-                            .ghost()
-                            .icon(if outline_shown {
-                                IconName::PanelRightClose
-                            } else {
-                                IconName::PanelRightOpen
-                            })
-                            .tooltip(if outline_shown {
-                                "Hide Outline (⌘O)"
-                            } else {
-                                "Show Outline (⌘O)"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.browse.update(cx, |b, cx| b.toggle_outline(cx))
-                            })),
-                    )
-                }),
+                ),
         )
     }
 }
@@ -773,6 +777,7 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::remove_selected_project))
             .on_action(cx.listener(Self::new_group))
             .on_action(cx.listener(Self::set_theme))
+            .on_action(cx.listener(Self::toggle_compact_folders))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))
