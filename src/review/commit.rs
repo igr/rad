@@ -152,7 +152,7 @@ pub(crate) mod tests {
         String::from_utf8(out.stdout).unwrap()
     }
 
-    fn git_fails(dir: &Path, args: &[&str]) -> bool {
+    pub(crate) fn git_fails(dir: &Path, args: &[&str]) -> bool {
         !setup(dir, args).status.success()
     }
 

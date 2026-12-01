@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
@@ -373,6 +374,33 @@ enum Preview {
     Failed(String),
 }
 
+/// Review's actions on the remote, in its bottom row. One runs at a time.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RemoteAction {
+    Pull,
+    Push,
+    ForcePush,
+}
+
+impl RemoteAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Pull => "Pull",
+            Self::Push => "Push",
+            Self::ForcePush => "Force Push",
+        }
+    }
+
+    /// The button's label while the action runs.
+    fn running(self) -> &'static str {
+        match self {
+            Self::Pull => "Pulling…",
+            Self::Push => "Pushing…",
+            Self::ForcePush => "Force Pushing…",
+        }
+    }
+}
+
 pub struct ReviewView {
     session: Entity<Session>,
     browse: Entity<BrowseView>,
@@ -408,11 +436,9 @@ pub struct ReviewView {
     tree_list: ListState,
     /// The commit the list shows instead of the mode's rows.
     shown_commit: Option<ShownCommit>,
-    /// The worktree that Push or Force Push (`true`) runs on.
-    pushing: Option<(PathBuf, bool)>,
-    /// The last push result per worktree.
-    push_results: HashMap<PathBuf, Result<String, String>>,
-    _push_task: Option<Task<()>>,
+    /// The Pull, Push or Force Push that runs, and its worktree.
+    remote_action: Option<(RemoteAction, PathBuf)>,
+    _remote_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -472,9 +498,8 @@ impl ReviewView {
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
-            pushing: None,
-            push_results: HashMap::new(),
-            _push_task: None,
+            remote_action: None,
+            _remote_task: None,
             _subscriptions: subs,
         };
         this.sync_worktrees(cx);
@@ -1119,31 +1144,58 @@ impl ReviewView {
         self.set_mode(ReviewMode::BranchCommits, cx);
     }
 
-    /// Pushes the branch of the Tree's worktree in the background. One push runs at a time.
-    fn push(&mut self, force: bool, cx: &mut Context<Self>) {
-        let Some(root) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+    /// Runs `action` on the selected project's worktree in the background, then reads Git again.
+    /// Success shows a note; an error shows a popup.
+    fn run_remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.shown_worktree(cx) else {
             return;
         };
-        if self.pushing.is_some() {
+        if self.remote_action.is_some() {
             return;
         }
-        self.pushing = Some((root.clone(), force));
-        self.push_results.remove(&root);
-        let r = root.clone();
-        self._push_task = Some(
-            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        self.remote_action = Some((action, root.clone()));
+        // Another project may be selected when it ends: the note and the popup name the folder.
+        let name = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == root)
+            .map(|w| w.info.name())
+            .unwrap_or_default();
+        self._remote_task = Some(cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
                 let result = cx
-                    .background_spawn(
-                        async move { push::push(&r, force).map_err(|e| format!("{e:#}")) },
-                    )
+                    .background_spawn(async move {
+                        match action {
+                            RemoteAction::Pull => push::pull(&root),
+                            RemoteAction::Push => push::push(&root, false),
+                            RemoteAction::ForcePush => push::push(&root, true),
+                        }
+                    })
                     .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.pushing = None;
-                    this.push_results.insert(root, result);
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.remote_action = None;
+                    match result {
+                        Ok(text) => window.push_notification(format!("{name}: {text}"), cx),
+                        Err(e) => {
+                            let title = format!("{} failed in {name}", action.label());
+                            let (title, text) = (SharedString::from(title), format!("{e:#}"));
+                            // In the body, not the description: only the body scrolls, so a long
+                            // hook output stays readable.
+                            window.open_alert_dialog(cx, move |alert, _, cx| {
+                                alert.title(title.clone()).child(
+                                    Label::new(text.clone())
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground),
+                                )
+                            });
+                        }
+                    }
+                    this.refresh_all(cx);
                     cx.notify();
                 });
-            }),
-        );
+            },
+        ));
         cx.notify();
     }
 
@@ -1162,84 +1214,78 @@ impl ReviewView {
                 .confirm()
                 .ok_text("Force Push")
                 .cancel_text("Cancel")
-                .on_ok(move |_, _, cx| {
-                    let _ = weak.update(cx, |this, cx| this.push(true, cx));
+                .on_ok(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.run_remote(RemoteAction::ForcePush, window, cx)
+                    });
                     true
                 })
         });
     }
 
-    /// Push and Force Push under the Tree, and the last result.
-    fn render_push_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let root = self.tree.as_ref()?.worktree.clone();
-        let theme = cx.theme();
-        let busy = self.pushing.is_some();
+    /// Review's bottom row, as high as the Projects bar's: Pull on the left; Force Push and Push
+    /// on the right. They act on the selected project's worktree.
+    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.shown_worktree(cx);
+        // All three are off while one runs; only the clicked one of its worktree says "…".
         let running = self
-            .pushing
+            .remote_action
             .as_ref()
-            .filter(|(r, _)| *r == root)
-            .map(|(_, force)| *force);
-        let result = self.push_results.get(&root).map(|r| match r {
-            Ok(text) => Label::new(text.clone()).text_color(theme.muted_foreground),
-            Err(text) => Label::new(text.clone()).text_color(theme.danger),
-        });
-        Some(
-            v_flex()
-                .gap_1()
-                .p_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(
-                    // Push goes to a second line when the Tree is too narrow for both.
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .justify_end()
-                        .child(
-                            Button::new("force-push")
-                                .small()
-                                .ghost()
-                                .icon(Icon::new(gpui_kit::assets::IconName::ArrowBigUpDash))
-                                .label(if running == Some(true) {
-                                    "Force Pushing…"
-                                } else {
-                                    "Force Push"
-                                })
-                                .tooltip(
-                                    "Replace the remote branch with this one (--force-with-lease)",
-                                )
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.confirm_force_push(window, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new("push")
-                                .small()
-                                .ghost()
-                                .icon(Icon::new(gpui_kit::assets::IconName::ArrowUpFromLine))
-                                .label(if running == Some(false) {
-                                    "Pushing…"
-                                } else {
-                                    "Push"
-                                })
-                                .tooltip("Push the branch to its upstream, or to origin")
-                                .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
-                        ),
+            .filter(|(_, root)| shown.as_ref() == Some(root))
+            .map(|(action, _)| *action);
+        let off = self.remote_action.is_some() || shown.is_none();
+        let button =
+            |id: &'static str, action: RemoteAction, icon: IconName, tooltip: &'static str| {
+                Button::new(id)
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(icon))
+                    .label(if running == Some(action) {
+                        action.running()
+                    } else {
+                        action.label()
+                    })
+                    .tooltip(tooltip)
+                    .disabled(off)
+            };
+        h_flex()
+            .px_1()
+            .py_1()
+            .gap_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                button(
+                    "review-pull",
+                    RemoteAction::Pull,
+                    IconName::ArrowDownToLine,
+                    "Rebase this branch onto its upstream's new commits (git pull --rebase)",
                 )
-                // Limited in height, so a long hook or Git message cannot push the buttons away.
-                .when_some(result, |v, l| {
-                    v.child(
-                        div()
-                            .id("push-result")
-                            .max_h(px(64.))
-                            .overflow_y_scroll()
-                            .child(l.text_xs()),
-                    )
-                })
-                .into_any_element(),
-        )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_remote(RemoteAction::Pull, window, cx)
+                })),
+            )
+            .child(div().flex_1())
+            .child(
+                button(
+                    "review-force-push",
+                    RemoteAction::ForcePush,
+                    IconName::ArrowBigUpDash,
+                    "Replace the remote branch with this one (--force-with-lease)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_force_push(window, cx))),
+            )
+            .child(
+                button(
+                    "review-push",
+                    RemoteAction::Push,
+                    IconName::ArrowUpFromLine,
+                    "Push the branch to its upstream, or to origin",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_remote(RemoteAction::Push, window, cx)
+                })),
+            )
     }
 
     /// Opens the picked line in Browse. Index and HEAD sides open read-only snapshots, so an
@@ -2405,8 +2451,7 @@ impl Render for ReviewView {
                             .bg(crate::config::colors(cx).panel_background)
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().min_h_0().child(self.render_tree(cx)))
-                            .children(self.render_push_bar(cx)),
+                            .child(div().flex_1().min_h_0().child(self.render_tree(cx))),
                     ),
             );
         }
@@ -2452,6 +2497,7 @@ impl Render for ReviewView {
                     ),
             )
             .child(div().flex_1().min_h_0().child(layout))
+            .child(self.render_bottom_bar(cx))
     }
 }
 

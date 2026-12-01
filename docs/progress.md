@@ -749,6 +749,26 @@ All tests failed first (the feature was missing). Not checked in the GUI: manual
 
 Not checked in the GUI: manual check #88.
 
+## Pull and Review's bottom row (2026-12-01)
+
+- Review has a bottom row, as high as the Projects bar's bottom row: Pull on the left; Force Push and Push on the right, moved from under the Tree. The row never wraps. The buttons act on the selected project's worktree, in both modes, with or without the Tree. One action runs at a time: all three buttons are off, and the clicked one says "Pulling…", "Pushing…" or "Force Pushing…". Design: `docs/superpowers/specs/2026-12-01-pull-and-review-bar-design.md`.
+- Pull (`review::push::pull`) runs `git pull --quiet --rebase --no-autostash` from the branch's upstream. Before it starts, it stops on a rebase in progress, a detached HEAD, a branch without upstream, and uncommitted changes, staged or not (untracked files do not count). When the rebase stops on a conflict, RAD aborts it (`git rebase --abort`), so the branch and its files are as before, and the popup names the files.
+- Success shows a note that starts with the worktree's folder ("rad: Pulled 2 commits into main from origin/main.", "rad: main is up to date with origin/main.", "rad: Pushed main to origin/main."); an error opens a popup ("Pull failed in rad", "Push failed in rad", "Force Push failed in rad") whose text scrolls, so a long hook output stays readable. Another project may be selected by then: its buttons stay off, but only the worktree that runs the action says "Pulling…". Then Review reads Git again. The result text under the Tree is gone.
+- Push and Pull read the branch name as `refs/heads/<name>` (`symbolic-ref` without `--short`): with a tag of the same name, `--short` gave `heads/main`, so Push created a remote branch `heads/main` and changed the upstream (found by the final review; Push had it before).
+
+| Test | Proves |
+| --- | --- |
+| `pull_brings_in_new_commits` | New commits arrive; the note counts them; untracked files do not stop Pull |
+| `pull_rebases_local_commits_onto_new_ones` | Local commits go on top of the new ones, without a merge commit |
+| `a_conflict_aborts_the_rebase_and_names_the_file` | A conflict leaves the same HEAD, the same files, no rebase in progress, and an error that names the file |
+| `uncommitted_changes_stop_pull` | Unstaged and staged changes stop Pull before it starts, and stay |
+| `pull_without_upstream_or_on_a_detached_head_is_refused` | No upstream; detached HEAD |
+| `pull_with_nothing_new_says_up_to_date` | Nothing new: "is up to date with origin/…" |
+| `a_rebase_already_in_progress_is_left_alone` | Pull never aborts a rebase that it did not start |
+| `a_tag_named_like_the_branch_changes_nothing` | A tag with the branch's name: Pull and Push use the branch and keep its upstream (failed first with "heads/master has no upstream") |
+
+All failed first. Not checked in the GUI: manual check #90.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
