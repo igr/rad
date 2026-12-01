@@ -769,6 +769,24 @@ Not checked in the GUI: manual check #88.
 
 All failed first. Not checked in the GUI: manual check #90.
 
+## Missing settings in config.json (2026-12-01)
+
+- The owner did not find `shell_commands` in their `config.json`: the file was older than the setting, and RAD wrote the defaults only into a new file. Now, when RAD reads a valid `config.json` (at start and each time the window becomes active), it adds each missing setting at the end with the value it uses, also keys missing inside an object (`code_font.size`, `language_servers.kotlin`, a server's `args`). Lists are not merged; present values stay as written, also wrong ones (their notes stay); the key order stays. It writes only when it added something, and never into a file it cannot read. `commit_message` is not added (no default). An old `theme` object's font becomes `code_font`. A failed write gives a note. Design: `docs/superpowers/specs/2026-12-01-config-defaults-design.md`.
+- Once written, a default is the owner's value: a later change of that default does not reach the file.
+- A read-only `config.json` is left as it is. Every atomic write (`write_atomic`: `config.json`, `projects.json`) now writes the file a link points to, so a link from a dotfiles folder stays a link, and keeps the file's permissions (found by the final review: the rename replaced the link with a file and made a 0600 file 0644).
+
+| Test | Proves |
+| --- | --- |
+| `missing_settings_are_added_with_the_values_in_use` | An old file gets every missing setting at the end, keeps its own keys, gets no `commit_message`, and RAD uses the same values as before |
+| `a_file_with_every_setting_is_not_rewritten` | Nothing missing: the file is not written (a one-line file stays one line) |
+| `missing_keys_inside_a_setting_are_added_and_wrong_values_stay` | Keys inside `language_servers` and `code_font` are added; a list stays as written although RAD drops one of its entries; wrong values stay, with their notes |
+| `an_old_theme_objects_font_becomes_code_font` | The old font is the one written, not the default font |
+| `a_failed_write_of_missing_settings_gives_a_note` | A folder RAD cannot write: a note, and the settings still apply |
+| `a_read_only_config_is_left_alone` | A read-only file is not written, and gives no note (failed first: it was rewritten) |
+| `write_atomic_writes_through_a_link_and_keeps_the_mode` | A link stays a link, its file gets the new content and keeps mode 0600 (failed first: the link became a file) |
+
+All but `a_file_with_every_setting_is_not_rewritten` (a guard) failed first. Not checked in the GUI: manual check #91.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

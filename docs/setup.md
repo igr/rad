@@ -120,7 +120,7 @@ A missing `projects.json` starts with an empty project list, and a missing `conf
 
 ### config.json
 
-RAD writes the file with defaults when it is missing, and reads it again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a font name belongs) only affects that value: the rest of the file still applies.
+RAD writes the file with defaults when it is missing. When the file lacks a setting, for example one that a newer RAD added, RAD adds it at the end with the value it uses; a key missing inside a setting (such as `code_font.size`) is added too. Your values, also wrong ones, and the key order stay; `commit_message` is not added, since it has no default. A read-only file is left as it is; a link to the file (for example from a dotfiles folder) stays a link, and the file keeps its permissions. RAD reads the file again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a font name belongs) only affects that value: the rest of the file still applies.
 
 ```json
 {
@@ -186,7 +186,7 @@ Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A mis
 
 **Generate (commit message).** Review's Generate button runs `commit_message.command` in the worktree folder, with your login shell's environment. Its input (stdin) is the diff of the checked files as Commit would commit them (each file as it is on disk against HEAD), cut at 200 KB. It also gets `RAD_WORKTREE` (the folder) and `RAD_FILES` (the checked files, one per line). What it prints (stdout) becomes the commit message. An exit code other than 0, no output, or more than 2 minutes keeps your message and shows the error. A long error shows its last 8 lines, scrolled to the end, because a command such as Codex prints its error last. When the command ends, RAD stops the helpers it left running in its process group; after 2 minutes it stops the whole group. RAD writes nothing to Git while it generates (not even to `.git/objects`). The new text replaces the message, and ⌘Z brings your text back. Generate works on at most 2000 checked files. The example `scripts/commit-message-codex.sh` asks Codex (`codex exec`, read-only, nothing saved) for a summary line of at most 72 characters and short bullet points.
 
-Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay (keys may be sorted again).
+Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay.
 
 ## 5 Terminal notes
 

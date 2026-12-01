@@ -225,6 +225,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 90 | In a terminal of `branch` run `git init --bare ../remote.git && git remote add origin ../remote.git`, then click Push in Review; in a second clone of `remote.git` push a commit to `feature`; click Pull; in the second clone push one more commit, commit a change to another file in `branch`, and click Pull; let both clones change the same line, then click Pull; change a file without a commit and click Pull; run `git checkout --detach` and click Pull; look at the bottom row in Uncommitted and Branch commits, with and without the Tree, at 1280 and 720 px | One row at the bottom of Review, as high as the Projects bar's bottom row: Pull on the left, Force Push and Push on the right, also at 720 px; the first Pull shows the note "branch: Pulled 1 commit into feature from origin/feature." and the Tree shows the new commit; the second puts the local commit on top, with no merge commit; the conflict opens a "Pull failed in branch" popup that names the file and says RAD aborted the rebase, and `git status` shows no rebase; the uncommitted change gives "feature has uncommitted changes. Commit or stash them, then pull." and stays; the detached HEAD gives "HEAD is detached: check out a branch to pull into it."; while a Pull runs all three buttons are off and Pull says "Pulling…", and after a switch to `repo` its buttons are off but say Pull and Push; a pre-push hook that prints 200 lines and fails gives a popup whose text scrolls to Git's last line; Push and Force Push work as in #83, with a note or a popup instead of the text under the Tree | Not run yet |
 
+## Missing settings (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 91 | Quit RAD; write `{"schema_version": 1, "theme": "default-dark"}` as the test folder's `config.json`; start RAD; open `config.json`; then remove `shell_commands` from it and switch back to RAD | After the start the file keeps `schema_version` and `theme` first, then has `language_servers`, `code_font`, `shell_commands` (Claude and Codex) and `compact_folders`, with 2-space indents; the dark theme and the Claude and Codex buttons show as before; after the switch back `shell_commands` is in the file again | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

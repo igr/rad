@@ -142,6 +142,8 @@ pub struct Notes {
     pub commit_message: Option<String>,
     pub shell_commands: Option<String>,
     pub compact_folders: Option<String>,
+    /// The missing settings could not be written into the file.
+    pub missing_settings: Option<String>,
 }
 
 impl Notes {
@@ -153,6 +155,7 @@ impl Notes {
             .chain(&self.commit_message)
             .chain(&self.shell_commands)
             .chain(&self.compact_folders)
+            .chain(&self.missing_settings)
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
@@ -160,8 +163,9 @@ impl Notes {
     }
 }
 
-/// Reads `config.json`. A missing file is created with the defaults. A file RAD cannot read gives
-/// the defaults and a note, and is never changed.
+/// Reads `config.json`. A missing file is created with the defaults, and a missing setting is
+/// added with the value in use. A file RAD cannot read gives the defaults and a note, and is never
+/// changed.
 pub fn load(dir: &Path) -> (AppConfig, Notes) {
     let path = config_path(dir);
     let unused = |text: String| {
@@ -173,7 +177,16 @@ pub fn load(dir: &Path) -> (AppConfig, Notes) {
     };
     match fs::read(&path) {
         Ok(bytes) => match read_value(&bytes) {
-            Ok(value) => from_value(&value),
+            Ok(value) => {
+                let (config, mut notes) = from_value(&value);
+                notes.missing_settings = add_missing(&path, value, &config).err().map(|e| {
+                    format!(
+                        "Could not add the missing settings to {}: {e}",
+                        tilde(&path)
+                    )
+                });
+                (config, notes)
+            }
             Err(e) => unused(format!(
                 "{} {e}; using defaults without changing it.",
                 tilde(&path)
@@ -197,6 +210,40 @@ pub fn load(dir: &Path) -> (AppConfig, Notes) {
             tilde(&path)
         )),
     }
+}
+
+/// Adds the settings that the file lacks with the values in `config`, also keys missing inside
+/// an object; the rest stays as written. Writes only when it added something, and never into a
+/// read-only file: its owner keeps it as it is.
+fn add_missing(path: &Path, mut file: Value, config: &AppConfig) -> io::Result<()> {
+    if fs::metadata(path)?.permissions().readonly() {
+        return Ok(());
+    }
+    let in_use = serde_json::to_value(config).map_err(io::Error::other)?;
+    if add_keys(&mut file, &in_use) {
+        let json = serde_json::to_vec_pretty(&file).map_err(io::Error::other)?;
+        write_atomic(path, &json)?;
+    }
+    Ok(())
+}
+
+/// Adds the keys of `from` that `to` lacks, at the end, and goes into objects both have. Lists
+/// and other values stay. True when a key was added.
+fn add_keys(to: &mut Value, from: &Value) -> bool {
+    let (Value::Object(to), Value::Object(from)) = (to, from) else {
+        return false;
+    };
+    let mut added = false;
+    for (key, value) in from {
+        match to.get_mut(key) {
+            Some(present) => added |= add_keys(present, value),
+            None => {
+                to.insert(key.clone(), value.clone());
+                added = true;
+            }
+        }
+    }
+    added
 }
 
 /// Changes the `language_servers` section and returns it as saved. Only that section is
@@ -909,6 +956,147 @@ mod tests {
         assert_eq!(config.shell_commands, default_shell_commands());
         assert!(notes.shell_commands.is_some());
         assert!(notes.all().iter().any(|n| n.contains("shell_commands")));
+    }
+
+    #[test]
+    fn missing_settings_are_added_with_the_values_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, r#"{"theme": "default-dark", "mine": 1}"#).unwrap();
+        let (config, notes) = load(dir.path());
+        assert_eq!(notes, Notes::default());
+        assert_eq!(config.theme, "default-dark");
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        let keys: Vec<&str> = written
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "theme",
+                "mine",
+                "schema_version",
+                "language_servers",
+                "code_font",
+                "shell_commands",
+                "compact_folders"
+            ]
+        );
+        assert_eq!(written["mine"], 1);
+        assert_eq!(
+            written["shell_commands"],
+            serde_json::to_value(default_shell_commands()).unwrap()
+        );
+        assert_eq!(written["compact_folders"], true);
+        assert!(written.get("commit_message").is_none());
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\n  \"theme\": \"default-dark\""), "{text}");
+        // RAD uses what it used before.
+        assert_eq!(load(dir.path()), (config, Notes::default()));
+    }
+
+    #[test]
+    fn a_file_with_every_setting_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        let one_line = serde_json::to_string(&AppConfig::default()).unwrap();
+        fs::write(&path, &one_line).unwrap();
+        load(dir.path());
+        assert_eq!(fs::read_to_string(&path).unwrap(), one_line);
+    }
+
+    #[test]
+    fn missing_keys_inside_a_setting_are_added_and_wrong_values_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        // RAD drops the entry without a command, so the list in use differs from the file's.
+        let shell =
+            serde_json::json!([{"name": "Bad"}, {"name": "Tests", "command": "cargo test"}]);
+        let file = serde_json::json!({
+            "language_servers": {"java": {"command": "my-jdtls"}},
+            "code_font": {"family": 12},
+            "shell_commands": shell,
+            "compact_folders": "yes"
+        });
+        fs::write(&path, file.to_string()).unwrap();
+        let (config, notes) = load(dir.path());
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            written["language_servers"]["java"],
+            serde_json::json!({"command": "my-jdtls", "args": [], "java_home": null})
+        );
+        assert_eq!(
+            written["language_servers"]["kotlin"],
+            serde_json::to_value(&config.language_servers.kotlin).unwrap()
+        );
+        assert_eq!(
+            written["code_font"],
+            serde_json::json!({"family": 12, "size": 13.0})
+        );
+        assert_eq!(written["shell_commands"], shell);
+        assert_eq!(written["compact_folders"], "yes");
+        assert!(notes.compact_folders.is_some() && !notes.theme.is_empty());
+        assert!(notes.shell_commands.is_some());
+        assert_eq!(config.shell_commands.len(), 1);
+        assert_eq!(load(dir.path()).1, notes);
+    }
+
+    #[test]
+    fn an_old_theme_objects_font_becomes_code_font() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        let old = serde_json::json!({"appearance": "dark", "code_font": {"family": "Monaco", "size": 15}});
+        fs::write(&path, serde_json::json!({ "theme": old }).to_string()).unwrap();
+        let (config, _) = load(dir.path());
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["theme"], old);
+        assert_eq!(
+            written["code_font"],
+            serde_json::json!({"family": "Monaco", "size": 15.0})
+        );
+        assert_eq!(load(dir.path()).0, config);
+    }
+
+    #[test]
+    fn a_read_only_config_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, r#"{"theme": "default-dark"}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+        let (config, notes) = load(dir.path());
+        assert_eq!(config.theme, "default-dark");
+        assert_eq!(notes, Notes::default());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"theme": "default-dark"}"#
+        );
+    }
+
+    #[test]
+    fn a_failed_write_of_missing_settings_gives_a_note() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, r#"{"theme": "default-dark"}"#).unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let (config, notes) = load(dir.path());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(config.theme, "default-dark");
+        let note = notes.missing_settings.clone().unwrap_or_default();
+        assert!(
+            note.starts_with("Could not add the missing settings to "),
+            "{note}"
+        );
+        assert!(notes.all().contains(&note));
+        assert!(notes.file.is_none());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            r#"{"theme": "default-dark"}"#
+        );
     }
 
     #[test]

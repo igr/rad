@@ -68,8 +68,13 @@ impl std::fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// Writes `bytes` to `path` so that readers see either the old or the new content, never a mix.
+/// A link to the file stays a link (the file it points to is written), and the file keeps its
+/// permissions.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let real = fs::canonicalize(path);
+    let path = real.as_deref().unwrap_or(path);
+    let permissions = fs::metadata(path).ok().map(|m| m.permissions());
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
@@ -87,6 +92,9 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let mut file = File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
         drop(file);
         fs::rename(&tmp, path)?;
         if let Ok(dir_file) = File::open(dir) {
@@ -156,6 +164,30 @@ pub fn save_projects(base: &Path, store: &ProjectStore) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::projects::model::{ProjectId, ProjectUi};
+
+    #[test]
+    fn write_atomic_writes_through_a_link_and_keeps_the_mode() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("dotfiles").join("config.json");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::write(&real, "old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.path().join("config.json");
+        symlink(&real, &link).unwrap();
+        write_atomic(&link, b"new").unwrap();
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&real).unwrap(), b"new");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn config_dir_prefers_overrides() {
