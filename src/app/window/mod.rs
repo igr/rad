@@ -301,20 +301,10 @@ impl RadWindow {
         }
     }
 
-    /// Terminal: asks for a new name of a session.
+    /// Terminal: the session's name becomes a text field in the header.
     fn rename_session(&mut self, a: &RenameSession, window: &mut Window, cx: &mut Context<Self>) {
-        let id = a.id;
-        let Some(name) = self.terminal.read(cx).title(id) else {
-            return;
-        };
-        self.open_name_dialog(
-            "Rename Session",
-            "Rename",
-            name,
-            move |name, this, cx| this.terminal.update(cx, |t, cx| t.rename(id, name, cx)),
-            window,
-            cx,
-        );
+        self.terminal
+            .update(cx, |t, cx| t.start_rename(a.id, window, cx));
     }
 
     /// ⌘W closes the active editor tab in Browse and the shown session in Terminal (asking first

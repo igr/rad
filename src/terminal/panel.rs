@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{Escape, Input, InputEvent, InputState},
     label::Label,
     menu::PopupMenu,
     native_menu::NativeMenu,
@@ -24,7 +26,7 @@ use crate::app::assets::rad_icon;
 use crate::app::{RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT};
 use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
-use crate::projects::model::ProjectId;
+use crate::projects::model::{ProjectId, group_name};
 use crate::projects::session::{Session, SessionEvent};
 
 // The adapter macro uses GPUI names that this GPUI version marks deprecated.
@@ -70,6 +72,8 @@ pub struct TerminalPanel {
     error: Option<String>,
     next_id: u64,
     focus: FocusHandle,
+    /// The session whose name the header shows as a text field, while it is renamed.
+    renaming: Option<(TerminalSessionId, Entity<InputState>, Subscription)>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -147,6 +151,7 @@ impl TerminalPanel {
             error: None,
             next_id: 1,
             focus: cx.focus_handle(),
+            renaming: None,
             _poll: poll,
             _subscriptions: vec![sub],
         }
@@ -395,6 +400,57 @@ impl TerminalPanel {
         }
     }
 
+    /// Rename: shows session `id` and turns its name in the header into a text field. No dialog,
+    /// so the terminal stays visible. Enter or a click elsewhere keeps the new name; Escape keeps
+    /// the old one.
+    pub fn start_rename(
+        &mut self,
+        id: TerminalSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((renamed, input, _)) = &self.renaming
+            && *renamed == id
+        {
+            input.update(cx, |i, cx| i.focus(window, cx));
+            return;
+        }
+        // Another session's Rename ends first and keeps its typed name.
+        self.finish_rename(true, window, cx);
+        let Some(title) = self.title(id) else {
+            return;
+        };
+        if self.active != Some(id) {
+            self.select(id, window, cx);
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
+        input.update(cx, |i, cx| {
+            i.select_all(window, cx);
+            i.focus(window, cx);
+        });
+        let events = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                this.finish_rename(true, window, cx);
+            }
+        });
+        self.renaming = Some((id, input, events));
+        cx.notify();
+    }
+
+    /// Ends Rename; `keep` saves the typed name unless it is blank. The terminal gets the keys
+    /// again.
+    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, input, _)) = self.renaming.take() else {
+            return;
+        };
+        let text = input.read(cx).value().to_string();
+        if keep && let Some(name) = group_name(&text) {
+            self.rename(id, name.to_string(), cx);
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
     /// Closes the shown session, asking first when its process is still running.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.active {
@@ -417,19 +473,29 @@ impl TerminalPanel {
             self.sync_visibility(window, cx);
             return;
         }
-        let title = format!("Terminate “{}”?", s.title);
-        crate::app::confirm(
-            &cx.entity(),
-            title,
-            "The running process and its children in this session will be stopped. Its output will be lost.",
-            "Terminate",
-            move |this, window, cx| {
-                this.remove_session(id, cx);
-                this.sync_visibility(window, cx);
-            },
-            window,
+        // A macOS alert opens above the terminal surface, so the terminal stays visible.
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Terminate “{}”?", s.title),
+            Some(
+                "The running process and its children in this session will be stopped. Its \
+                 output will be lost.",
+            ),
+            &[
+                PromptButton::ok("Terminate"),
+                PromptButton::cancel("Cancel"),
+            ],
             cx,
         );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.remove_session(id, cx);
+                    this.sync_visibility(window, cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Stops every session of `project` (used when the project is removed).
@@ -565,7 +631,7 @@ impl TerminalPanel {
                         .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                             cx.stop_propagation();
                             NativeMenu::new()
-                                .menu("Rename…", Box::new(RenameSession { id }))
+                                .menu("Rename", Box::new(RenameSession { id }))
                                 .show(ev.position, window, cx);
                         }),
                 );
@@ -641,11 +707,28 @@ impl Render for TerminalPanel {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(command_icon(s.command.as_ref(), dark))
-                    .child(
-                        Label::new(format!("{} — {}", project_name, s.title))
+                    .child(match self.renaming.as_ref().filter(|(r, _, _)| *r == id) {
+                        Some((_, input, _)) => h_flex()
+                            .gap_1()
+                            .child(
+                                Label::new(format!("{project_name} —"))
+                                    .text_sm()
+                                    .font_semibold(),
+                            )
+                            .child(
+                                div()
+                                    .w(px(220.))
+                                    .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                                        this.finish_rename(false, window, cx)
+                                    }))
+                                    .child(Input::new(input).xsmall()),
+                            )
+                            .into_any_element(),
+                        None => Label::new(format!("{} — {}", project_name, s.title))
                             .text_sm()
-                            .font_semibold(),
-                    )
+                            .font_semibold()
+                            .into_any_element(),
+                    })
                     .child(
                         Label::new(format!(
                             "{}  ·  {}",
@@ -679,7 +762,8 @@ impl Render for TerminalPanel {
                         Button::new("rename-session")
                             .xsmall()
                             .ghost()
-                            .label("Rename…")
+                            .icon(Icon::new(IconName::Pencil))
+                            .label("Rename")
                             .tooltip("Or double-click the session in the list")
                             .on_click(move |_, window, cx| {
                                 window.dispatch_action(Box::new(RenameSession { id }), cx)
@@ -689,7 +773,12 @@ impl Render for TerminalPanel {
                         Button::new("close-session")
                             .xsmall()
                             .ghost()
-                            .label(if running { "Terminate…" } else { "Close" })
+                            .icon(Icon::new(if running {
+                                IconName::CircleStop
+                            } else {
+                                IconName::X
+                            }))
+                            .label(if running { "Terminate" } else { "Close" })
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.request_close(id, window, cx)
                             })),

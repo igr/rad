@@ -787,6 +787,15 @@ All failed first. Not checked in the GUI: manual check #90.
 
 All but `a_file_with_every_setting_is_not_rewritten` (a guard) failed first. Not checked in the GUI: manual check #91.
 
+## Rename and Terminate keep the terminal visible (2026-12-01)
+
+- The Rename and Terminate buttons of a Terminal session opened GPUI dialogs, and RAD hid the native terminal surface under them (as it did for the right-click menu before 2026-11-30).
+- Rename has no dialog now: the session's name in the header becomes a text field with the name selected. Enter or a click elsewhere keeps the new name; Escape keeps the old one; a blank name changes nothing. The Rename button, a double-click in the list and the right-click menu all do this; for another session they show it first. Renaming another session first keeps the typed name of the one in progress.
+- Terminate (and ⌘W on a running session) asks with a macOS alert (`window.prompt`), a sheet that opens above the terminal surface.
+- The buttons have icons and no "…": Rename (`pencil`), Terminate (`circle-stop`), Close for an ended session (`x`). The right-click menu item is "Rename".
+- Still hiding the terminal in the Terminal view: the menus of the Projects bar and the title bar, the Quit and Close Window prompts, and notes. The terminal component can capture a still frame for drawing under a GPUI popup (`snapshot`); not used yet.
+- UI only, no new test. Not checked in the GUI: manual check #92.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

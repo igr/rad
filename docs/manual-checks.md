@@ -231,6 +231,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 91 | Quit RAD; write `{"schema_version": 1, "theme": "default-dark"}` as the test folder's `config.json`; start RAD; open `config.json`; then remove `shell_commands` from it and switch back to RAD | After the start the file keeps `schema_version` and `theme` first, then has `language_servers`, `code_font`, `shell_commands` (Claude and Codex) and `compact_folders`, with 2-space indents; the dark theme and the Claude and Codex buttons show as before; after the switch back `shell_commands` is in the file again | Not run yet |
 
+## Rename and Terminate (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 92 | In Terminal, with a shell that prints (`while true; do date; sleep 1; done`): click Rename, type a name, press Enter; click Rename, type, press Escape; double-click another session in the list, type, click the terminal; right-click a third, choose Rename, clear the name, press Enter; click Terminate, then Cancel; click Terminate, then Terminate | The buttons show a pencil, a stop icon and no "…"; the terminal keeps printing the whole time; Rename shows the name as a selected text field in the header; Enter and the click elsewhere keep the new name in the header and the list, Escape and the blank name keep the old one; the double-click and the right-click show that session first; Terminate opens a macOS alert sheet over the window, Cancel keeps the session, Terminate ends it | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
