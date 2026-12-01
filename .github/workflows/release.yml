@@ -44,6 +44,11 @@ jobs:
         id: version
         run: echo "number=$(scripts/bump-version.sh)" >> "$GITHUB_OUTPUT"
 
+      # The terminal (gpui-libghostty) builds with Zig: .cargo/config.toml points ZIG at
+      # .tools/zig, so it must be there before the first cargo command.
+      - name: Install Zig
+        run: scripts/bootstrap-zig.sh
+
       - uses: Swatinem/rust-cache@v2
 
       - name: Test
