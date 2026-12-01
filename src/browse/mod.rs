@@ -26,6 +26,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
     ReimportProject, RestartLanguageServer, ShowLanguageLog, ToggleOutline,
@@ -119,6 +120,8 @@ pub struct BrowseView {
     projects: HashMap<ProjectId, ProjectBrowse>,
     loading: HashMap<DocUri, Task<()>>,
     focus: FocusHandle,
+    /// The file tree, the editor and the outline.
+    panels: FittedLayout,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -147,6 +150,7 @@ impl BrowseView {
             projects: HashMap::new(),
             loading: HashMap::new(),
             focus: cx.focus_handle(),
+            panels: FittedLayout::default(),
             _subscriptions: subs,
         }
     }
@@ -1561,6 +1565,15 @@ impl BrowseView {
         bar.into_any_element()
     }
 
+    /// Whether `tab` has a reference (see [`Self::tab_reference`]), without making it.
+    fn has_reference(&self, tab: &Tab) -> bool {
+        matches!(tab.uri, DocUri::File(_))
+            && self
+                .docs
+                .get(&tab.uri)
+                .is_some_and(|d| d.content.text().is_some())
+    }
+
     /// The reference to the file of `tab` and its selected lines (see [`copy_reference`]). Only
     /// files on disk have one: a terminal or an AI can open them by this path.
     fn tab_reference(&self, project: ProjectId, tab: &Tab, cx: &App) -> Option<String> {
@@ -2096,13 +2109,28 @@ impl Render for BrowseView {
                 .child(Label::new("Restore the folder, or remove the project from RAD.").text_sm())
                 .into_any_element();
         }
+        let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
         let ui = &self.session.read(cx).store.ui;
         let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
+        let available = view_width(
+            f32::from(window.viewport_size().width),
+            ui.sidebar_visible,
+            ui.sidebar_width,
+        );
         let show_outline = self
             .projects
             .get(&id)
             .map(|p| p.show_outline)
             .unwrap_or(true);
+        // In a narrow window the file tree and the outline give up width, so the editor keeps
+        // room.
+        let mut sides = vec![(file_panel_width, 160.)];
+        if show_outline {
+            sides.push((outline_width, 140.));
+        }
+        let fits = fit_sides(available, &sides);
+        let (files_fit, outline_fit) = (fits[0], fits.get(1).copied());
+        let state = self.panels.state(&fits, cx);
         let session = self.session.clone();
         let center = v_flex()
             .size_full()
@@ -2111,6 +2139,7 @@ impl Render for BrowseView {
             .child(div().flex_1().min_h_0().child(self.render_editor(id, cx)))
             .children(self.render_results(id, cx));
         let mut layout = h_resizable("browse-layout")
+            .with_state(&state)
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
                 session.update(cx, |s, cx| {
@@ -2126,16 +2155,16 @@ impl Render for BrowseView {
             .child(
                 resizable_panel()
                     .size(px(file_panel_width))
-                    .size_range(px(160.)..px(600.))
+                    .size_range(files_fit.range(160.0..600.0))
                     .fixed()
                     .child(side_panel(self.render_left(id, cx), cx)),
             )
             .child(resizable_panel().child(center));
-        if show_outline {
+        if let Some(fit) = outline_fit {
             layout = layout.child(
                 resizable_panel()
                     .size(px(outline_width))
-                    .size_range(px(140.)..px(520.))
+                    .size_range(fit.range(140.0..520.0))
                     .fixed()
                     .child(side_panel(self.render_outline(id, cx), cx)),
             );
@@ -2152,7 +2181,13 @@ impl Render for BrowseView {
                     this.go(History::forward, window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)))
+            // Only a tab that has a reference handles it, so Edit → Copy Reference is off on
+            // dependency sources and Git snapshots.
+            .when(can_copy_reference, |d| {
+                d.on_action(
+                    cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)),
+                )
+            })
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                 this.request_nav(NavKind::Definitions, window, cx)
             }))

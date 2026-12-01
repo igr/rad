@@ -37,18 +37,7 @@ impl RadWindow {
         if !store.open.is_empty() {
             list = list.child(div().mx_1().my_1().h(px(1.)).bg(cx.theme().border));
         }
-        // Dropping a project here, outside a group row, takes it out of its group. It fills the
-        // bar below the rows, and the rows have no gaps between them (a drop there would count).
-        let mut full = v_flex()
-            .id("project-full-list")
-            .flex_grow_1()
-            .flex_shrink_0()
-            .px_1()
-            .pb_4()
-            .on_drop(cx.listener(|this, d: &DraggedProject, _, cx| {
-                this.session
-                    .update(cx, |s, cx| s.move_to_group(d.id, None, cx));
-            }));
+        let mut full = v_flex().id("project-full-list").flex_shrink_0().px_1();
         for group in store.sorted_groups() {
             full = full.child(self.render_group_row(group, ws, cx));
             if !group.folded {
@@ -60,6 +49,17 @@ impl RadWindow {
         for project in store.projects_in(None) {
             full = full.child(self.render_list_row(project, 0, ws, cx));
         }
+        // Dropping a project on the empty bar below the rows takes it out of its group. Only
+        // there: a drop beside a row (in the padding) or between rows changes nothing.
+        let drop_out = div()
+            .id("project-drop-out")
+            .flex_grow_1()
+            .flex_shrink_0()
+            .min_h(px(16.))
+            .on_drop(cx.listener(|this, d: &DraggedProject, _, cx| {
+                this.session
+                    .update(cx, |s, cx| s.move_to_group(d.id, None, cx));
+            }));
         v_flex()
             .size_full()
             .bg(colors.projects_background)
@@ -78,7 +78,8 @@ impl RadWindow {
                     .flex_1()
                     .overflow_y_scroll()
                     .child(list.flex_shrink_0())
-                    .child(full),
+                    .child(full)
+                    .child(drop_out),
             )
             .child(
                 h_flex()

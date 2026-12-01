@@ -640,7 +640,24 @@ Not checked in the GUI.
 
 Not checked in the GUI: manual check #84.
 
+## Fixes from the evening manual checks (2026-11-30)
+
+- Narrow window: side panels keep the width the user gave them, but in a window too narrow for that they get narrower (not below 160 px; the outline 140 px), so the editor and the diff keep 240 px. The Projects bar gets narrower below a window width of about 780 px, so a view with two side panels still fits. The saved widths do not change. The kit keeps the width it first measures for a panel, so the layout state starts again when the fitted widths change. A drag saves the widths the panels have after it, also in a narrow window (saving only the dragged one would fit the others again and move them). New module `src/app/layout.rs` (#31).
+- Review: the diff header cuts its labels, not its buttons. Push goes to a second line when the Tree is too narrow for both buttons (#31).
+- Projects bar: only the empty bar below the rows takes a project out of its group. Before, a drop into the 4 px side padding of the list did too (#50).
+- Review: a Generate error keeps its last 8 lines ("…" first), and its area scrolls to the end, where Codex prints the error. Stage and Commit results still show their first 8 lines from the top (#73).
+- Browse: only a tab that has a reference handles Copy Reference, so Edit → Copy Reference is off on dependency sources and Git snapshots (#80).
+- Review in a narrow list or Tree (2026-12-01): rows cut their text with "…" and stay inside their panel. A file name keeps at least 64 px, so a row with a mode change shows the start of the name and cuts the mode. The category hints and the worktree row's labels are cut too. In the Tree, the author gives up its width first, then the date, then the ref badges; "base" stays whole. The order is strict: the part of the line after the author, and the refs in it, do not shrink but are never wider than their container (shrink factors leaked part of a pixel into the badges, and GPUI then cut them). The last row of a cut history ("Showing the newest 500 commits.") has the Tree's width, so it is cut too (side notes of #31).
+
+| Test | Proves |
+| --- | --- |
+| `side_panels_keep_their_widths_while_the_middle_panel_has_room`, `in_a_narrow_window_side_panels_give_up_width_for_the_middle_panel`, `no_side_panel_gets_narrower_than_its_minimum`, `the_projects_bar_leaves_room_for_two_side_panels_and_the_middle_panel` | #31 (failed with the old rule: saved widths always win) |
+| `a_fit_narrows_the_range_of_the_panel` | #31 |
+| `a_long_generate_error_keeps_its_last_lines` | #73 (failed on the old code) |
+
+Checked in the GUI on 2026-11-30 (re-check): #31, #50, #73 and #80 pass, and #32, #45 and #71 still pass. The views, the drop area and the menu state have no automated test. The narrow rows were checked in the GUI on 2026-12-01 (batches F3 to F5) and pass, also the 8 pt gap before the date that was restored after F4. At 160 px a commit with four refs shows only dots in its badges.
+
 ## Next
 
-1. Run the manual checks #68–#73, and check the fixes listed above again.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

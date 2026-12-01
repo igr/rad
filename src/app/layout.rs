@@ -1,0 +1,197 @@
+//! Side panel widths in a narrow window.
+//!
+//! Side panels (the Projects bar, Browse's files and outline, Review's list and Tree) keep the
+//! width the user gave them. In a window too narrow for that, they give up width, so the middle
+//! panel (the editor, the diff) keeps [`CENTER_MIN`] px. The saved widths do not change, so the
+//! panels get them back when the window grows.
+
+use std::ops::Range;
+
+use gpui_kit::component::resizable::ResizableState;
+use gpui_kit::{App, AppContext as _, Entity, Pixels, px};
+
+/// The width the middle panel keeps while side panels give up theirs.
+pub const CENTER_MIN: f32 = 240.;
+/// The narrowest a side panel of a view gets in a narrow window.
+pub const SIDE_MIN: f32 = 160.;
+/// The width range of the Projects bar.
+pub const PROJECTS_BAR: Range<f32> = 160.0..420.0;
+
+/// The widest the Projects bar may be in a window `window` px wide: it leaves room for a view
+/// with two side panels at [`SIDE_MIN`] and the middle panel.
+pub fn projects_bar_max(window: f32) -> f32 {
+    (window - CENTER_MIN - 2. * SIDE_MIN).clamp(PROJECTS_BAR.start, PROJECTS_BAR.end)
+}
+
+/// The width the views share: the window minus the Projects bar, when it shows.
+pub fn view_width(window: f32, bar_visible: bool, bar_saved: f32) -> f32 {
+    if !bar_visible {
+        return window;
+    }
+    window - bar_saved.clamp(PROJECTS_BAR.start, projects_bar_max(window))
+}
+
+/// How to draw a side panel: its width now, and the widest a drag may make it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fit {
+    pub width: f32,
+    pub max: f32,
+}
+
+impl Fit {
+    /// The size range for the panel: its own range, narrowed so the panel is `width` wide now
+    /// and a drag cannot make it wider than `max`.
+    pub fn range(self, own: Range<f32>) -> Range<Pixels> {
+        px(own.start.min(self.width))..px(own.end.min(self.max))
+    }
+}
+
+/// Fits side panels, each given as (saved width, minimum), into `available` px that they share
+/// with the middle panel. They keep their saved widths while the middle panel still gets
+/// [`CENTER_MIN`]. Otherwise they give up width in proportion to their size, but none gets
+/// narrower than its minimum (or its saved width, when that is less).
+pub fn fit_sides(available: f32, sides: &[(f32, f32)]) -> Vec<Fit> {
+    let room = (available - CENTER_MIN).max(0.);
+    let saved = sides.iter().map(|s| s.0).collect::<Vec<_>>();
+    let floor = sides.iter().map(|&(s, min)| min.min(s)).collect::<Vec<_>>();
+    let mut widths = saved.clone();
+    if saved.iter().sum::<f32>() > room {
+        // Shrink in proportion; a panel that would go below its floor stays at the floor, and
+        // the others share what is left.
+        let mut at_floor = vec![false; sides.len()];
+        loop {
+            let floors = (0..sides.len())
+                .filter(|&i| at_floor[i])
+                .map(|i| floor[i])
+                .sum::<f32>();
+            let free = (0..sides.len())
+                .filter(|&i| !at_floor[i])
+                .map(|i| saved[i])
+                .sum::<f32>();
+            let scale = if free > 0. {
+                ((room - floors) / free).max(0.)
+            } else {
+                0.
+            };
+            let mut more = false;
+            for i in 0..sides.len() {
+                if !at_floor[i] && saved[i] * scale < floor[i] {
+                    at_floor[i] = true;
+                    more = true;
+                }
+            }
+            if !more {
+                for i in 0..sides.len() {
+                    widths[i] = if at_floor[i] {
+                        floor[i]
+                    } else {
+                        saved[i] * scale
+                    };
+                }
+                break;
+            }
+        }
+    }
+    let used = widths.iter().sum::<f32>();
+    widths
+        .iter()
+        .map(|&width| Fit {
+            width,
+            max: width.max(room - (used - width)),
+        })
+        .collect()
+}
+
+/// The state of a resizable group whose side panels are fitted. It starts again whenever the
+/// fitted widths change: the kit keeps the width it first measured for a panel, and that width
+/// must not outlive the narrow window it was fitted to.
+#[derive(Default)]
+pub struct FittedLayout {
+    state: Option<Entity<ResizableState>>,
+    widths: Vec<f32>,
+}
+
+impl FittedLayout {
+    pub fn state(&mut self, fits: &[Fit], cx: &mut App) -> Entity<ResizableState> {
+        let widths = fits.iter().map(|f| f.width.round()).collect::<Vec<_>>();
+        if self.state.is_none() || widths != self.widths {
+            self.widths = widths;
+            self.state = Some(cx.new(|_| ResizableState::default()));
+        }
+        self.state.clone().expect("set above")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn widths(fits: &[Fit]) -> Vec<f32> {
+        fits.iter().map(|f| (f.width * 10.).round() / 10.).collect()
+    }
+
+    fn maxes(fits: &[Fit]) -> Vec<f32> {
+        fits.iter().map(|f| (f.max * 10.).round() / 10.).collect()
+    }
+
+    #[test]
+    fn side_panels_keep_their_widths_while_the_middle_panel_has_room() {
+        // A 1280 px window with a 220 px Projects bar: Review's list and Tree.
+        let fits = fit_sides(1060., &[(320., 160.), (360., 160.)]);
+        assert_eq!(widths(&fits), [320., 360.]);
+        // A drag may widen one until the middle panel is down to CENTER_MIN.
+        assert_eq!(maxes(&fits), [460., 500.]);
+    }
+
+    #[test]
+    fn in_a_narrow_window_side_panels_give_up_width_for_the_middle_panel() {
+        // A 720 px window with a 220 px bar: the list gives up 60 px, so the diff keeps 240.
+        let fits = fit_sides(500., &[(320., 160.)]);
+        assert_eq!(widths(&fits), [260.]);
+        assert_eq!(maxes(&fits), [260.]);
+        // Browse's files and outline give up width in proportion to their size.
+        let fits = fit_sides(560., &[(260., 160.), (240., 140.)]);
+        assert_eq!(widths(&fits), [166.4, 153.6]);
+        let used = fits.iter().map(|f| f.width).sum::<f32>();
+        assert!((used + CENTER_MIN - 560.).abs() < 0.01, "{used}");
+    }
+
+    #[test]
+    fn no_side_panel_gets_narrower_than_its_minimum() {
+        // A 720 px window with a 160 px bar: Review with the Tree open.
+        let fits = fit_sides(560., &[(320., 160.), (360., 160.)]);
+        assert_eq!(widths(&fits), [160., 160.]);
+        assert_eq!(maxes(&fits), [160., 160.]);
+        // Too narrow even for the minimums: the middle panel gets what is left.
+        let fits = fit_sides(400., &[(320., 160.), (360., 160.)]);
+        assert_eq!(widths(&fits), [160., 160.]);
+        assert_eq!(maxes(&fits), [160., 160.]);
+        // A panel the user made narrower than the minimum keeps its own width.
+        assert_eq!(widths(&fit_sides(300., &[(150., 160.)])), [150.]);
+    }
+
+    #[test]
+    fn the_projects_bar_leaves_room_for_two_side_panels_and_the_middle_panel() {
+        assert_eq!(projects_bar_max(1280.), 420.);
+        assert_eq!(projects_bar_max(800.), 240.);
+        assert_eq!(projects_bar_max(720.), 160.);
+        assert_eq!(view_width(720., true, 220.), 560.);
+        assert_eq!(view_width(720., false, 220.), 720.);
+        assert_eq!(view_width(1280., true, 300.), 980.);
+        assert_eq!(view_width(1280., true, 100.), 1120.);
+    }
+
+    #[test]
+    fn a_fit_narrows_the_range_of_the_panel() {
+        let narrow = Fit {
+            width: 160.,
+            max: 160.,
+        };
+        assert_eq!(narrow.range(220.0..700.0), px(160.)..px(160.));
+        let wide = Fit {
+            width: 320.,
+            max: 460.,
+        };
+        assert_eq!(wide.range(220.0..700.0), px(220.)..px(460.));
+    }
+}

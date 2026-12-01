@@ -31,6 +31,7 @@ use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::push;
 use super::status::{BranchInfo, GitPath};
+use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::{REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
@@ -151,6 +152,19 @@ fn first_lines(text: &str, n: usize) -> String {
         out.push_str("\n…");
     }
     out
+}
+
+/// "…" when there are more, then the last `n` lines of a message. A command that fails, such as
+/// Codex, prints its error at the end.
+fn last_lines(text: &str, n: usize) -> String {
+    let lines = text.lines().collect::<Vec<_>>();
+    let start = lines.len().saturating_sub(n);
+    let tail = lines[start..].join("\n");
+    if start > 0 {
+        format!("…\n{tail}")
+    } else {
+        tail
+    }
 }
 
 fn files(n: usize) -> String {
@@ -316,6 +330,10 @@ pub struct ReviewView {
     writing: Option<(PathBuf, &'static str)>,
     /// The last Stage or Commit result per worktree.
     results: HashMap<PathBuf, Result<String, String>>,
+    /// The scroll position of the shown result: a Generate error shows its end.
+    result_scroll: ScrollHandle,
+    /// The list, the diff and the Tree.
+    panels: FittedLayout,
     _preview_task: Option<Task<()>>,
     _write_task: Option<Task<()>>,
     /// The worktree whose commit message the `commit_message` command is writing.
@@ -382,6 +400,8 @@ impl ReviewView {
             messages: HashMap::new(),
             writing: None,
             results: HashMap::new(),
+            result_scroll: ScrollHandle::new(),
+            panels: FittedLayout::default(),
             _preview_task: None,
             _write_task: None,
             generating: None,
@@ -1104,8 +1124,10 @@ impl ReviewView {
                 .border_t_1()
                 .border_color(theme.border)
                 .child(
+                    // Push goes to a second line when the Tree is too narrow for both.
                     h_flex()
                         .gap_2()
+                        .flex_wrap()
                         .justify_end()
                         .child(
                             Button::new("force-push")
@@ -1530,6 +1552,7 @@ impl ReviewView {
                             .id("write-result")
                             .max_h(px(64.))
                             .overflow_y_scroll()
+                            .track_scroll(&self.result_scroll)
                             .child(l.text_xs()),
                     )
                 })
@@ -1579,8 +1602,9 @@ impl ReviewView {
                             }
                         }
                         Err(e) => {
-                            let text = first_lines(&format!("{e:#}"), 8);
+                            let text = last_lines(&format!("{e:#}"), 8);
                             this.results.insert(root.clone(), Err(text));
+                            this.result_scroll.scroll_to_bottom();
                         }
                     }
                     cx.notify();
@@ -1649,6 +1673,7 @@ impl ReviewView {
                         root.clone(),
                         result.map_err(|e| first_lines(&format!("{e:#}"), 8)),
                     );
+                    this.result_scroll.set_offset(Point::default());
                     this.refresh(&root, cx);
                     cx.notify();
                 });
@@ -1695,19 +1720,22 @@ impl ReviewView {
                                 h.child(
                                     Label::new("linked worktree")
                                         .text_xs()
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.muted_foreground)
+                                        .truncate(),
                                 )
                             })
                             .child(
                                 Label::new(branch)
                                     .text_xs()
-                                    .text_color(theme.muted_foreground),
+                                    .text_color(theme.muted_foreground)
+                                    .truncate(),
                             )
                             .when(refreshing, |h| {
                                 h.child(
                                     Label::new("refreshing…")
                                         .text_xs()
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.muted_foreground)
+                                        .truncate(),
                                 )
                             })
                             .into_any_element(),
@@ -1787,7 +1815,8 @@ impl ReviewView {
                                 .child(
                                     Label::new(format!("{left} → {right}"))
                                         .text_xs()
-                                        .text_color(theme.muted_foreground),
+                                        .text_color(theme.muted_foreground)
+                                        .truncate(),
                                 )
                                 .into_any_element()
                         }
@@ -1836,12 +1865,19 @@ impl ReviewView {
                                         .font_family(theme.mono_font_family.clone())
                                         .text_color(color),
                                 )
-                                .child(Label::new(label).text_sm().truncate().flex_1())
+                                .child(
+                                    Label::new(label)
+                                        .text_sm()
+                                        .truncate()
+                                        .flex_1()
+                                        .min_w(px(64.)),
+                                )
                                 .when_some(mode, |h, (a, b)| {
                                     h.child(
                                         Label::new(format!("{a}→{b}"))
                                             .text_xs()
-                                            .text_color(theme.muted_foreground),
+                                            .text_color(theme.muted_foreground)
+                                            .truncate(),
                                     )
                                 })
                                 .on_click(move |_, _, cx| {
@@ -1902,12 +1938,14 @@ impl ReviewView {
             let Some(line) = lines.get(ix) else {
                 let text = format!("Showing the newest {HISTORY_LIMIT} commits.");
                 return h_flex()
+                    .w_full()
                     .px_2()
                     .h(line_height * 1.5)
                     .child(
                         Label::new(text)
                             .text_xs()
-                            .text_color(theme.muted_foreground),
+                            .text_color(theme.muted_foreground)
+                            .truncate(),
                     )
                     .into_any_element();
             };
@@ -1922,12 +1960,13 @@ impl ReviewView {
             let id = commit.id.clone();
             let badges = history::ref_badges(&commit.refs);
             let more = badges.len() > 3;
+            let has_refs = !badges.is_empty() || is_base;
             let badge = |name: String, tag: bool| {
                 div()
-                    .flex_none()
                     .px_1()
                     .rounded(theme.radius)
                     .text_xs()
+                    .truncate()
                     .when(!tag, |d| {
                         d.bg(theme.primary).text_color(theme.primary_foreground)
                     })
@@ -1936,17 +1975,16 @@ impl ReviewView {
                     })
                     .child(name)
             };
-            let first_line = h_flex()
-                .h(line_height)
+            // In a narrow Tree the author gives up its width first, then the date, then the badges:
+            // the refs and the part after the author do not shrink, but are never wider than
+            // their container.
+            let refs = h_flex()
                 .gap_1()
-                .child(
-                    Label::new(commit.author.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .min_w_0()
-                        .max_w(px(140.))
-                        .truncate(),
-                )
+                .pr_1()
+                .when(has_refs, |r| r.pr_2())
+                .flex_shrink_0()
+                .min_w_0()
+                .max_w_full()
                 .children(badges.into_iter().take(3).map(|b| badge(b.name, b.tag)))
                 .when(more, |h| h.child(badge("…".into(), true)))
                 // An outlined badge in the text color: readable on light and dark themes.
@@ -1962,13 +2000,31 @@ impl ReviewView {
                             .text_color(theme.foreground)
                             .child("base"),
                     )
-                })
-                .child(div().flex_1().min_w_0())
+                });
+            let first_line = h_flex()
+                .h(line_height)
                 .child(
-                    Label::new(commit.when.clone())
+                    Label::new(commit.author.clone())
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .flex_none(),
+                        .max_w(px(140.))
+                        .truncate(),
+                )
+                .child(
+                    h_flex()
+                        .pl_1()
+                        .flex_grow_1()
+                        .flex_shrink_0()
+                        .min_w_0()
+                        .max_w_full()
+                        .child(refs)
+                        .child(div().flex_1())
+                        .child(
+                            Label::new(commit.when.clone())
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .truncate(),
+                        ),
                 );
             let second_line = h_flex()
                 .h(line_height)
@@ -2067,14 +2123,16 @@ impl ReviewView {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(Label::new(format!("{wt_name}: {}", sel.path.display())).text_sm().font_semibold().truncate())
-            .child(Label::new(format!("{}  ({left} → {right})", sel.category.label())).text_xs().text_color(cx.theme().muted_foreground))
-            .when_some(change.and_then(|c| c.submodule_note.clone()), |h, n| h.child(Label::new(n).text_xs()))
+            .child(Label::new(format!("{}  ({left} → {right})", sel.category.label())).text_xs().text_color(cx.theme().muted_foreground).truncate())
+            .when_some(change.and_then(|c| c.submodule_note.clone()), |h, n| h.child(Label::new(n).text_xs().truncate()))
             .child(div().flex_1())
-            .when_some(picked, |h, p| h.child(Label::new(p).text_xs().text_color(cx.theme().muted_foreground)))
+            .when_some(picked, |h, p| h.child(Label::new(p).text_xs().text_color(cx.theme().muted_foreground).truncate()))
             .child(
                 // A press here must not clear the line picked in the diff before the click reads it.
+                // In a narrow diff the labels are cut, not the buttons.
                 h_flex()
                     .gap_2()
+                    .flex_shrink_0()
                     .keep_text_selection("review-actions")
                     .child(
                         Button::new("open-in-browse")
@@ -2124,15 +2182,28 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_box = self.render_commit_box(window, cx);
-        let (mode, list_width, tree_open, tree_width) = {
+        let (mode, list_width, tree_open, tree_width, available) = {
             let ui = &self.session.read(cx).store.ui;
             (
                 ui.review_mode,
                 ui.review_list_width,
                 ui.review_tree,
                 ui.review_tree_width,
+                view_width(
+                    f32::from(window.viewport_size().width),
+                    ui.sidebar_visible,
+                    ui.sidebar_width,
+                ),
             )
         };
+        // In a narrow window the list and the Tree give up width, so the diff keeps room.
+        let mut sides = vec![(list_width, SIDE_MIN)];
+        if tree_open {
+            sides.push((tree_width, SIDE_MIN));
+        }
+        let fits = fit_sides(available, &sides);
+        let (list_fit, tree_fit) = (fits[0], fits.get(1).copied());
+        let state = self.panels.state(&fits, cx);
         let session = self.session.clone();
         // While a commit of the Tree is shown, no mode is.
         let current = (self.shown_commit.is_none()).then_some(mode);
@@ -2152,8 +2223,11 @@ impl Render for ReviewView {
                 }))
         });
         let mut layout = h_resizable("review-layout")
+            .with_state(&state)
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
+                // The widths the panels have after the drag, also in a narrow window: saving
+                // only the dragged one would fit the others again and move them.
                 session.update(cx, |s, cx| {
                     if let Some(w) = sizes.first() {
                         s.store.ui.review_list_width = f32::from(*w);
@@ -2167,7 +2241,7 @@ impl Render for ReviewView {
             .child(
                 resizable_panel()
                     .size(px(list_width))
-                    .size_range(px(220.)..px(700.))
+                    .size_range(list_fit.range(220.0..700.0))
                     .fixed()
                     .child(
                         v_flex()
@@ -2180,11 +2254,11 @@ impl Render for ReviewView {
                     ),
             )
             .child(resizable_panel().child(self.render_preview(cx)));
-        if tree_open {
+        if let Some(fit) = tree_fit {
             layout = layout.child(
                 resizable_panel()
                     .size(px(tree_width))
-                    .size_range(px(220.)..px(700.))
+                    .size_range(fit.range(220.0..700.0))
                     .fixed()
                     .child(
                         v_flex()
@@ -2383,6 +2457,17 @@ mod tests {
         assert!(short.starts_with("line 1\n"), "{short}");
         assert!(short.ends_with("line 8\n…"), "{short}");
         assert_eq!(first_lines("one\ntwo", 8), "one\ntwo");
+    }
+
+    #[test]
+    fn a_long_generate_error_keeps_its_last_lines() {
+        // Codex prints a banner first; the error is at the end.
+        let long: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let short = last_lines(&long, 8);
+        assert_eq!(short.lines().count(), 9, "{short}");
+        assert!(short.starts_with("…\nline 23\n"), "{short}");
+        assert!(short.ends_with("line 30"), "{short}");
+        assert_eq!(last_lines("one\ntwo", 8), "one\ntwo");
     }
 
     #[test]

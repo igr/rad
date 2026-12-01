@@ -16,6 +16,7 @@ mod projects_bar;
 /// Title bar icon buttons, as tall as the view tabs; the kit draws their icons at 18 px.
 const TITLE_ICON_BUTTON: Pixels = px(24.);
 
+use super::layout::{self, Fit, FittedLayout, PROJECTS_BAR};
 use super::settings::LanguageSettingsView;
 use super::*;
 use crate::browse::BrowseView;
@@ -37,6 +38,8 @@ pub struct RadWindow {
     shut_down: bool,
     /// Problems in config.json already shown; shown again only when they change.
     config_notes: Vec<String>,
+    /// The Projects bar and the view beside it.
+    main_layout: FittedLayout,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -155,6 +158,7 @@ impl RadWindow {
             closing_confirmed: false,
             shut_down: false,
             config_notes: Vec::new(),
+            main_layout: FittedLayout::default(),
             _subscriptions: subs,
         };
         this.update_title(window, cx);
@@ -709,10 +713,17 @@ enum CloseKind {
 }
 
 impl Render for RadWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = &self.session.read(cx).store.ui;
         let (view, sidebar_width, sidebar_visible) =
             (ui.active_view, ui.sidebar_width, ui.sidebar_visible);
+        // In a narrow window the bar gets narrower, so the view keeps room for its panels.
+        let bar_max = layout::projects_bar_max(f32::from(window.viewport_size().width));
+        let bar = Fit {
+            width: sidebar_width.clamp(PROJECTS_BAR.start, bar_max),
+            max: bar_max,
+        };
+        let state = self.main_layout.state(&[bar], cx);
         let content: AnyElement = match view {
             ViewKind::Browse => self.browse.clone().into_any_element(),
             ViewKind::Terminal => self.terminal.clone().into_any_element(),
@@ -721,6 +732,7 @@ impl Render for RadWindow {
         let session = self.session.clone();
         // Always the same element tree: hiding the bar must not reset the views' scroll state.
         let main = h_resizable("rad-main")
+            .with_state(&state)
             .on_resize(move |state, _, cx| {
                 if let Some(w) = state.read(cx).sizes().first().copied() {
                     session.update(cx, |s, cx| {
@@ -733,7 +745,7 @@ impl Render for RadWindow {
                 resizable_panel()
                     .visible(sidebar_visible)
                     .size(px(sidebar_width))
-                    .size_range(px(160.)..px(420.))
+                    .size_range(bar.range(PROJECTS_BAR))
                     .fixed()
                     .child(self.render_sidebar(cx)),
             )
