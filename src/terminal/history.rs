@@ -11,14 +11,16 @@ use serde_json::Value;
 use super::launch::shell_quote;
 use crate::config::ShellCommand;
 
-/// How many sessions an open folder lists.
-pub const LISTED: usize = 5;
+/// How many sessions an open folder lists at first, and how many more each "…more" adds.
+pub const LISTED: usize = 7;
 /// Claude appends its title lines again and again; the file's end has the latest.
 const CLAUDE_TAIL: u64 = 256 * 1024;
-/// Codex rollouts read for their folder, newest first.
-const CODEX_ROLLOUTS: usize = 200;
-/// Claude session files read, newest first, to find the sessions its own list shows.
-const CLAUDE_FILES: usize = 50;
+/// Codex rollouts read for each session asked for, newest first: most can be of other folders
+/// or `codex exec` runs.
+const CODEX_ROLLOUTS_PER_SESSION: usize = 40;
+/// Claude session files read for each session asked for, newest first, to find the sessions its
+/// own list shows.
+const CLAUDE_FILES_PER_SESSION: usize = 10;
 /// The start of a Codex rollout searched for the first typed message.
 const CODEX_HEAD: u64 = 64 * 1024;
 
@@ -74,11 +76,11 @@ impl Agent {
         }
     }
 
-    /// The newest sessions started in `folder`; `home` is the user's home folder.
-    pub fn sessions(self, home: &Path, folder: &Path) -> Vec<PastSession> {
+    /// The `limit` newest sessions started in `folder`; `home` is the user's home folder.
+    pub fn sessions(self, home: &Path, folder: &Path, limit: usize) -> Vec<PastSession> {
         match self {
-            Agent::Claude => claude_sessions(&home.join(".claude"), folder, LISTED),
-            Agent::Codex => codex_sessions(&home.join(".codex"), folder, LISTED),
+            Agent::Claude => claude_sessions(&home.join(".claude"), folder, limit),
+            Agent::Codex => codex_sessions(&home.join(".codex"), folder, limit),
         }
     }
 }
@@ -136,7 +138,7 @@ pub fn claude_sessions(claude: &Path, folder: &Path, limit: usize) -> Vec<PastSe
     files.sort_by_key(|f| std::cmp::Reverse(f.1));
     files
         .into_iter()
-        .take(CLAUDE_FILES)
+        .take(CLAUDE_FILES_PER_SESSION * limit)
         .filter_map(|(path, modified)| {
             let id = path.file_stem()?.to_string_lossy().into_owned();
             let title = claude_title(&path).filter(|_| session_id(&id))?;
@@ -191,7 +193,10 @@ pub fn codex_sessions(codex: &Path, folder: &Path, limit: usize) -> Vec<PastSess
     rollouts.sort_by_key(|f| std::cmp::Reverse(f.1));
     let mut names: Option<HashMap<String, String>> = None;
     let mut found = Vec::new();
-    for (path, modified) in rollouts.into_iter().take(CODEX_ROLLOUTS) {
+    for (path, modified) in rollouts
+        .into_iter()
+        .take(CODEX_ROLLOUTS_PER_SESSION * limit)
+    {
         let Some((id, cwd)) = codex_meta(&path) else {
             continue;
         };
@@ -569,6 +574,52 @@ mod tests {
     }
 
     #[test]
+    fn claude_reads_further_back_for_a_longer_list() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = "/work/rad";
+        for n in 1..=3 {
+            let title = json!({"type": "ai-title", "aiTitle": format!("T{n}")});
+            write(
+                &claude_file(home.path(), folder, &format!("{n}")),
+                &[title],
+                n,
+            );
+        }
+        // Newer `claude -p` runs, which Claude's own list leaves out.
+        let sdk = json!({"type": "user", "entrypoint": "sdk-cli", "message": {"content": "hi"}});
+        for n in 0..60 {
+            let path = claude_file(home.path(), folder, &format!("a{n}"));
+            write(&path, std::slice::from_ref(&sdk), 100 + n);
+        }
+        let claude = home.path().join(".claude");
+        assert!(claude_sessions(&claude, Path::new(folder), 1).is_empty());
+        let list = claude_sessions(&claude, Path::new(folder), 8);
+        let ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn codex_reads_further_back_for_a_longer_list() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = "/work/rad";
+        for (id, at) in [("a", 1), ("b", 2), ("c", 3)] {
+            write(&codex_file(home.path(), id), &[meta(id, folder)], at);
+        }
+        // Newer `codex exec` runs, such as the commit message script makes.
+        for n in 0..250 {
+            let id = format!("e{n}");
+            let exec = json!({"type": "session_meta",
+                "payload": {"id": id, "cwd": folder, "source": "exec"}});
+            write(&codex_file(home.path(), &id), &[exec], 100 + n);
+        }
+        let codex = home.path().join(".codex");
+        assert!(codex_sessions(&codex, Path::new(folder), 1).is_empty());
+        let list = codex_sessions(&codex, Path::new(folder), 8);
+        let ids: Vec<&str> = list.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["c", "b", "a"]);
+    }
+
+    #[test]
     fn codex_titles_come_from_the_index_then_the_first_message() {
         let home = tempfile::tempdir().unwrap();
         let index = [
@@ -602,8 +653,16 @@ mod tests {
     fn missing_folders_give_no_sessions() {
         let home = tempfile::tempdir().unwrap();
         let folder = Path::new("/work/rad");
-        assert!(Agent::Claude.sessions(home.path(), folder).is_empty());
-        assert!(Agent::Codex.sessions(home.path(), folder).is_empty());
+        assert!(
+            Agent::Claude
+                .sessions(home.path(), folder, LISTED)
+                .is_empty()
+        );
+        assert!(
+            Agent::Codex
+                .sessions(home.path(), folder, LISTED)
+                .is_empty()
+        );
     }
 
     #[test]

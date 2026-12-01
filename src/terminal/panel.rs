@@ -1,6 +1,6 @@
 //! Window-owned terminal sessions and the Terminal view.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -76,8 +76,9 @@ pub struct TerminalPanel {
     focus: FocusHandle,
     /// The session whose name the header shows as a text field, while it is renamed.
     renaming: Option<(TerminalSessionId, Entity<InputState>, Subscription)>,
-    /// The Claude and Codex folders that are open, while RAD runs.
-    open_folders: HashSet<Agent>,
+    /// The Claude and Codex folders that are open, while RAD runs, with how many sessions each
+    /// lists.
+    open_folders: HashMap<Agent, usize>,
     /// Past sessions by agent and project folder; `None` while the first read runs.
     past: HashMap<(Agent, PathBuf), Option<Vec<PastSession>>>,
     /// The user's home folder, where `.claude` and `.codex` are.
@@ -161,7 +162,7 @@ impl TerminalPanel {
             next_id: 1,
             focus: cx.focus_handle(),
             renaming: None,
-            open_folders: HashSet::new(),
+            open_folders: HashMap::new(),
             past: HashMap::new(),
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -226,17 +227,27 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Opens or closes the folder of past `agent` sessions.
+    /// Opens or closes the folder of past `agent` sessions. It opens with `LISTED` sessions.
     fn toggle_folder(&mut self, agent: Agent, cx: &mut Context<Self>) {
-        if !self.open_folders.remove(&agent) {
-            self.open_folders.insert(agent);
+        if self.open_folders.remove(&agent).is_none() {
+            self.open_folders.insert(agent, history::LISTED);
+            self.load_past(cx);
+        }
+        cx.notify();
+    }
+
+    /// "…more": the open folder of `agent` lists `LISTED` more sessions.
+    fn list_more(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        if let Some(listed) = self.open_folders.get_mut(&agent) {
+            *listed += history::LISTED;
             self.load_past(cx);
         }
         cx.notify();
     }
 
     /// Reads, in the background, the past sessions of the open folders for the selected
-    /// project's folder. A list read before stays until the new one arrives.
+    /// project's folder: one more than a folder lists, so it knows when to show "…more". A list
+    /// read before stays until the new one arrives.
     pub fn load_past(&mut self, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
         let Some(folder) = ws
@@ -248,7 +259,10 @@ impl TerminalPanel {
         };
         let shown = crate::config::show_agents(cx);
         for agent in Agent::ALL {
-            if !self.open_folders.contains(&agent) || !agent_shown(shown, agent) {
+            let Some(&listed) = self.open_folders.get(&agent) else {
+                continue;
+            };
+            if !agent_shown(shown, agent) {
                 continue;
             }
             let key = (agent, folder.clone());
@@ -256,11 +270,14 @@ impl TerminalPanel {
             let (home, folder) = (self.home.clone(), folder.clone());
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let list = cx
-                    .background_spawn(async move { agent.sessions(&home, &folder) })
+                    .background_spawn(async move { agent.sessions(&home, &folder, listed + 1) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.past.insert(key, Some(list));
-                    cx.notify();
+                    // A shorter read that ends after a longer one would hide "…more".
+                    if this.open_folders.get(&agent) == Some(&listed) {
+                        this.past.insert(key, Some(list));
+                        cx.notify();
+                    }
                 });
             })
             .detach();
@@ -601,7 +618,7 @@ impl TerminalPanel {
         let arrow = div().flex_none().w(px(18.)).h_6();
         let arrow = match agent {
             Some(agent) => {
-                let open = self.open_folders.contains(&agent);
+                let open = self.open_folders.contains_key(&agent);
                 let hover = cx.theme().accent.opacity(0.6);
                 arrow
                     .id(("folder", ix))
@@ -612,7 +629,7 @@ impl TerminalPanel {
                     .cursor_pointer()
                     .hover(move |d| d.bg(hover))
                     .tooltip(|window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new("Last 5 sessions in this folder")
+                        gpui_kit::component::tooltip::Tooltip::new("Past sessions in this folder")
                             .build(window, cx)
                     })
                     .child(
@@ -643,12 +660,13 @@ impl TerminalPanel {
         )
     }
 
-    /// The rows of an open Claude or Codex folder: the newest sessions of `folder`; a click
-    /// resumes one in a new session.
+    /// The rows of an open Claude or Codex folder: the `listed` newest sessions of `folder`, a
+    /// click resumes one in a new session; then "…more" when there are more.
     fn past_rows(
         &self,
         project: ProjectId,
         agent: Agent,
+        listed: usize,
         folder: &Path,
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
@@ -665,11 +683,13 @@ impl TerminalPanel {
             Some(Some(list)) => list,
         };
         let now = SystemTime::now();
-        let id = match agent {
-            Agent::Claude => "past-claude",
-            Agent::Codex => "past-codex",
+        let (id, more_id) = match agent {
+            Agent::Claude => ("past-claude", "more-claude"),
+            Agent::Codex => ("past-codex", "more-codex"),
         };
-        list.iter()
+        let mut rows: Vec<AnyElement> = list
+            .iter()
+            .take(listed)
             .enumerate()
             .map(|(i, past)| {
                 let command = agent.resume(past);
@@ -697,21 +717,30 @@ impl TerminalPanel {
                     }))
                     .into_any_element()
             })
-            .collect()
+            .collect();
+        if list.len() > listed {
+            rows.push(
+                div()
+                    .id(more_id)
+                    .pl(px(28.))
+                    .pr_1()
+                    .py(px(2.))
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
+                    .child(Label::new("…more").text_xs().text_color(muted))
+                    .on_click(cx.listener(move |this, _, _, cx| this.list_more(agent, cx)))
+                    .into_any_element(),
+            );
+        }
+        rows
     }
 
     fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = cx.theme().mode.is_dark();
         let ws = self.session.read(cx);
         let selected_project = ws.selected_project();
-        let mut col = v_flex()
-            .gap_1()
-            .p_2()
-            .w(px(230.))
-            .h_full()
-            .bg(crate::config::colors(cx).panel_background)
-            .border_r_1()
-            .border_color(cx.theme().border);
+        let mut col = v_flex().flex_shrink_0().gap_1().p_2();
         if let Some(project) = selected_project.and_then(|id| ws.store.project(id)) {
             let project_id = project.id;
             col = col.child(
@@ -735,8 +764,8 @@ impl TerminalPanel {
                 ix += 1;
                 let command = Some(agent.command());
                 col = col.child(self.start_row(project_id, command, Some(agent), ix, dark, cx));
-                if self.open_folders.contains(&agent) {
-                    col = col.children(self.past_rows(project_id, agent, &folder, cx));
+                if let Some(&listed) = self.open_folders.get(&agent) {
+                    col = col.children(self.past_rows(project_id, agent, listed, &folder, cx));
                 }
             }
             for command in extra {
@@ -817,7 +846,16 @@ impl TerminalPanel {
                 );
             }
         }
-        col
+        // Open folders and many sessions can be taller than the window.
+        v_flex()
+            .id("session-list")
+            .w(px(230.))
+            .h_full()
+            .overflow_y_scroll()
+            .bg(crate::config::colors(cx).panel_background)
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .child(col)
     }
 }
 

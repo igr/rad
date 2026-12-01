@@ -820,6 +820,17 @@ All but `a_file_with_every_setting_is_not_rewritten` (a guard) failed first. Not
 
 All failed first (the functions were missing). Not checked in the GUI: manual check #93.
 
+## Seven sessions and "…more" in the Claude and Codex folders (2026-12-01)
+
+- An open folder lists the 7 newest sessions (it was 5). "…more" under them, shown while there are more, lists 7 more on each click; a folder opens with 7 again. The session list of the Terminal view scrolls when it is taller than the window.
+- RAD reads one session more than the folder lists, to know when to show "…more". A longer list reads further back: 10 Claude files and 40 Codex rollouts for each session asked for (it was 50 and 200 in all), so sessions behind many `claude -p` or `codex exec` runs still appear. A read for a shorter list that ends after a longer one is dropped.
+
+| Test | Proves |
+| --- | --- |
+| `claude_reads_further_back_for_a_longer_list`, `codex_reads_further_back_for_a_longer_list` | 60 newer `claude -p` runs or 250 newer `codex exec` runs hide 3 sessions from a read of 1 but not from a read of 8 (failed first: the fixed limits found none) |
+
+Not checked in the GUI: manual check #93.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
