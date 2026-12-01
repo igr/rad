@@ -29,7 +29,7 @@ Or build the app bundle:
 open "dist/RAD.app"
 ```
 
-The bundle is ad-hoc signed for this Mac. It is not notarized. To distribute it, sign it with a Developer ID certificate and notarize it (`codesign --options runtime`, `xcrun notarytool submit`); this was not done.
+The bundle is ad-hoc signed for this Mac. It is not notarized. The release workflow signs it with a Developer ID certificate and has Apple notarize it, once the Apple secrets are set (see Releases).
 
 ### Releases
 
@@ -43,7 +43,25 @@ gh workflow run release
 
 On an Apple Silicon runner it sets the next number (`scripts/bump-version.sh`), runs the tests, builds `RAD.app` with `scripts/package-app.sh`, commits "Release N" with the tag `vN` to `main`, and publishes the GitHub release "RAD N" with `RAD-N.zip`. When a step fails, nothing is pushed. Afterwards run `git pull`: the workflow added a commit to `main`.
 
-The released app is ad-hoc signed and not notarized. The first time, right-click `RAD.app` and choose Open.
+**Signing.** With the Apple secrets set, the workflow signs `RAD.app` with your Developer ID certificate, has Apple notarize it, and staples the ticket (`scripts/sign-and-notarize.sh`); a downloaded copy then opens without a warning. Without them the release is ad-hoc signed: the first time, macOS does not open it; then open System Settings → Privacy & Security and click Open Anyway (since macOS 15, right-click → Open no longer does this). Or run `xattr -dr com.apple.quarantine /Applications/RAD.app`.
+
+To set up signing once (an Apple Developer Program membership is needed):
+
+1. Create a **Developer ID Application** certificate, in Xcode (Settings → Accounts → your team → Manage Certificates → + → Developer ID Application) or online: in Keychain Access, Certificate Assistant → Request a Certificate From a Certificate Authority… → Saved to disk (this also makes the private key); on developer.apple.com, Certificates → + → Developer ID Application → G2 Sub-CA, upload the request and download the `.cer`; double-click it. Then, on the same Mac, export it from Keychain Access (login → My Certificates, with its private key) as a `.p12` file with a password.
+2. Create an App Store Connect API key for notarization: App Store Connect → Users and Access → Integrations → App Store Connect API → Team Keys → +, with the Developer role. Download the `.p8` file (only once possible) and note its Key ID and the Issuer ID.
+3. Add the secrets to the repository (each `gh secret set` without `--body` asks for the value):
+
+```sh
+base64 -i DeveloperID.p12 | gh secret set APPLE_CERTIFICATE_P12 --repo igr/rad
+gh secret set APPLE_CERTIFICATE_PASSWORD --repo igr/rad
+base64 -i AuthKey_XXXXXXXXXX.p8 | gh secret set APPLE_API_KEY_P8 --repo igr/rad
+gh secret set APPLE_API_KEY_ID --repo igr/rad
+gh secret set APPLE_API_ISSUER_ID --repo igr/rad
+```
+
+Then delete the local `.p12` and `.p8` copies, or keep them somewhere safe (the `.apple` folder of the repository is ignored by Git). When notarization fails, the workflow log shows Apple's report.
+
+To try the build and the signing without releasing, start a dry run: `gh workflow run release -f dry_run=true` (add `--ref <branch>` for another branch). It stops after the zip and keeps it on the run's page under Artifacts; it commits, tags and publishes nothing.
 
 ## 3 Language servers (Java and Kotlin)
 

@@ -696,6 +696,8 @@ Not checked in the GUI: manual check #85.
 
 `scripts/bump-version.sh` was checked on a copy (0 → 1 → 2) and with `cargo metadata --locked` (the lock file still matches). The workflow itself has not run yet.
 
+- Signing (2026-12-01): `scripts/sign-and-notarize.sh` signs `RAD.app` with a Developer ID certificate (hardened runtime, secure timestamp) from a temporary keychain, notarizes it with an App Store Connect API key (`notarytool --wait`; on a rejection it prints Apple's log), staples the ticket and checks it with `spctl`. The release workflow runs it after the build; without the five `APPLE_*` secrets it does nothing and the release stays ad-hoc signed, with a note on how to open it. The note was wrong before: since macOS 15, right-click → Open no longer opens an app that is not notarized; it is System Settings → Privacy & Security → Open Anyway. Setup steps in docs/setup.md (Releases). Checked: the script's syntax, and that it does nothing without the secrets; signing and notarization have not run yet.
+
 ## Base button in Review (2026-12-01)
 
 - In Branch commits mode, Review's top row has a yellow base button after Branch commits: `base: main` (a commit as Use as Base set it: its short id). Its tooltip says how many commits HEAD has since the base; a click opens Change base. When there is no base or the comparison fails, it reads "Choose base…" in the warning color, and the list says why.

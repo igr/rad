@@ -2,13 +2,22 @@
 # `gh workflow run release`. Releases are numbered 1, 2, 3…
 #
 # On an Apple Silicon runner it sets the next number in Cargo.toml and Cargo.lock, runs the
-# tests, builds the ad-hoc signed RAD.app with scripts/package-app.sh, commits "Release N" with
-# the tag vN to main, and publishes the GitHub release "RAD N" with RAD-N.zip. Nothing is pushed
-# when a step fails. Pull main after a release: the workflow adds a commit to it.
+# tests, builds RAD.app with scripts/package-app.sh, signs and notarizes it when the Apple secrets
+# are set (scripts/sign-and-notarize.sh), commits "Release N" with the tag vN to main, and
+# publishes the GitHub release "RAD N" with RAD-N.zip. Nothing is pushed when a step fails. Pull
+# main after a release: the workflow adds a commit to it.
+#
+# A dry run (`gh workflow run release -f dry_run=true`, also from another branch) does the same
+# up to the zip, which it keeps as an artifact of the run: no commit, no tag, no release.
 name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: build, sign and notarize only; keep the zip as an artifact, release nothing"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -21,9 +30,14 @@ jobs:
   release:
     runs-on: macos-15
     steps:
+      - name: Release only from main
+        if: ${{ !inputs.dry_run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "A release runs from main; use a dry run on other branches." >&2
+          exit 1
+
       - uses: actions/checkout@v4
         with:
-          ref: main
           fetch-depth: 0
 
       - name: Set the next version
@@ -38,10 +52,34 @@ jobs:
       - name: Build RAD.app
         run: scripts/package-app.sh
 
+      # Developer ID signing and notarization, once the Apple secrets are set (see
+      # docs/setup.md, Releases); without them RAD stays ad-hoc signed.
+      - name: Sign and notarize
+        id: sign
+        env:
+          APPLE_CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: |
+          scripts/sign-and-notarize.sh dist/RAD.app
+          if [ -n "$APPLE_CERTIFICATE_P12" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            echo "notarized=yes" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Zip RAD.app
         run: ditto -c -k --keepParent dist/RAD.app "RAD-${{ steps.version.outputs.number }}.zip"
 
+      - name: Keep the zip (dry run)
+        if: ${{ inputs.dry_run }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: RAD-${{ steps.version.outputs.number }}-dry-run
+          path: RAD-${{ steps.version.outputs.number }}.zip
+
       - name: Commit and tag the release
+        if: ${{ !inputs.dry_run }}
         env:
           N: ${{ steps.version.outputs.number }}
         run: |
@@ -53,9 +91,14 @@ jobs:
           git push --atomic origin HEAD:main "v$N"
 
       - name: Publish the release
+        if: ${{ !inputs.dry_run }}
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ steps.version.outputs.number }}
+          NOTARIZED: ${{ steps.sign.outputs.notarized }}
         run: |
-          gh release create "v$N" "RAD-$N.zip" --title "RAD $N" --generate-notes --notes \
-            "Download RAD-$N.zip, open it, and move RAD.app to Applications. RAD is signed only for this build and not notarized by Apple: the first time, right-click RAD.app and choose Open."
+          NOTES="Download RAD-$N.zip, open it, and move RAD.app to Applications."
+          if [ "$NOTARIZED" != "yes" ]; then
+            NOTES="$NOTES RAD is not notarized by Apple, so the first time macOS does not open it: then open System Settings → Privacy & Security and click Open Anyway."
+          fi
+          gh release create "v$N" "RAD-$N.zip" --title "RAD $N" --generate-notes --notes "$NOTES"
