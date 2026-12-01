@@ -63,6 +63,17 @@ Then delete the local `.p12` and `.p8` copies, or keep them somewhere safe (the 
 
 To try the build and the signing without releasing, start a dry run: `gh workflow run release -f dry_run=true` (add `--ref <branch>` for another branch). It stops after the zip and keeps it on the run's page under Artifacts; it commits, tags and publishes nothing.
 
+**Homebrew.** The tap <https://github.com/igr/homebrew-tap> has the cask `Casks/rad.rb`: `brew install --cask igr/tap/rad` installs the newest release (Apple Silicon, macOS 13 or later); `brew uninstall --zap rad` also removes `~/.config/rad` and `~/Library/Application Support/RAD`. After a release, the workflow writes the new version and the SHA-256 of `RAD-N.zip` (GitHub keeps it for the release asset) into the cask and pushes it (`scripts/update-cask.sh`). It needs the secret `HOMEBREW_TAP_TOKEN`; without it the step only says so:
+
+1. On GitHub: Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token. Repository access: Only select repositories → `igr/homebrew-tap`. Permissions: Contents → Read and write. Choose an expiration; when the token expires, the step fails and you make a new one.
+2. Add it (the command asks for the value):
+
+```sh
+gh secret set HOMEBREW_TAP_TOKEN --repo igr/rad
+```
+
+When the step fails, the release is already out; point the cask at it by hand with your own GitHub login: `scripts/update-cask.sh N`.
+
 ## 3 Language servers (Java and Kotlin)
 
 RAD uses the servers you install. It does not download or update them.

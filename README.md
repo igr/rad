@@ -1,6 +1,12 @@
 # RAD
 
-Download a build from [Releases](https://github.com/igr/rad/releases) (see [docs/setup.md](docs/setup.md#releases)).
+Install it with Homebrew (Apple Silicon, macOS 13 or later):
+
+```sh
+brew install --cask igr/tap/rad
+```
+
+Or download a build from [Releases](https://github.com/igr/rad/releases) (see [docs/setup.md](docs/setup.md#releases)).
 
 A native macOS app for three jobs on your local projects:
 
