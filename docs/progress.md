@@ -13,7 +13,7 @@ Plan: `VCR_DEVELOPMENT_PLAN.md`. Machine: Apple M4 Max, macOS 27.2.1, arm64.
 | M4 Terminal sessions | Done, with a terminal input limit | GUI checks #7–#17; Option/dead keys/IME unsupported by the terminal component (#24) |
 | M5 Git Review | Done | Fixture matrix test against real Git; GUI checks #2–#6, #25 |
 | M6 Integrated workflow | Done | Walkthrough with Claude Code in `docs/manual-checks.md`; JDT LS crash and restart (#21); Finder-like launch (#1) |
-| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/RAD.app`, setup docs, notices, support matrix, screenshots in `docs/screenshots/` |
+| M7 Local release handoff | Done (ad-hoc signed, not notarized) | `dist/RAD.app`, setup docs, notices, support matrix, screenshots (removed on 2026-12-01: stale) |
 
 ## Rule for GUI testing
 

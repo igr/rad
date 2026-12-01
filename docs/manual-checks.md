@@ -255,7 +255,6 @@ On a disposable Git copy of the Java fixture (`java-demo`):
 5. Go to Definition on the new `farewell` call in `App.java` resolved to the new method (the language server saw the external edit).
 6. Terminal: the same Claude process was still running with its output; `/exit` showed "Exited with status 0".
 
-Screenshots: `docs/screenshots/`.
 
 ## Not verified
 

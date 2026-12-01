@@ -52,6 +52,5 @@ cargo build --release --locked
 | [docs/compatibility.md](docs/compatibility.md) | Dependency versions and technical decisions |
 | [docs/lsp-track-b.md](docs/lsp-track-b.md) | Language server evidence |
 | [docs/manual-checks.md](docs/manual-checks.md) | Interactive macOS checks and the end-to-end walkthrough |
-| [docs/screenshots/](docs/screenshots/) | Screenshots of the three views (light and dark) and the walkthrough |
 | [docs/progress.md](docs/progress.md) | Milestones and next steps |
 | [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) | Licenses of bundled components |
