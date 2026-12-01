@@ -688,7 +688,7 @@ Not checked in the GUI: manual check #85.
 
 - The code is public on GitHub: <https://github.com/igr/rad> (remote `origin`; `main` tracks `origin/main`).
 - Releases are numbered 1, 2, 3…; `Cargo.toml` keeps release N as `N.0.0` (now `0.0.0`, before the first release). About RAD shows "Version N" under "Read · Ask · Decide"; the bundle's Info.plist has N.
-- `.github/workflows/release.yml` (run by hand): sets the next number with `scripts/bump-version.sh` (Cargo.toml and the rad entry of Cargo.lock), runs the tests, builds `RAD.app` with `scripts/package-app.sh` on a macOS 15 Apple Silicon runner, commits "Release N" with the tag `vN` to `main` (one atomic push), and publishes the release "RAD N" with `RAD-N.zip` and generated notes.
+- `.github/workflows/release.yml` (run by hand): sets the next number with `scripts/bump-version.sh` (Cargo.toml and the rad entry of Cargo.lock), runs the tests, builds `RAD.app` with `scripts/package-app.sh` on a macOS 15 Apple Silicon runner, commits "Release N" with the tag `vN` to `main` (one atomic push), and publishes the release "RAD vN" with `RAD-N.zip` and generated notes.
 
 | Test | Proves |
 | --- | --- |

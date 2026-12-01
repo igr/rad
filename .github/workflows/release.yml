@@ -4,7 +4,7 @@
 # On an Apple Silicon runner it sets the next number in Cargo.toml and Cargo.lock, runs the
 # tests, builds RAD.app with scripts/package-app.sh, signs and notarizes it when the Apple secrets
 # are set (scripts/sign-and-notarize.sh), commits "Release N" with the tag vN to main, and
-# publishes the GitHub release "RAD N" with RAD-N.zip, and points the Homebrew cask at it
+# publishes the GitHub release "RAD vN" with RAD-N.zip, and points the Homebrew cask at it
 # (scripts/update-cask.sh). Nothing is pushed when a step before the release fails. Pull main
 # after a release: the workflow adds a commit to it.
 #
@@ -123,7 +123,7 @@ jobs:
           if [ "$NOTARIZED" != "yes" ]; then
             NOTES="$NOTES RAD is not notarized by Apple, so the first time macOS does not open it: then open System Settings → Privacy & Security and click Open Anyway."
           fi
-          gh release create "v$N" "RAD-$N.zip" --title "RAD $N" --generate-notes --notes "$NOTES"
+          gh release create "v$N" "RAD-$N.zip" --title "RAD v$N" --generate-notes --notes "$NOTES"
 
       # The Homebrew cask (github.com/igr/homebrew-tap) installs the new release. Needs the
       # HOMEBREW_TAP_TOKEN secret; when this step fails, the release is out already: run
