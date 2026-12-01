@@ -1,7 +1,5 @@
 # RAD
 
-Called VCR (Vibe Control Review) until 2026-11-27.
-
 Download a build from [Releases](https://github.com/igr/rad/releases) (see [docs/setup.md](docs/setup.md#releases)).
 
 A native macOS app for three jobs on your local projects:
