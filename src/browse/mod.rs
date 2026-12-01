@@ -1,14 +1,17 @@
 pub mod document;
 mod file_icons;
 pub mod history;
+pub mod justfile;
 pub mod outline;
 pub mod quick_open;
 pub mod search;
 pub mod tree;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -29,7 +32,7 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    ReimportProject, RestartLanguageServer, ShowLanguageLog, ToggleOutline,
+    ReimportProject, RestartLanguageServer, RunInTerminal, ShowLanguageLog, ToggleOutline,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -65,8 +68,20 @@ struct Tab {
     pending: Option<Reveal>,
     /// A saved scroll position, set after `pending` once the text is shown.
     pending_scroll: Option<f64>,
+    /// The recipes of a justfile, for its ▶ strip; empty for other files.
+    recipes: Vec<justfile::Recipe>,
+    run_marks: RunMarks,
     _sub: Subscription,
+    /// For a justfile: draws Browse again when the editor scrolls, so the ▶ follow their lines.
+    _observe: Option<Subscription>,
 }
+
+/// Where each recipe's line is in the ▶ strip (top and height) in the last frame; `None` while
+/// the line is not laid out.
+type RunMarks = Rc<RefCell<Vec<Option<(Pixels, Pixels)>>>>;
+
+/// The width of a justfile's ▶ strip.
+const RUN_STRIP: Pixels = px(14.);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LeftMode {
@@ -550,13 +565,18 @@ impl BrowseView {
                 });
                 editor.update(cx, |e, cx| e.set_readonly(true, cx));
                 let sub = cx.subscribe(&editor, |_, _, _: &InputEvent, cx| cx.notify());
+                let observe = matches!(&uri, DocUri::File(path) if justfile::is_justfile(path))
+                    .then(|| cx.observe(&editor, |_, _, cx| cx.notify()));
                 p.tabs.push(Tab {
                     uri: uri.clone(),
                     editor,
                     shown_revision: 0,
                     pending: None,
                     pending_scroll: None,
+                    recipes: Vec::new(),
+                    run_marks: Rc::default(),
                     _sub: sub,
+                    _observe: observe,
                 });
                 p.tabs.len() - 1
             }
@@ -695,6 +715,13 @@ impl BrowseView {
                             e.set_scroll_offset(scroll, cx);
                         }
                     });
+                    let is_just =
+                        matches!(&tab.uri, DocUri::File(path) if justfile::is_justfile(path));
+                    tab.recipes = if is_just {
+                        justfile::recipes(&tab.editor.read(cx).value())
+                    } else {
+                        Vec::new()
+                    };
                     tab.shown_revision = revision;
                 }
                 if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
@@ -1125,6 +1152,77 @@ pub fn nav_reply_action(
     } else {
         NavReplyAction::ShowInPanel
     }
+}
+
+/// The ▶ strip before a justfile's line numbers: a button on each recipe line that is laid out.
+/// It comes after the editor, so its canvas reads the editor's layout of this frame; when the
+/// lines moved (a scroll, a resize, new text), it keeps their places and asks for one more frame.
+fn run_strip(tab: &Tab, root: &Path, path: &Path, cx: &App) -> Div {
+    let marks = tab.run_marks.borrow().clone();
+    let muted = cx.theme().muted_foreground;
+    let hover = cx.theme().accent.opacity(0.6);
+    let buttons = tab.recipes.iter().enumerate().filter_map(|(i, recipe)| {
+        let (top, height) = marks.get(i).copied().flatten()?;
+        let command = justfile::run_command(root, path, &recipe.name)?;
+        let tip = SharedString::from(format!("Run just {}", recipe.name));
+        Some(
+            div()
+                .id(("run-recipe", i))
+                .absolute()
+                .top(top)
+                .left_0()
+                .w(RUN_STRIP)
+                .h(height)
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(cx.theme().radius)
+                .cursor_pointer()
+                .hover(move |d| d.bg(hover))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                })
+                .child(Icon::new(IconName::Play).xsmall().text_color(muted))
+                .on_click(move |_, window, cx| {
+                    let command = command.clone();
+                    window.dispatch_action(Box::new(RunInTerminal { command }), cx)
+                }),
+        )
+    });
+    let editor = tab.editor.clone();
+    let ranges: Vec<Range<usize>> = tab.recipes.iter().map(|r| r.range.clone()).collect();
+    let store = tab.run_marks.clone();
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .bottom_0()
+        .w(RUN_STRIP)
+        .overflow_hidden()
+        .children(buttons)
+        .child(
+            canvas(
+                move |bounds, window, cx| {
+                    let editor = editor.read(cx);
+                    let fresh: Vec<_> = ranges
+                        .iter()
+                        .map(|r| {
+                            editor
+                                .range_to_bounds(r)
+                                .map(|b| (b.origin.y - bounds.origin.y, b.size.height))
+                        })
+                        .collect();
+                    if *store.borrow() != fresh {
+                        *store.borrow_mut() = fresh;
+                        // A redraw asked for while this frame is drawn would be dropped.
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .size_full(),
+        )
 }
 
 /// Selects `reveal` in the editor, converting line and protocol positions with the snapshot text.
@@ -1640,6 +1738,16 @@ impl BrowseView {
         };
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
+        // A justfile gets a ▶ strip before the line numbers.
+        let run_target = match &tab.uri {
+            DocUri::File(path) if justfile::is_justfile(path) => self
+                .session
+                .read(cx)
+                .store
+                .project(id)
+                .map(|project| (project.root.clone(), path.clone())),
+            _ => None,
+        };
         let can_back = p.history.can_go_back();
         let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
@@ -1738,39 +1846,46 @@ impl BrowseView {
                     .justify_center()
                     .child(Label::new(m).text_color(cx.theme().muted_foreground)),
             ),
-            None => col.child(
-                div().flex_1().min_h_0().child(
-                    Editor::new(&tab.editor)
-                        .readonly(true)
-                        .bordered(false)
-                        .context_menu({
-                            let editor = tab.editor.clone();
-                            let can_reference = reference.is_some();
-                            move |menu, _, cx| {
-                                let nothing_selected = editor.read(cx).selected_range().is_empty();
-                                menu.menu_with_disabled(
-                                    "Copy Reference",
-                                    !can_reference,
-                                    Box::new(CopyReference),
-                                )
-                                .separator()
-                                .menu("Go to Definition", Box::new(GoToDefinition))
-                                .menu("Find References", Box::new(FindReferences))
-                                .separator()
-                                .menu_with_disabled(
-                                    "Copy",
-                                    nothing_selected,
-                                    Box::new(gpui_kit::component::input::Copy),
-                                )
-                                .menu(
-                                    "Select All",
-                                    Box::new(gpui_kit::component::input::SelectAll),
-                                )
-                            }
-                        })
-                        .size_full(),
-                ),
-            ),
+            None => {
+                let editor = Editor::new(&tab.editor)
+                    .readonly(true)
+                    .bordered(false)
+                    .context_menu({
+                        let editor = tab.editor.clone();
+                        let can_reference = reference.is_some();
+                        move |menu, _, cx| {
+                            let nothing_selected = editor.read(cx).selected_range().is_empty();
+                            menu.menu_with_disabled(
+                                "Copy Reference",
+                                !can_reference,
+                                Box::new(CopyReference),
+                            )
+                            .separator()
+                            .menu("Go to Definition", Box::new(GoToDefinition))
+                            .menu("Find References", Box::new(FindReferences))
+                            .separator()
+                            .menu_with_disabled(
+                                "Copy",
+                                nothing_selected,
+                                Box::new(gpui_kit::component::input::Copy),
+                            )
+                            .menu(
+                                "Select All",
+                                Box::new(gpui_kit::component::input::SelectAll),
+                            )
+                        }
+                    })
+                    .size_full();
+                let container = div().flex_1().min_h_0();
+                col.child(match run_target {
+                    Some((root, path)) => container
+                        .relative()
+                        .pl(RUN_STRIP)
+                        .child(editor)
+                        .child(run_strip(tab, &root, &path, cx)),
+                    None => container.child(editor),
+                })
+            }
         };
         col.when_some(reference, |c, reference| {
             c.child(

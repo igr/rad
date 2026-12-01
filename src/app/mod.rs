@@ -74,6 +74,14 @@ pub struct SelectSession {
     pub number: usize,
 }
 
+/// Starts `command` in a new Terminal session of the selected project and shows the Terminal
+/// view.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct RunInTerminal {
+    pub command: crate::config::ShellCommand,
+}
+
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
 /// The Review view, for its own shortcuts.

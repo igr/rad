@@ -831,6 +831,24 @@ All failed first (the functions were missing). Not checked in the GUI: manual ch
 
 Not checked in the GUI: manual check #93.
 
+## Run buttons for justfile recipes (2026-12-01)
+
+- In Browse, a justfile (`justfile` in any letter case, or `.justfile`) has a 14 px strip before the line numbers with a ▶ on each recipe line. A click dispatches `RunInTerminal`: the window shows the Terminal view and starts a session "just <recipe>" with `just --justfile <path> <recipe>` (the path from the project folder; just runs the recipe in the justfile's folder). A recipe that needs arguments runs anyway and just prints its usage (the owner's choice). Design: `docs/superpowers/specs/2026-12-01-justfile-run-buttons-design.md`; plan: `docs/superpowers/plans/2026-12-01-justfile-run-buttons.md`.
+- RAD finds the recipes with its own line scanner (`browse::justfile`), not a grammar: `tree-sitter-just` 0.2.0 needs tree-sitter 0.25, which Cargo cannot link next to RAD's 0.26, and the UI kit's gutter has no icons or clicks and takes no new languages, so justfiles stay plain text.
+- The strip is RAD's own element after the editor. Its canvas reads the editor's layout of the frame (`range_to_bounds`) and, when the lines moved, keeps their places and calls `request_animation_frame` (`window.refresh()` is dropped while a frame is drawn); the buttons are placed from those places, so they follow a scroll one frame late. A justfile tab observes its editor, so a scroll draws Browse again.
+- A justfile whose path contains `'` or `\` gets no ▶: `shell_quote` quotes for POSIX shells, and fish reads `\` inside single quotes.
+- The final review (checked against just 1.58 and fish 4.9) found one bug, fixed: a triple quote inside a normal string or a comment (`q := "'''"`) opened a multi-line string and hid every ▶ after it. Deferred from the review: a recipe header split over lines gets no ▶; a UTF-8 BOM hides a recipe on line 1; a relative path that starts with `-` or `=` breaks the command (`--justfile=<path>` would fix it); with ⌘F open, a ▶ can show beside the search panel; scrolling with the pointer over the strip does nothing; the strip stays empty for a path with `'` or `\`.
+
+| Test | Proves |
+| --- | --- |
+| `justfiles_are_named_justfile_in_any_case_or_dot_justfile` | The file names, not `*.just` or a `justfile` folder |
+| `recipe_lines_with_parameters_dependencies_and_marks`, `bodies_and_multi_line_strings_are_skipped` | Defaults with `:` in quotes, brackets and backticks, `@`, `$`, `*`, dependencies, attribute lines, CRLF; the name's byte range |
+| `assignments_settings_and_other_lines_are_not_recipes` | `:=` with and without spaces, `alias`, `set`, `export`, `import`, `mod`, comments, multi-line `if` (passed against the empty stub too: it guards the scanner) |
+| `the_command_names_the_justfile_from_the_project_folder` | The command, the name, the quoting, no command for `'` or `\` |
+| `triple_quotes_inside_strings_and_comments_open_no_string` | `'''`, `"""` or ```` ``` ```` in a normal string, after `#`, or closed on the same line hides no later recipe (failed first: found the review's bug) |
+
+The others failed first (stubs). Not checked in the GUI: manual check #94.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

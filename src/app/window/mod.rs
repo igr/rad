@@ -831,6 +831,15 @@ impl Render for RadWindow {
                 this.terminal
                     .update(cx, |t, cx| t.new_shell_for_selected(window, cx));
             }))
+            .on_action(cx.listener(|this, a: &RunInTerminal, window, cx| {
+                let Some(project) = this.session.read(cx).selected_project() else {
+                    return;
+                };
+                this.apply_view(ViewKind::Terminal, window, cx);
+                let command = a.command.clone();
+                this.terminal
+                    .update(cx, |t, cx| t.start(project, Some(command), window, cx));
+            }))
             .when(opens_browse_tools(view), |el| {
                 el.on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
                     this.apply_view(ViewKind::Browse, window, cx);
