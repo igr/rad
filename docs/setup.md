@@ -31,6 +31,20 @@ open "dist/RAD.app"
 
 The bundle is ad-hoc signed for this Mac. It is not notarized. To distribute it, sign it with a Developer ID certificate and notarize it (`codesign --options runtime`, `xcrun notarytool submit`); this was not done.
 
+### Releases
+
+The code is on GitHub: <https://github.com/igr/rad>. Releases are numbered 1, 2, 3…; About RAD shows the number. Cargo needs three parts, so release N is `N.0.0` in `Cargo.toml`; a build before the first release shows Version 0.
+
+To release, run the **Release** workflow: on GitHub, Actions → Release → Run workflow, or:
+
+```sh
+gh workflow run release
+```
+
+On an Apple Silicon runner it sets the next number (`scripts/bump-version.sh`), runs the tests, builds `RAD.app` with `scripts/package-app.sh`, commits "Release N" with the tag `vN` to `main`, and publishes the GitHub release "RAD N" with `RAD-N.zip`. When a step fails, nothing is pushed. Afterwards run `git pull`: the workflow added a commit to `main`.
+
+The released app is ad-hoc signed and not notarized. The first time, right-click `RAD.app` and choose Open.
+
 ## 3 Language servers (Java and Kotlin)
 
 RAD uses the servers you install. It does not download or update them.

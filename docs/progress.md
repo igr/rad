@@ -684,6 +684,18 @@ Not checked in the GUI: manual check #85.
 - Review's top row has Refresh before Tree, so the panel button is at the right end in both views.
 - UI only, no new test. Not checked in the GUI: manual check #86.
 
+## GitHub, version and releases (2026-12-01)
+
+- The code is public on GitHub: <https://github.com/igr/rad> (remote `origin`; `main` tracks `origin/main`).
+- Releases are numbered 1, 2, 3…; `Cargo.toml` keeps release N as `N.0.0` (now `0.0.0`, before the first release). About RAD shows "Version N" under "Read · Ask · Decide"; the bundle's Info.plist has N.
+- `.github/workflows/release.yml` (run by hand): sets the next number with `scripts/bump-version.sh` (Cargo.toml and the rad entry of Cargo.lock), runs the tests, builds `RAD.app` with `scripts/package-app.sh` on a macOS 15 Apple Silicon runner, commits "Release N" with the tag `vN` to `main` (one atomic push), and publishes the release "RAD N" with `RAD-N.zip` and generated notes.
+
+| Test | Proves |
+| --- | --- |
+| `about_shows_the_release_number` | "Version N" for `N.0.0`, other versions as they are (failed first: the function was missing) |
+
+`scripts/bump-version.sh` was checked on a copy (0 → 1 → 2) and with `cargo metadata --locked` (the lock file still matches). The workflow itself has not run yet.
+
 ## Base button in Review (2026-12-01)
 
 - In Branch commits mode, Review's top row has a yellow base button after Branch commits: `base: main` (a commit as Use as Base set it: its short id). Its tooltip says how many commits HEAD has since the base; a click opens Change base. When there is no base or the comparison fails, it reads "Choose base…" in the warning color, and the list says why.

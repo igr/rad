@@ -9,6 +9,8 @@ cd "$ROOT"
 cargo build --release --locked
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# Release N is N.0.0 in Cargo.toml (Cargo needs three parts); the app shows N.
+VERSION=${VERSION%.0.0}
 APP="$ROOT/dist/RAD.app"
 STAGE="$ROOT/dist/.stage-$$"
 mkdir -p "$STAGE/RAD.app/Contents/MacOS" "$STAGE/RAD.app/Contents/Resources"

@@ -287,6 +287,15 @@ pub fn ok_cancel_footer(ok: impl Into<SharedString>, disabled: bool) -> DialogFo
         .child(DialogAction::new().child(Button::new("ok").label(ok).primary().disabled(disabled)))
 }
 
+/// The version as About shows it. Releases are numbered 1, 2, 3…; Cargo needs three parts, so
+/// `Cargo.toml` keeps release N as `N.0.0`.
+pub fn version_label(version: &str) -> String {
+    match version.strip_suffix(".0.0") {
+        Some(n) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => format!("Version {n}"),
+        _ => format!("Version {version}"),
+    }
+}
+
 /// `n word`, with an `s` unless `n` is 1.
 pub fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
@@ -296,6 +305,16 @@ pub fn plural(n: usize, word: &str) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn about_shows_the_release_number() {
+        assert_eq!(version_label("3.0.0"), "Version 3");
+        assert_eq!(version_label("10.0.0"), "Version 10");
+        assert_eq!(version_label("0.0.0"), "Version 0");
+        // Not a release number: shown as it is.
+        assert_eq!(version_label("1.2.3"), "Version 1.2.3");
+        assert_eq!(version_label(".0.0"), "Version .0.0");
+    }
 
     #[test]
     fn counts_read_as_words() {

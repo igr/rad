@@ -462,18 +462,23 @@ impl RadWindow {
     }
 
     /// A dialog with one name field; `on_ok` gets the name as typed.
-    /// About RAD: the app icon and what the name stands for.
+    /// About RAD: the app icon, what the name stands for, and the version.
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         open_dialog(
             &self.terminal,
-            |dialog, _, _| {
+            |dialog, _, cx| {
                 dialog.w(px(300.)).child(
                     v_flex()
                         .items_center()
                         .gap_3()
                         .py_4()
                         .child(img(super::assets::APP_ICON).size(px(96.)))
-                        .child(Label::new("Read · Ask · Decide").text_lg()),
+                        .child(Label::new("Read · Ask · Decide").text_lg())
+                        .child(
+                            Label::new(super::version_label(env!("CARGO_PKG_VERSION")))
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
                 )
             },
             window,
