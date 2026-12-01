@@ -81,6 +81,34 @@ impl RadWindow {
         self.use_compact_folders(on, cx);
     }
 
+    /// Terminal → Claude and Codex: shows or hides that built-in button and its folder, and saves
+    /// it in `config.json`.
+    fn toggle_agent(&mut self, claude: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut shown = crate::config::show_agents(cx);
+        let (key, on) = if claude {
+            shown.claude = !shown.claude;
+            (crate::config::SHOW_CLAUDE, shown.claude)
+        } else {
+            shown.codex = !shown.codex;
+            (crate::config::SHOW_CODEX, shown.codex)
+        };
+        let dir = self.session.read(cx).config_dir.clone();
+        if let Err(e) = crate::config::update_show_agent(&dir, key, on) {
+            window.push_notification(format!("Could not save {key}: {e}"), cx);
+        }
+        self.use_show_agents(shown, cx);
+    }
+
+    /// Gives the Claude and Codex setting to the Terminal view and to the menu's check marks.
+    fn use_show_agents(&mut self, shown: crate::config::ShowAgents, cx: &mut Context<Self>) {
+        cx.set_global(shown);
+        self.terminal.update(cx, |t, cx| {
+            t.load_past(cx);
+            cx.notify();
+        });
+        crate::app::set_menus(cx);
+    }
+
     /// Gives the compact-folders setting to Browse and to the menu's check mark.
     fn use_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
         cx.set_global(crate::config::CompactFolders(on));
@@ -116,6 +144,13 @@ impl RadWindow {
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
         if config.compact_folders != crate::config::compact_folders(cx) {
             self.use_compact_folders(config.compact_folders, cx);
+        }
+        let shown = crate::config::ShowAgents {
+            claude: config.show_claude,
+            codex: config.show_codex,
+        };
+        if shown != crate::config::show_agents(cx) {
+            self.use_show_agents(shown, cx);
         }
         let mut notes = loaded.all();
         notes.extend(theme_notes);
@@ -773,6 +808,16 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::new_group))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_compact_folders))
+            .on_action(
+                cx.listener(|this, _: &ToggleClaude, window, cx| {
+                    this.toggle_agent(true, window, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleCodex, window, cx| {
+                    this.toggle_agent(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))

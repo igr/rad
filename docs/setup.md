@@ -133,10 +133,11 @@ RAD writes the file with defaults when it is missing. When the file lacks a sett
   "code_font": { "family": "Menlo", "size": 13 },
   "commit_message": { "command": "~/prj/igr/rad/scripts/commit-message-codex.sh", "args": [] },
   "shell_commands": [
-    { "name": "Claude", "command": "claude", "icon": "claude" },
-    { "name": "Codex", "command": "codex", "icon": "codex" }
+    { "name": "Tests", "command": "cargo test" }
   ],
-  "compact_folders": true
+  "compact_folders": true,
+  "show_claude": true,
+  "show_codex": true
 }
 ```
 
@@ -147,7 +148,8 @@ RAD writes the file with defaults when it is missing. When the file lacks a sett
 | `code_font.size` | Its size in pixels, from 6 to 72 |
 | `commit_message.command` | The command behind Review's Generate button: an absolute path (`~/` allowed) or a name on your login shell's `PATH`. A relative path is refused, because it would run a file of the repository you review. Missing by default: Generate is then off. Generate also stays off until a file is checked in Review; its tooltip says why |
 | `commit_message.args` | Arguments for that command |
-| `shell_commands` | The commands the Terminal view starts, after the built-in Terminal. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `claude --resume`), and an optional `icon`: the name of an icon RAD ships (`claude`, `codex`; a light theme uses its light version when there is one); without one, the terminal icon. Missing: Claude and Codex. `[]`: none. An entry without a name or a command is left out with a note |
+| `shell_commands` | More commands for the Terminal view, after the built-in Terminal, Claude and Codex. Each has a `name`, the `command` your shell runs (in its own syntax, arguments allowed: `npm run dev`), and an optional `icon`: the name of an icon RAD ships (`claude`, `codex`; a light theme uses its light version when there is one); without one, the terminal icon. Missing or `[]`: none. An entry without a name or a command is left out with a note. An entry whose command is just `claude` or `codex` is not shown: those are built in |
+| `show_claude`, `show_codex` | Whether the Terminal view shows the built-in Claude or Codex button and its folder. Terminal → Claude and Terminal → Codex set them. Default `true` |
 | `compact_folders` | Browse's file tree joins a chain of folders that each hold only one folder on one row, such as `src/main/java`; one click opens or closes the chain. `true` by default. View → Compact Folders sets it too. A value that is not `true` or `false` gives a note and uses `true` |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
@@ -191,7 +193,7 @@ Language Settings (Language menu) changes only the commands and JDK homes in `la
 ## 5 Terminal notes
 
 - New shells start your login shell from the user database (`/opt/homebrew/bin/fish` on the test Mac) in the project folder.
-- The Terminal view starts **Terminal** (your login shell, ⌘T) or a command of `shell_commands` (Claude and Codex by default) in the project folder. A command runs as `<shell> -i -c` with your command, a new line and `exec <shell> -l`: your shell runs it with your `PATH` and aliases, so a Finder launch finds `claude` too, and when the program ends a new login shell takes over in the same session. The command is not added to the shell's history. Limit: a program that Ctrl-C stops by its signal (for example `npm run dev`) ends the session in fish, zsh and bash 5; start such programs from the Terminal button. Each button and each session shows the command's icon. In the Terminal view, ⌥1 to ⌥9 select the first nine sessions of the list. These keys do not go to the terminal program: on a US keyboard they type ¡ ™ £ ¢ ∞ § ¶ • ª, and on some other layouts [ ] { } or |.
+- The Terminal view starts **Terminal** (your login shell, ⌘T), **Claude**, **Codex** or a command of `shell_commands` in the project folder. Claude and Codex open like folders: the arrow before them lists the 5 newest sessions started in the project folder (exactly that folder) that the agent's own resume list shows (not `claude -p` or `codex exec` runs, subagents or side chains), with their titles and ages, and a click resumes one in a new session (`claude --resume <id>`, `codex resume <id>`). RAD reads them from `~/.claude/projects/` and `~/.codex/sessions/` (titles from `~/.codex/session_index.jsonl`), when a folder opens, when the selected project changes and when the Terminal view shows. Terminal → Claude and Terminal → Codex hide or show them. A command runs as `<shell> -i -c` with your command, a new line and `exec <shell> -l`: your shell runs it with your `PATH` and aliases, so a Finder launch finds `claude` too, and when the program ends a new login shell takes over in the same session. The command is not added to the shell's history. Limit: a program that Ctrl-C stops by its signal (for example `npm run dev`) ends the session in fish, zsh and bash 5; start such programs from the Terminal button. Each button and each session shows the command's icon. In the Terminal view, ⌥1 to ⌥9 select the first nine sessions of the list. These keys do not go to the terminal program: on a US keyboard they type ¡ ™ £ ¢ ∞ § ¶ • ª, and on some other layouts [ ] { } or |.
 - In Browse, the button under the editor (or ⌥⌘C, Edit → Copy Reference, or Copy Reference in the editor's right-click menu) copies a reference to the open file for a terminal or an AI prompt: its path from the project folder (where terminals start) with the selected lines, for example `docs/Foo.md:23-34` (one line: `docs/Foo.md:23`; no selection: the path only). A file outside the project gets its absolute path. A dependency source or a Git snapshot has no reference: the button is not there, and Copy Reference is off.
 - RAD does not change your shell files, `PATH` or terminal preferences.
 - The terminal is drawn above the rest of the window, so it hides while a dialog, a note or a menu of the Projects bar or the title bar is open. A note shows for a few seconds. The right-click menu of a session is a macOS menu, so the terminal stays visible.

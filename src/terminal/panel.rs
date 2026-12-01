@@ -1,8 +1,9 @@
 //! Window-owned terminal sessions and the Terminal view.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -21,10 +22,11 @@ use gpui_libghostty::{
     ClipboardOperation, TerminalColor, TerminalConfiguration, TerminalOptions, TerminalTheme,
 };
 
+use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
 use crate::app::{RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT};
-use crate::config::{ShellCommand, ShellCommands};
+use crate::config::{ShellCommand, ShellCommands, ShowAgents};
 use crate::platform;
 use crate::projects::model::{ProjectId, group_name};
 use crate::projects::session::{Session, SessionEvent};
@@ -74,6 +76,12 @@ pub struct TerminalPanel {
     focus: FocusHandle,
     /// The session whose name the header shows as a text field, while it is renamed.
     renaming: Option<(TerminalSessionId, Entity<InputState>, Subscription)>,
+    /// The Claude and Codex folders that are open, while RAD runs.
+    open_folders: HashSet<Agent>,
+    /// Past sessions by agent and project folder; `None` while the first read runs.
+    past: HashMap<(Agent, PathBuf), Option<Vec<PastSession>>>,
+    /// The user's home folder, where `.claude` and `.codex` are.
+    home: PathBuf,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -140,6 +148,7 @@ impl TerminalPanel {
             if let SessionEvent::SelectionChanged = event {
                 // Selecting another project never changes or moves an existing session.
                 this.select_first_for_selected_project(cx);
+                this.load_past(cx);
             }
         });
         Self {
@@ -152,6 +161,11 @@ impl TerminalPanel {
             next_id: 1,
             focus: cx.focus_handle(),
             renaming: None,
+            open_folders: HashSet::new(),
+            past: HashMap::new(),
+            home: std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default(),
             _poll: poll,
             _subscriptions: vec![sub],
         }
@@ -177,6 +191,8 @@ impl TerminalPanel {
             }
         }
         if changed {
+            // An ended Claude or Codex session is now in its folder.
+            self.load_past(cx);
             cx.notify();
         }
     }
@@ -205,8 +221,50 @@ impl TerminalPanel {
         self.sync_visibility(window, cx);
         if shown {
             self.focus_active(window, cx);
+            self.load_past(cx);
         }
         cx.notify();
+    }
+
+    /// Opens or closes the folder of past `agent` sessions.
+    fn toggle_folder(&mut self, agent: Agent, cx: &mut Context<Self>) {
+        if !self.open_folders.remove(&agent) {
+            self.open_folders.insert(agent);
+            self.load_past(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads, in the background, the past sessions of the open folders for the selected
+    /// project's folder. A list read before stays until the new one arrives.
+    pub fn load_past(&mut self, cx: &mut Context<Self>) {
+        let ws = self.session.read(cx);
+        let Some(folder) = ws
+            .selected_project()
+            .and_then(|id| ws.store.project(id))
+            .map(|p| p.root.clone())
+        else {
+            return;
+        };
+        let shown = crate::config::show_agents(cx);
+        for agent in Agent::ALL {
+            if !self.open_folders.contains(&agent) || !agent_shown(shown, agent) {
+                continue;
+            }
+            let key = (agent, folder.clone());
+            self.past.entry(key.clone()).or_insert(None);
+            let (home, folder) = (self.home.clone(), folder.clone());
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let list = cx
+                    .background_spawn(async move { agent.sessions(&home, &folder) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.past.insert(key, Some(list));
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     /// Hides the surfaces while a menu of the window is open over them.
@@ -524,6 +582,124 @@ impl TerminalPanel {
         }
     }
 
+    /// A "New in" row: a button that starts `command` (`None`: the login shell). Claude and Codex
+    /// have an arrow before it that opens their folder of past sessions; other rows leave room
+    /// for one.
+    fn start_row(
+        &self,
+        project: ProjectId,
+        command: Option<ShellCommand>,
+        agent: Option<Agent>,
+        ix: usize,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let name = command
+            .as_ref()
+            .map_or("Terminal", |c| c.name.as_str())
+            .to_string();
+        let arrow = div().flex_none().w(px(18.)).h_6();
+        let arrow = match agent {
+            Some(agent) => {
+                let open = self.open_folders.contains(&agent);
+                let hover = cx.theme().accent.opacity(0.6);
+                arrow
+                    .id(("folder", ix))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(move |d| d.bg(hover))
+                    .tooltip(|window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new("Last 5 sessions in this folder")
+                            .build(window, cx)
+                    })
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall()
+                        .text_color(cx.theme().muted_foreground),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_folder(agent, cx)))
+                    .into_any_element()
+            }
+            None => arrow.into_any_element(),
+        };
+        h_flex().gap_1().child(arrow).child(
+            Button::new(("start", ix))
+                .small()
+                .flex_1()
+                .accessibility_label(name.clone())
+                .child(command_icon(command.as_ref(), dark))
+                .child(SharedString::from(name))
+                .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start(project, command.clone(), window, cx)
+                })),
+        )
+    }
+
+    /// The rows of an open Claude or Codex folder: the newest sessions of `folder`; a click
+    /// resumes one in a new session.
+    fn past_rows(
+        &self,
+        project: ProjectId,
+        agent: Agent,
+        folder: &Path,
+        cx: &Context<Self>,
+    ) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let note = |text: &'static str| {
+            div()
+                .pl(px(28.))
+                .child(Label::new(text).text_xs().text_color(muted))
+                .into_any_element()
+        };
+        let list = match self.past.get(&(agent, folder.to_path_buf())) {
+            None | Some(None) => return vec![note("Reading…")],
+            Some(Some(list)) if list.is_empty() => return vec![note("No sessions in this folder")],
+            Some(Some(list)) => list,
+        };
+        let now = SystemTime::now();
+        let id = match agent {
+            Agent::Claude => "past-claude",
+            Agent::Codex => "past-codex",
+        };
+        list.iter()
+            .enumerate()
+            .map(|(i, past)| {
+                let command = agent.resume(past);
+                let title = SharedString::from(past.title.clone());
+                h_flex()
+                    .id((id, i))
+                    .gap_2()
+                    .pl(px(28.))
+                    .pr_1()
+                    .py(px(2.))
+                    .rounded(cx.theme().radius)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
+                    .child(Label::new(title.clone()).text_xs().truncate().flex_1())
+                    .child(
+                        Label::new(history::age(now, past.modified))
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start(project, Some(command.clone()), window, cx)
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = cx.theme().mode.is_dark();
         let ws = self.session.read(cx);
@@ -543,25 +719,29 @@ impl TerminalPanel {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             );
-            // The built-in Terminal first, then the commands of config.json.
-            let commands = cx
+            // Terminal, Claude and Codex are built in; then the commands of config.json.
+            let shown = crate::config::show_agents(cx);
+            let extra = cx
                 .try_global::<ShellCommands>()
-                .map(|c| c.0.clone())
+                .map(|c| history::extra_commands(&c.0))
                 .unwrap_or_default();
-            let choices = std::iter::once(None).chain(commands.into_iter().map(Some));
-            for (ix, command) in choices.enumerate() {
-                let name = command.as_ref().map_or("Terminal", |c| c.name.as_str());
-                col = col.child(
-                    Button::new(("start", ix))
-                        .small()
-                        .accessibility_label(name.to_string())
-                        .child(command_icon(command.as_ref(), dark))
-                        .child(SharedString::from(name.to_string()))
-                        .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.start(project_id, command.clone(), window, cx)
-                        })),
-                );
+            let folder = project.root.clone();
+            let mut ix = 0;
+            col = col.child(self.start_row(project_id, None, None, ix, dark, cx));
+            for agent in Agent::ALL {
+                if !agent_shown(shown, agent) {
+                    continue;
+                }
+                ix += 1;
+                let command = Some(agent.command());
+                col = col.child(self.start_row(project_id, command, Some(agent), ix, dark, cx));
+                if self.open_folders.contains(&agent) {
+                    col = col.children(self.past_rows(project_id, agent, &folder, cx));
+                }
+            }
+            for command in extra {
+                ix += 1;
+                col = col.child(self.start_row(project_id, Some(command), None, ix, dark, cx));
             }
         }
         col = col.child(div().h_2());
@@ -638,6 +818,14 @@ impl TerminalPanel {
             }
         }
         col
+    }
+}
+
+/// Whether the Terminal view shows `agent` (Terminal menu → Claude, Codex).
+fn agent_shown(shown: ShowAgents, agent: Agent) -> bool {
+    match agent {
+        Agent::Claude => shown.claude,
+        Agent::Codex => shown.codex,
     }
 }
 

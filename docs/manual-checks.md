@@ -237,6 +237,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 92 | In Terminal, with a shell that prints (`while true; do date; sleep 1; done`): click Rename, type a name, press Enter; click Rename, type, press Escape; double-click another session in the list, type, click the terminal; right-click a third, choose Rename, clear the name, press Enter; click Terminate, then Cancel; click Terminate, then Terminate | The buttons show a pencil, a stop icon and no "…"; the terminal keeps printing the whole time; Rename shows the name as a selected text field in the header; Enter and the click elsewhere keep the new name in the header and the list, Escape and the blank name keep the old one; the double-click and the right-click show that session first; Terminate opens a macOS alert sheet over the window, Cancel keeps the session, Terminate ends it | Not run yet |
 
+## Claude and Codex folders (added 2026-12-01)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 93 | Terminal view on a project where Claude and Codex were used: look at "New in"; open the Claude arrow, then the Codex arrow; click a past session; select another project; uncheck Terminal → Codex, then check it again; put `{"name": "Claude", "command": "claude"}` in `shell_commands` and switch back to RAD | Terminal, Claude, Codex, then the commands of `config.json`, the icons in one column; an arrow before Claude and Codex; the arrow highlights under the pointer; an open folder shows "Reading…" briefly, then up to 5 sessions with their titles (as in `claude --resume` and `codex resume`) and ages, newest first, or "No sessions in this folder"; a Claude session started with the button and then ended appears in the open folder; a click starts a session named after it that continues the conversation; another project lists its own sessions; unchecking Codex hides its button and folder and the menu loses its check mark, `config.json` has `"show_codex": false`; no second Claude button | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

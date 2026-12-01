@@ -796,6 +796,30 @@ All but `a_file_with_every_setting_is_not_rewritten` (a guard) failed first. Not
 - Still hiding the terminal in the Terminal view: the menus of the Projects bar and the title bar, the Quit and Close Window prompts, and notes. The terminal component can capture a still frame for drawing under a GPUI popup (`snapshot`); not used yet.
 - UI only, no new test. Not checked in the GUI: manual check #92.
 
+## Claude and Codex built in, with their sessions (2026-12-01)
+
+- Claude and Codex are built in, after Terminal, like it; the default `shell_commands` is empty. An entry of `config.json` whose command is just `claude` or `codex` is not shown (the previous build wrote both into `config.json`). Terminal → Claude and Terminal → Codex have a check mark while shown; a click hides or shows the button and its folder and saves `show_claude` / `show_codex` (default `true`; a wrong value gives a note). Design: `docs/superpowers/specs/2026-12-01-claude-codex-folders-design.md`; plan: `docs/superpowers/plans/2026-12-01-claude-codex-folders.md`.
+- An arrow before Claude and Codex opens their folder: the 5 newest sessions started in the selected project's folder, with title and age; a click resumes one in a new session named after it (`claude --resume <id>`, `codex resume <id>`). The name still starts a new session. Open folders are remembered while RAD runs. The lists are read in the background when a folder opens, when the selected project changes and when the Terminal view shows (`terminal::history`).
+  - Claude: `~/.claude/projects/<folder>/*.jsonl` (`<folder>`: the path with every character other than a letter or a digit as `-`; it matched all 39 folders on the owner's Mac), newest by change time; the title is the last `customTitle`, else `aiTitle`, else `lastPrompt`, from the last 256 KB of the file (files reach 70 MB).
+  - Codex: the newest of at most 200 rollouts under `~/.codex/sessions/` whose `session_meta` has the project folder as `cwd`; the title from `~/.codex/session_index.jsonl` (the last line of an id), else the first typed message in the first 64 KB.
+  - A one-off probe on the owner's folders (not kept): Claude found 2 and 5 titled sessions in two projects in about 5 ms, Codex 0 and 3.
+- The folders list what the agents' own resume lists show: Claude leaves out sessions where nothing was said, side chains and SDK runs (`entrypoint` `sdk-…`, such as `claude -p`); Codex keeps `cli`, `vscode` or no `source`, not `exec`, MCP or subagent threads. On the owner's Mac: Claude `cli` 212 files, `claude-desktop` 20, `sdk-cli` 218, `sdk-ts` 2; Codex `vscode` 54, `exec` 9. A session id must be hex digits and `-` (a UUID) or the session is not listed: it goes into a shell command, and `shell_quote` quotes for POSIX shells, not fish (found by the final review). An ended session reloads the open folders; the arrow is a 24 px target with a hover and a tooltip.
+- Not read: `CLAUDE_CONFIG_DIR` and `CODEX_HOME` (other folders than `~/.claude` and `~/.codex`). Deferred from the final review: a Codex first message cut inside a multi-byte character at 64 KB gives "Untitled"; Claude folder names over 200 characters (Claude cuts and hashes them); an empty `customTitle` keeps the old name; a past session that still runs in RAD can be resumed a second time.
+
+| Test | Proves |
+| --- | --- |
+| `shell_commands_are_empty_by_default`, `show_claude_and_codex_are_on_unless_the_file_says_false`, `the_menu_writes_show_claude_and_keeps_the_rest` | The new defaults, keys, notes and the menu's write |
+| `claude_folder_names_replace_every_other_character` | Claude's folder name, also for `.`, `_` and non-ASCII |
+| `claude_titles_prefer_the_custom_name_then_the_ai_title_then_the_last_prompt`, `claude_reads_the_title_from_the_end_of_a_long_file` | The title order, the last of each, one line; a 400 KB file |
+| `claude_lists_the_five_newest_sessions_of_the_folder` | Newest first, five, only that folder's `.jsonl` files |
+| `codex_lists_the_newest_sessions_of_the_folder_only`, `codex_titles_come_from_the_index_then_the_first_message` | The `cwd` match (not a subfolder), a broken file, titles from the index or the first typed message |
+| `missing_folders_give_no_sessions`, `ages_read_now_minutes_hours_days` | No `.claude` or `.codex`; the age text |
+| `claude_and_codex_entries_of_config_are_not_shown_twice`, `a_resumed_session_runs_the_agent_with_its_id_and_title` | The filter of `config.json` entries; the resume commands, quoted |
+| `sessions_with_other_ids_are_not_listed` | A file name or a Codex id that would break out of the quotes under fish is not listed (failed first: it was) |
+| `claude_lists_only_sessions_that_its_own_list_shows`, `codex_lists_only_interactive_sessions` | SDK runs, side chains and empty Claude sessions; Codex `exec`, MCP and subagent sessions are not listed (failed first) |
+
+All failed first (the functions were missing). Not checked in the GUI: manual check #93.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

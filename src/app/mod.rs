@@ -38,6 +38,8 @@ actions!(
         NewShell,
         ToggleOutline,
         ToggleCompactFolders,
+        ToggleClaude,
+        ToggleCodex,
         ToggleTree,
         ToggleProjects,
         ToggleDiffLayout,
@@ -138,9 +140,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
-/// Folders has a check mark while it is on.
+/// Folders, Terminal → Claude and Terminal → Codex have a check mark while they are on.
 pub fn set_menus(cx: &mut App) {
     let compact = crate::config::compact_folders(cx);
+    let agents = crate::config::show_agents(cx);
     let theme = cx.global::<crate::config::UiTheme>();
     let themes: Vec<MenuItem> = theme
         .names
@@ -204,7 +207,12 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
         ]),
-        Menu::new("Terminal").items([MenuItem::action("New Shell in Selected Project", NewShell)]),
+        Menu::new("Terminal").items([
+            MenuItem::action("New Shell in Selected Project", NewShell),
+            MenuItem::separator(),
+            MenuItem::action("Claude", ToggleClaude).checked(agents.claude),
+            MenuItem::action("Codex", ToggleCodex).checked(agents.codex),
+        ]),
         Menu::new("Language").items([
             MenuItem::action("Language Settings…", OpenLanguageSettings),
             MenuItem::separator(),

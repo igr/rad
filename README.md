@@ -12,7 +12,7 @@ A native macOS app for three jobs on your local projects:
 
 - **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition, Find References, Back/Forward.
 - **Review**: Git changes in the worktree of the selected project, with diffs and navigation into the source: uncommitted changes, or the commits of the branch. In Uncommitted mode, check files and click Stage or Commit (a commit message is required); Generate writes the message with a command you choose, for example Codex. The bottom row has Pull (with rebase), Push and Force Push.
-- **Terminal**: real interactive terminal sessions (your shell or an AI CLI such as `claude`) per project. Sessions keep running when you switch views.
+- **Terminal**: real interactive terminal sessions (your shell, Claude, Codex or your own commands) per project. Claude and Codex list their 5 newest sessions of the project, so one click resumes one. Sessions keep running when you switch views.
 
 The Projects bar lists the open projects at the top, and all projects and groups below. Settings and the project list are in `~/.config/rad/`: `config.json` holds the language servers, the theme name and the code font; `themes/` holds your own themes (see [docs/setup.md](docs/setup.md#configjson)), and `projects.json` holds the projects, the groups and what is open.
 

@@ -21,6 +21,10 @@ fn main() {
             cx.set_global(config::CommitMessage(config.commit_message.clone()));
             cx.set_global(config::ShellCommands(config.shell_commands.clone()));
             cx.set_global(config::CompactFolders(config.compact_folders));
+            cx.set_global(config::ShowAgents {
+                claude: config.show_claude,
+                codex: config.show_codex,
+            });
             let (theme, _) = config::UiTheme::load(&dir, &config.theme);
             config::apply_theme(&theme, cx);
             cx.set_global(theme);

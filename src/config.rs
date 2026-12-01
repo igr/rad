@@ -28,6 +28,9 @@ pub struct AppConfig {
     pub shell_commands: Vec<ShellCommand>,
     /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
     pub compact_folders: bool,
+    /// The Terminal view shows the built-in Claude and Codex buttons and folders.
+    pub show_claude: bool,
+    pub show_codex: bool,
 }
 
 impl Default for AppConfig {
@@ -40,6 +43,8 @@ impl Default for AppConfig {
             commit_message: None,
             shell_commands: default_shell_commands(),
             compact_folders: true,
+            show_claude: true,
+            show_codex: true,
         }
     }
 }
@@ -68,22 +73,37 @@ pub struct ShellCommand {
     pub icon: Option<String>,
 }
 
-/// The commands when `config.json` has no `shell_commands`.
+/// The commands when `config.json` has no `shell_commands`: none. Claude and Codex are built in.
 pub fn default_shell_commands() -> Vec<ShellCommand> {
-    [("Claude", "claude"), ("Codex", "codex")]
-        .into_iter()
-        .map(|(name, command)| ShellCommand {
-            name: name.into(),
-            command: command.into(),
-            icon: Some(command.into()),
-        })
-        .collect()
+    Vec::new()
 }
 
 /// The `shell_commands` of the current `config.json`.
 pub struct ShellCommands(pub Vec<ShellCommand>);
 
 impl gpui_kit::Global for ShellCommands {}
+
+/// The `show_claude` and `show_codex` of the current `config.json`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShowAgents {
+    pub claude: bool,
+    pub codex: bool,
+}
+
+impl gpui_kit::Global for ShowAgents {}
+
+/// Which built-in agents the Terminal view shows; both until a config is read.
+pub fn show_agents(cx: &gpui_kit::App) -> ShowAgents {
+    cx.try_global::<ShowAgents>()
+        .copied()
+        .unwrap_or(ShowAgents {
+            claude: true,
+            codex: true,
+        })
+}
+
+pub const SHOW_CLAUDE: &str = "show_claude";
+pub const SHOW_CODEX: &str = "show_codex";
 
 /// The `compact_folders` of the current `config.json`.
 pub struct CompactFolders(pub bool);
@@ -144,6 +164,7 @@ pub struct Notes {
     pub compact_folders: Option<String>,
     /// The missing settings could not be written into the file.
     pub missing_settings: Option<String>,
+    pub show_agents: Vec<String>,
 }
 
 impl Notes {
@@ -159,6 +180,7 @@ impl Notes {
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
+        all.extend(self.show_agents.iter().cloned());
         all
     }
 }
@@ -335,6 +357,17 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
             true
         }
     };
+    let mut shown = |key: &str| match value.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            notes.show_agents.push(format!(
+                "config.json {key} is not true or false; using true."
+            ));
+            true
+        }
+    };
+    let (show_claude, show_codex) = (shown(SHOW_CLAUDE), shown(SHOW_CODEX));
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
@@ -343,6 +376,8 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         commit_message,
         shell_commands,
         compact_folders,
+        show_claude,
+        show_codex,
     };
     (config, notes)
 }
@@ -354,7 +389,7 @@ fn shell_commands_from(value: Option<&Value>, notes: &mut Notes) -> Vec<ShellCom
         Some(Value::Array(entries)) => entries,
         Some(_) => {
             notes.shell_commands =
-                Some("config.json shell_commands is not a list; using Claude and Codex.".into());
+                Some("config.json shell_commands is not a list; it is left out.".into());
             return default_shell_commands();
         }
     };
@@ -786,6 +821,16 @@ pub fn update_theme(dir: &Path, name: &str) -> io::Result<()> {
     write_atomic(&path, &json)
 }
 
+/// Terminal → Claude or Codex: saves `key` (`SHOW_CLAUDE`, `SHOW_CODEX`) and keeps the rest of
+/// `config.json`.
+pub fn update_show_agent(dir: &Path, key: &str, on: bool) -> io::Result<()> {
+    let path = config_path(dir);
+    let mut value = current_value(&path)?;
+    value[key] = Value::Bool(on);
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    write_atomic(&path, &json)
+}
+
 /// View → Compact Folders: saves `compact_folders` and keeps the rest of `config.json`.
 pub fn update_compact_folders(dir: &Path, on: bool) -> io::Result<()> {
     let path = config_path(dir);
@@ -899,34 +944,50 @@ mod tests {
     }
 
     #[test]
-    fn shell_commands_default_to_claude_and_codex() {
-        let defaults = default_shell_commands();
-        let names: Vec<&str> = defaults.iter().map(|c| c.name.as_str()).collect();
-        let commands: Vec<&str> = defaults.iter().map(|c| c.command.as_str()).collect();
-        let icons: Vec<Option<&str>> = defaults.iter().map(|c| c.icon.as_deref()).collect();
-        assert_eq!(names, ["Claude", "Codex"]);
-        assert_eq!(commands, ["claude", "codex"]);
-        assert_eq!(icons, [Some("claude"), Some("codex")]);
+    fn shell_commands_are_empty_by_default() {
+        assert!(default_shell_commands().is_empty());
         for value in [
             serde_json::json!({}),
             serde_json::json!({ "shell_commands": null }),
         ] {
             let (config, notes) = from_value(&value);
-            assert_eq!(config.shell_commands, defaults, "{value}");
+            assert!(config.shell_commands.is_empty(), "{value}");
             assert_eq!(notes, Notes::default(), "{value}");
         }
-        let (config, notes) = from_value(&serde_json::json!({ "shell_commands": [] }));
-        assert!(config.shell_commands.is_empty());
-        assert_eq!(notes, Notes::default());
         let dir = tempfile::tempdir().unwrap();
         load(dir.path());
-        let text = fs::read_to_string(config_path(dir.path())).unwrap();
-        assert!(
-            text.contains("\"shell_commands\"")
-                && text.contains("Claude")
-                && text.contains("Codex"),
-            "{text}"
-        );
+        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(written["shell_commands"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn show_claude_and_codex_are_on_unless_the_file_says_false() {
+        let (config, notes) = from_value(&serde_json::json!({}));
+        assert!(config.show_claude && config.show_codex);
+        assert_eq!(notes, Notes::default());
+        let (config, _) = from_value(&serde_json::json!({ "show_claude": false }));
+        assert!(!config.show_claude && config.show_codex);
+        let (config, notes) = from_value(&serde_json::json!({ "show_codex": "no" }));
+        assert!(config.show_claude && config.show_codex);
+        let note = "config.json show_codex is not true or false; using true.";
+        assert_eq!(notes.show_agents, [note]);
+        assert!(notes.all().contains(&note.to_string()));
+    }
+
+    #[test]
+    fn the_menu_writes_show_claude_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            config_path(dir.path()),
+            r#"{"theme": "default-dark", "show_codex": false}"#,
+        )
+        .unwrap();
+        update_show_agent(dir.path(), SHOW_CLAUDE, false).unwrap();
+        let (config, _) = load(dir.path());
+        assert!(!config.show_claude && !config.show_codex);
+        assert_eq!(config.theme, "default-dark");
+        update_show_agent(dir.path(), SHOW_CODEX, true).unwrap();
+        assert!(load(dir.path()).0.show_codex);
     }
 
     #[test]
@@ -982,7 +1043,9 @@ mod tests {
                 "language_servers",
                 "code_font",
                 "shell_commands",
-                "compact_folders"
+                "compact_folders",
+                "show_claude",
+                "show_codex"
             ]
         );
         assert_eq!(written["mine"], 1);
