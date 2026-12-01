@@ -61,7 +61,7 @@ gh secret set APPLE_API_ISSUER_ID --repo igr/rad
 
 Then delete the local `.p12` and `.p8` copies, or keep them somewhere safe (the `.apple` folder of the repository is ignored by Git). When notarization fails, the workflow log shows Apple's report.
 
-To try the build and the signing without releasing, start a dry run: `gh workflow run release -f dry_run=true` (add `--ref <branch>` for another branch). It stops after the zip and keeps it on the run's page under Artifacts; it commits, tags and publishes nothing.
+To try the build and the signing without releasing, start a dry run: `gh workflow run release -f dry_run=true` (add `--ref <branch>` for another branch). It first checks that `HOMEBREW_TAP_TOKEN` may push to the tap (a push with `--dry-run`), then stops after the zip and keeps it on the run's page under Artifacts; it commits, tags and publishes nothing.
 
 **Homebrew.** The tap <https://github.com/igr/homebrew-tap> has the cask `Casks/rad.rb`: `brew install --cask igr/tap/rad` installs the newest release (Apple Silicon, macOS 13 or later); `brew uninstall --zap rad` also removes `~/.config/rad` and `~/Library/Application Support/RAD`. After a release, the workflow writes the new version and the SHA-256 of `RAD-N.zip` (GitHub keeps it for the release asset) into the cask and pushes it (`scripts/update-cask.sh`). It needs the secret `HOMEBREW_TAP_TOKEN`; without it the step only says so:
 
