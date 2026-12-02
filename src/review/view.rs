@@ -1214,8 +1214,7 @@ impl ReviewView {
         });
     }
 
-    /// Review's bottom row, as high as the Projects bar's: Pull on the left; Force Push and Push
-    /// on the right. They act on the selected project's worktree.
+    /// Review's bottom bar: Pull on the left; Force Push and Push on the right. They act on the selected project's worktree.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown_worktree(cx);
         // All three are off while one runs; only the clicked one of its worktree says "…".
@@ -1239,12 +1238,7 @@ impl ReviewView {
                     .tooltip(tooltip)
                     .disabled(off)
             };
-        h_flex()
-            .px_1()
-            .py_1()
-            .gap_1()
-            .border_t_1()
-            .border_color(cx.theme().border)
+        crate::app::layout::bottom_bar(cx)
             .child(
                 button(
                     "review-pull",

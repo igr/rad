@@ -82,12 +82,7 @@ impl RadWindow {
                     .child(drop_out),
             )
             .child(
-                h_flex()
-                    .px_1()
-                    .py_1()
-                    .gap_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
+                crate::app::layout::bottom_bar(cx)
                     .child(
                         Button::new("projects-add-project")
                             .small()

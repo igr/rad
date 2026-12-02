@@ -884,6 +884,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The header keeps its words "Running" and "Exited" in the same two colors: `state_color` gives both. Before, "Running" had the theme's success green, a slightly different green.
 - No unit test: the change only places and colors a dot. The owner looked at it in the app: manual check #97 passed.
 
+## One bottom bar height; Browse's bar (2026-12-02)
+
+- The owner's request: Browse's bottom bar was lower than the others. `app::layout::bottom_bar` now makes every bottom bar: 33 px high (a small button, 4 px above and below, the top border), small buttons, on the Projects bar, in Review and in Browse.
+- Browse's bar always shows under an open file. On the right, Copy Reference: the button keeps its copy icon and says "Copy Reference" in place of the whole reference; the tooltip names the reference it copies. On the left, the language text moved there from the row above the editor and is short: the server and one word, for example "Java (JDT LS) ready", "starting…", "importing…", "failed" (`language_label`). The whole message (an import's progress, a failure) shows on hover. Settings… and Restart moved with it and show when the server failed.
+- Tests: `the_language_text_is_the_server_and_one_word`, `the_language_tooltip_keeps_the_whole_message` (failed first). The owner looked at it in the app: manual check #98 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

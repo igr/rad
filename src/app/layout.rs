@@ -1,4 +1,4 @@
-//! Side panel widths in a narrow window.
+//! Layout the views share: the bottom bars, and side panel widths in a narrow window.
 //!
 //! Side panels (the Projects bar, Browse's files and outline, Review's list and Tree) keep the
 //! width the user gave them. In a window too narrow for that, they give up width, so the middle
@@ -8,7 +8,24 @@
 use std::ops::Range;
 
 use gpui_kit::component::resizable::ResizableState;
-use gpui_kit::{App, AppContext as _, Entity, Pixels, px};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::{App, AppContext as _, Div, Entity, Pixels, Styled as _, px};
+
+/// The height of every bottom bar: a small button (24 px), 4 px above and below it, and the
+/// top border.
+pub const BOTTOM_BAR_HEIGHT: f32 = 33.;
+
+/// A bottom bar: the Projects bar's, Browse's and Review's all have [`BOTTOM_BAR_HEIGHT`].
+pub fn bottom_bar(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .h(px(BOTTOM_BAR_HEIGHT))
+        .px_1()
+        .gap_1()
+        .items_center()
+        .border_t_1()
+        .border_color(cx.theme().border)
+}
 
 /// The width the middle panel keeps while side panels give up theirs.
 pub const CENTER_MIN: f32 = 240.;

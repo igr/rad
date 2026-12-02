@@ -35,7 +35,7 @@ use crate::app::{
     ReimportProject, RestartLanguageServer, RunInTerminal, ShowLanguageLog, ToggleOutline,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
-use crate::language::{LanguageManager, LanguageStatus, NavResult, NavTarget};
+use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
 use crate::platform::tilde;
 use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::projects::session::{Session, SessionEvent};
@@ -1784,34 +1784,6 @@ impl BrowseView {
                             .text_color(cx.theme().warning),
                     )
                 })
-                .when(
-                    matches!(
-                        lang,
-                        LanguageStatus::Failed(_) | LanguageStatus::Unavailable(_)
-                    ),
-                    |h| {
-                        h.child(
-                            Button::new("language-settings")
-                                .xsmall()
-                                .label("Settings…")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(
-                                        Box::new(crate::app::OpenLanguageSettings),
-                                        cx,
-                                    )
-                                }),
-                        )
-                        .child(
-                            Button::new("language-restart")
-                                .xsmall()
-                                .label("Restart")
-                                .on_click(|_, window, cx| {
-                                    window.dispatch_action(Box::new(RestartLanguageServer), cx)
-                                }),
-                        )
-                    },
-                )
-                .child(render_language_status(lang, cx))
                 .child(
                     Button::new("nav-back")
                         .xsmall()
@@ -1900,22 +1872,46 @@ impl BrowseView {
                 })
             }
         };
-        col.when_some(reference, |c, reference| {
-            c.child(
-                h_flex()
-                    .justify_end()
-                    .px_2()
-                    .overflow_hidden()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
+        let failed = matches!(
+            lang,
+            LanguageStatus::Failed(_) | LanguageStatus::Unavailable(_)
+        );
+        let server = Backend::for_uri(&tab.uri).map(Backend::name);
+        col.child(
+            crate::app::layout::bottom_bar(cx)
+                .px_2()
+                .children(server.and_then(|server| render_language_status(&lang, server, cx)))
+                .when(failed, |bar| {
+                    bar.child(
+                        Button::new("language-settings")
+                            .small()
+                            .label("Settings…")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(crate::app::OpenLanguageSettings), cx)
+                            }),
+                    )
                     .child(
+                        Button::new("language-restart")
+                            .small()
+                            .label("Restart")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(RestartLanguageServer), cx)
+                            }),
+                    )
+                })
+                .child(div().flex_1())
+                .when_some(reference, |bar, reference| {
+                    bar.child(
                         Clipboard::new("copy-reference")
-                            .label(reference.clone())
-                            .value(reference)
-                            .tooltip("Copy the path and the selected lines, for a terminal or an AI prompt"),
-                    ),
-            )
-        })
+                            .small()
+                            .label("Copy Reference")
+                            .tooltip(format!(
+                                "Copy {reference}: the path and the selected lines, for a terminal or an AI prompt"
+                            ))
+                            .value(reference),
+                    )
+                }),
+        )
         .into_any_element()
     }
 
@@ -2156,27 +2152,40 @@ fn side_panel(content: AnyElement, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn render_language_status(status: LanguageStatus, cx: &App) -> AnyElement {
-    let (text, color) = match &status {
-        LanguageStatus::NotApplicable => return div().into_any_element(),
-        LanguageStatus::NotStarted => (
-            "Language service: idle".to_string(),
-            cx.theme().muted_foreground,
-        ),
-        LanguageStatus::Starting(m) => (
-            format!("Language service: {m}"),
-            cx.theme().muted_foreground,
-        ),
-        LanguageStatus::Ready(name) => (format!("{name}: ready"), cx.theme().success),
-        LanguageStatus::Failed(e) => (format!("Language service failed: {e}"), cx.theme().danger),
-        LanguageStatus::Unavailable(e) => (e.clone(), cx.theme().warning),
+/// The bottom bar's language text: the server and its state, with the whole message on hover.
+fn render_language_status(status: &LanguageStatus, server: &str, cx: &App) -> Option<AnyElement> {
+    let (text, message) = language_label(status, server)?;
+    let color = match status {
+        LanguageStatus::Ready(_) => cx.theme().success,
+        LanguageStatus::Failed(_) => cx.theme().danger,
+        LanguageStatus::Unavailable(_) => cx.theme().warning,
+        _ => cx.theme().muted_foreground,
     };
-    Label::new(text)
-        .text_xs()
-        .text_color(color)
-        .truncate()
-        .max_w(px(380.))
-        .into_any_element()
+    Some(
+        div()
+            .id("language-status")
+            .min_w_0()
+            .child(Label::new(text).text_xs().text_color(color).truncate())
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(window, cx)
+            })
+            .into_any_element(),
+    )
+}
+
+/// The bottom bar's language text, "<server> <state>", and its tooltip, the whole message.
+/// `None` for a file without a language server.
+fn language_label(status: &LanguageStatus, server: &str) -> Option<(String, String)> {
+    let (state, message) = match status {
+        LanguageStatus::NotApplicable => return None,
+        LanguageStatus::NotStarted => ("idle", "Language service: idle".to_string()),
+        LanguageStatus::Starting(m) if m.contains("importing") => ("importing…", m.clone()),
+        LanguageStatus::Starting(m) => ("starting…", m.clone()),
+        LanguageStatus::Ready(r) => ("ready", format!("{r}: ready")),
+        LanguageStatus::Failed(e) => ("failed", format!("Language service failed: {e}")),
+        LanguageStatus::Unavailable(e) => ("unavailable", e.clone()),
+    };
+    Some((format!("{server} {state}"), message))
 }
 
 impl Render for BrowseView {
@@ -2382,9 +2391,10 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, RowIcon, copy_reference, nav_reply_action, released_uris,
-        result_row_height, saved_active, tree_row_icons,
+        DocUri, NavReplyAction, RowIcon, copy_reference, language_label, nav_reply_action,
+        released_uris, result_row_height, saved_active, tree_row_icons,
     };
+    use crate::language::LanguageStatus;
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
     use gpui_kit::px;
     use std::path::PathBuf;
@@ -2400,6 +2410,58 @@ mod tests {
             expanded: false,
             note: None,
         }
+    }
+
+    #[test]
+    fn the_language_text_is_the_server_and_one_word() {
+        let text = |s: LanguageStatus| language_label(&s, "Java (JDT LS)").map(|(t, _)| t);
+        assert_eq!(text(LanguageStatus::NotApplicable), None);
+        let cases = [
+            (LanguageStatus::NotStarted, "Java (JDT LS) idle"),
+            (
+                LanguageStatus::Starting("Java (JDT LS) starting…".into()),
+                "Java (JDT LS) starting…",
+            ),
+            (
+                LanguageStatus::Starting("Java (JDT LS) importing: Maven 40%".into()),
+                "Java (JDT LS) importing…",
+            ),
+            (
+                LanguageStatus::Ready("Java (JDT LS) · Maven".into()),
+                "Java (JDT LS) ready",
+            ),
+            (
+                LanguageStatus::Failed("exit 1".into()),
+                "Java (JDT LS) failed",
+            ),
+            (
+                LanguageStatus::Unavailable("Snapshot: no semantic navigation".into()),
+                "Java (JDT LS) unavailable",
+            ),
+        ];
+        for (status, expected) in cases {
+            assert_eq!(text(status).as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn the_language_tooltip_keeps_the_whole_message() {
+        let tip = |s: LanguageStatus| language_label(&s, "Java (JDT LS)").map(|(_, t)| t);
+        assert_eq!(
+            tip(LanguageStatus::Starting(
+                "Java (JDT LS) importing: Maven 40%".into()
+            ))
+            .as_deref(),
+            Some("Java (JDT LS) importing: Maven 40%")
+        );
+        assert_eq!(
+            tip(LanguageStatus::Ready("Java (JDT LS) · Maven".into())).as_deref(),
+            Some("Java (JDT LS) · Maven: ready")
+        );
+        assert_eq!(
+            tip(LanguageStatus::Failed("exit 1".into())).as_deref(),
+            Some("Language service failed: exit 1")
+        );
     }
 
     #[test]
