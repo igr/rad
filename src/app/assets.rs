@@ -39,6 +39,8 @@ gpui_kit::assets::icon_assets!(
         TextSearch,
         FileSearch,
         CirclePlus,
+        FolderPlus,
+        LayersPlus,
         GitCommitHorizontal,
         ArrowUpFromLine,
         ArrowDownToLine,

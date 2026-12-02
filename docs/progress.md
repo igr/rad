@@ -899,6 +899,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 ## Group icon (2026-12-02)
 
 - Group rows in the Projects bar show Lucide `layers` (stacked sheets) in place of `archive` (a storage box), the owner's pick from eight Lucide icons. `archive` left RAD's icon list; `layers` was already in it.
+- Later the same day, the owner's pick for the bottom of the Projects bar: + Project shows Lucide `folder-plus` and + Group `layers-plus`, in place of `circle-plus`, so each matches what it adds (a folder for projects, layers for groups). Review's Stage keeps `circle-plus`.
 
 ## Language messages only in Browse's bottom bar (2026-12-02)
 

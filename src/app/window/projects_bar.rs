@@ -87,7 +87,7 @@ impl RadWindow {
                         Button::new("projects-add-project")
                             .small()
                             .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::CirclePlus))
+                            .icon(Icon::new(gpui_kit::assets::IconName::FolderPlus))
                             .label("Project")
                             .tooltip("Add Project Folder…")
                             .on_click(cx.listener(|this, _, _, cx| this.add_projects_to(None, cx))),
@@ -96,7 +96,7 @@ impl RadWindow {
                         Button::new("projects-add-group")
                             .small()
                             .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::CirclePlus))
+                            .icon(Icon::new(gpui_kit::assets::IconName::LayersPlus))
                             .label("Group")
                             .tooltip("New Group…")
                             .on_click(cx.listener(|this, _, window, cx| {
