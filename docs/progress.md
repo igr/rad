@@ -919,6 +919,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - RAD now reads `textDocument/publishDiagnostics`: an error on a URI that is not a Java or Kotlin source (a project folder, `pom.xml`, a Gradle file) is an import error (`import_error`: the last line of its first error), kept per URI until that URI has no error. While a server has one, its state is "project import failed: <cause>" in place of "ready", so Browse's bar shows it with Settings… and Restart. Restart after fixing the build re-imports.
 - Tests: `import_errors_come_from_errors_on_a_project_folder_or_build_file`, and `server_status_shows_failed_imports_and_unready_jdt` grew a failed Gradle import (both failed first). The owner saw the failed import in the bar for their Gradle project; the fix-and-Restart part of manual check #102 is not run.
 
+## Details… for a failed server; the bar stays at the bottom (2026-12-02)
+
+- The owner's requests. A failed or unavailable server shows only its state in the bar, "Java (JDT LS) failed", and Details…, left of Settings…, opens a popup above the bar with the whole error and Copy (`language_details`, the UI kit's `Popover`). An import error now keeps the whole Gradle or Maven chain (before: its last line), and its state reads "Project import failed:" with the chain below.
+- The bar was the last row of the editor block, so the Definitions and References panel opened under it and pushed it up. It is now its own row of Browse's middle column, after that panel (`render_bottom_bar`), so it stays at the bottom.
+- Tests: `the_language_text_is_the_server_and_its_messages`, `the_language_tooltip_keeps_the_whole_message`, `import_errors_come_from_errors_on_a_project_folder_or_build_file` and `server_status_shows_failed_imports_and_unready_jdt` changed (each failed first). The owner looked at it in the app: manual check #103 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

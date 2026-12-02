@@ -162,7 +162,7 @@ impl Server {
                     LanguageStatus::Failed("project import failed; see log, then Reimport".into())
                 }
                 None => match self.import_errors.values().next() {
-                    Some(e) => LanguageStatus::Failed(format!("project import failed: {e}")),
+                    Some(e) => LanguageStatus::Failed(format!("Project import failed:\n{e}")),
                     None => LanguageStatus::Ready(format!(
                         "{} · {}",
                         self.key.backend.name(),
@@ -198,9 +198,9 @@ impl Progress {
 }
 
 /// What a `textDocument/publishDiagnostics` says about the project import. For a URI that is not
-/// a Java or Kotlin source (a project folder, a build file): the URI and the last line of its
-/// first error, the cause at the end of the chain, or `None` when it has no error now. `None`
-/// for a source file.
+/// a Java or Kotlin source (a project folder, a build file): the URI and its first error, the
+/// whole chain that ends with the cause, or `None` when it has no error now. `None` for a source
+/// file.
 fn import_error(params: &Value) -> Option<(String, Option<String>)> {
     let uri = params.get("uri")?.as_str()?;
     if uri.ends_with(".java") || uri.ends_with(".kt") {
@@ -214,8 +214,7 @@ fn import_error(params: &Value) -> Option<(String, Option<String>)> {
                 .find(|d| d.get("severity").and_then(Value::as_u64) == Some(1))
         })
         .and_then(|d| d.get("message")?.as_str())
-        .and_then(|m| m.lines().map(str::trim).rfind(|l| !l.is_empty()))
-        .map(str::to_string);
+        .map(|m| m.trim().to_string());
     Some((uri.to_string(), error))
 }
 
@@ -1536,7 +1535,7 @@ mod tests {
         assert_eq!(
             java.status(),
             LanguageStatus::Failed(
-                "project import failed: Gradle properties 'x' are not set.".into()
+                "Project import failed:\nGradle properties 'x' are not set.".into()
             )
         );
         java.import_errors.clear();
@@ -1547,14 +1546,11 @@ mod tests {
     fn import_errors_come_from_errors_on_a_project_folder_or_build_file() {
         let diagnostics = |uri: &str, items: Value| json!({"uri": uri, "diagnostics": items});
         let error = |message: &str| json!({"severity": 1, "message": message});
-        // JDT LS on a Gradle build that throws: the chain ends with the cause.
+        // JDT LS on a Gradle build that throws: the whole chain, which ends with the cause.
         let chain = "The supplied phased action failed with an exception.\nA problem occurred evaluating root project 'p'.\nGradle properties 'x' & 'y' are not set.\n";
         assert_eq!(
             import_error(&diagnostics("file:///w/p", json!([error(chain)]))),
-            Some((
-                "file:///w/p".to_string(),
-                Some("Gradle properties 'x' & 'y' are not set.".to_string())
-            ))
+            Some(("file:///w/p".to_string(), Some(chain.trim().to_string())))
         );
         assert_eq!(
             import_error(&diagnostics(

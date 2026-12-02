@@ -1749,7 +1749,6 @@ impl BrowseView {
                 document::percent_decode(s)
             ),
         };
-        let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
         // A justfile gets a ▶ strip before the line numbers.
         let run_target = match &tab.uri {
@@ -1884,21 +1883,36 @@ impl BrowseView {
                 })
             }
         };
+        col.into_any_element()
+    }
+
+    /// The bar at the bottom of the editor column, also under the results panel: the language
+    /// server's state on the left, Copy Reference on the right.
+    fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.projects.get(&id)?;
+        let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
+        let lang = self.language.read(cx).status_for(&tab.uri);
+        let reference = self.tab_reference(id, tab, cx);
+        let label = Backend::for_uri(&tab.uri).and_then(|b| language_label(&lang, b.name()));
         let failed = matches!(
             lang,
             LanguageStatus::Failed(_) | LanguageStatus::Unavailable(_)
         );
-        let server = Backend::for_uri(&tab.uri).map(Backend::name);
-        col.child(
+        Some(
             crate::app::layout::bottom_bar(cx)
                 .px_2()
-                .children(server.and_then(|server| render_language_status(&lang, server, cx)))
+                .children(
+                    label
+                        .clone()
+                        .map(|(text, message)| render_language_status(&lang, text, message, cx)),
+                )
                 // A long message shortens itself; the buttons keep their width.
                 .when(failed, |bar| {
                     bar.child(
                         h_flex()
                             .flex_none()
                             .gap_1()
+                            .children(label.map(|(text, message)| language_details(text, message)))
                             .child(
                                 Button::new("language-settings")
                                     .small()
@@ -1933,9 +1947,9 @@ impl BrowseView {
                                 .value(reference),
                         ),
                     )
-                }),
+                })
+                .into_any_element(),
         )
-        .into_any_element()
     }
 
     fn render_outline(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
@@ -2176,24 +2190,53 @@ fn side_panel(content: AnyElement, cx: &App) -> AnyElement {
 }
 
 /// The bottom bar's language text: the server and its state, with the whole message on hover.
-fn render_language_status(status: &LanguageStatus, server: &str, cx: &App) -> Option<AnyElement> {
-    let (text, message) = language_label(status, server)?;
+fn render_language_status(
+    status: &LanguageStatus,
+    text: String,
+    message: String,
+    cx: &App,
+) -> AnyElement {
     let color = match status {
         LanguageStatus::Ready(_) => cx.theme().success,
         LanguageStatus::Failed(_) => cx.theme().danger,
         LanguageStatus::Unavailable(_) => cx.theme().warning,
         _ => cx.theme().muted_foreground,
     };
-    Some(
-        div()
-            .id("language-status")
-            .min_w_0()
-            .child(Label::new(text).text_xs().text_color(color).truncate())
-            .tooltip(move |window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(window, cx)
-            })
-            .into_any_element(),
-    )
+    div()
+        .id("language-status")
+        .min_w_0()
+        .child(Label::new(text).text_xs().text_color(color).truncate())
+        .tooltip(move |window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(message.clone()).build(window, cx)
+        })
+        .into_any_element()
+}
+
+/// Details… next to a failed language server: a popup above it with the whole error, to read
+/// or copy.
+fn language_details(title: String, message: String) -> impl IntoElement {
+    gpui_kit::component::popover::Popover::new("language-details")
+        .anchor(Anchor::BottomLeft)
+        .trigger(
+            Button::new("language-details-button")
+                .small()
+                .label("Details…"),
+        )
+        .content(move |_, _, _| {
+            v_flex()
+                .gap_2()
+                .max_w(px(560.))
+                .child(Label::new(title.clone()).text_sm().font_semibold())
+                .child(Label::new(message.clone()).text_sm())
+                .child(
+                    h_flex().justify_end().child(
+                        Clipboard::new("copy-language-error")
+                            .small()
+                            .label("Copy")
+                            .value(message.clone()),
+                    ),
+                )
+        })
 }
 
 /// Whether a click in the editor goes to the definition of the name under it: one click of the
@@ -2207,7 +2250,7 @@ fn is_definition_click(button: MouseButton, modifiers: Modifiers, click_count: u
 
 /// The bottom bar's language text, "<server> <state>", and its tooltip, the whole message.
 /// While the server starts, the state is its message (an import's progress); once it failed,
-/// the error. `None` for a file without a language server.
+/// just "failed": the error is in Details…. `None` for a file without a language server.
 fn language_label(status: &LanguageStatus, server: &str) -> Option<(String, String)> {
     let (state, message) = match status {
         LanguageStatus::NotApplicable => return None,
@@ -2219,10 +2262,7 @@ fn language_label(status: &LanguageStatus, server: &str) -> Option<(String, Stri
             m.clone(),
         ),
         LanguageStatus::Ready(r) => ("ready".to_string(), format!("{r}: ready")),
-        LanguageStatus::Failed(e) => (
-            format!("failed: {e}"),
-            format!("Language service failed: {e}"),
-        ),
+        LanguageStatus::Failed(e) => ("failed".to_string(), e.clone()),
         LanguageStatus::Unavailable(e) => ("unavailable".to_string(), e.clone()),
     };
     Some((format!("{server} {state}"), message))
@@ -2305,7 +2345,8 @@ impl Render for BrowseView {
             .min_w_0()
             .child(self.render_tabs(id, cx))
             .child(div().flex_1().min_h_0().child(self.render_editor(id, cx)))
-            .children(self.render_results(id, cx));
+            .children(self.render_results(id, cx))
+            .children(self.render_bottom_bar(id, cx));
         let mut layout = h_resizable("browse-layout")
             .with_state(&state)
             .on_resize(move |state, _, cx| {
@@ -2500,9 +2541,10 @@ mod tests {
                 LanguageStatus::Ready("Java (JDT LS) · Maven".into()),
                 "Java (JDT LS) ready",
             ),
+            // The error itself is in Details….
             (
                 LanguageStatus::Failed("exit 1".into()),
-                "Java (JDT LS) failed: exit 1",
+                "Java (JDT LS) failed",
             ),
             (
                 LanguageStatus::Unavailable("Snapshot: no semantic navigation".into()),
@@ -2530,7 +2572,7 @@ mod tests {
         );
         assert_eq!(
             tip(LanguageStatus::Failed("exit 1".into())).as_deref(),
-            Some("Language service failed: exit 1")
+            Some("exit 1")
         );
     }
 
