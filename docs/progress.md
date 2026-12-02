@@ -952,6 +952,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner's request: the branch name in Review's top row, next to Branch commits and its base. After the mode buttons, in both modes, a chip shows the checked-out branch (or "detached HEAD", or "<branch> (no commits yet)") in the Tree's branch badge colors; in Branch commits mode the yellow base chip follows it. A long name ends in "…"; the tooltip has the whole name. The text comes from the same `branch_text` as the worktree row of the list. No unit test: only the top row changed. The owner looked at it in the app: manual check #108 passed.
 
+## Pictures in Browse (2026-12-02)
+
+- The owner's request: preview common images in Browse when they are clicked. A PNG, JPEG, GIF, WebP, BMP, ICO or TIFF file opens as a picture (`Content::Image`, size and time only; GPUI reads and draws the file, so there is no 8 MB limit). An SVG is read as text and shows as a picture too; Source in the editor header shows its text, and a search match, a line or a definition opens it as text. Git snapshots of pictures stay "Binary file".
+- The picture is centered and made smaller to fit, never larger (`ObjectFit::ScaleDown`), on a light checkerboard drawn only under the picture, so a black icon is seen in the dark theme. The header shows `width × height · size` instead of Definition and References. When the file changes on disk (new size or time), RAD drops GPUI's cached picture, so it is read again. Copy Reference copies the picture's path.
+- Tests: `pictures_are_known_by_their_extension`, `a_picture_is_not_read_as_text_but_an_svg_is`, `a_file_on_disk_shows_as_a_picture_and_an_svg_also_as_its_source`, `a_picture_changed_only_when_its_size_or_time_changed`, `the_size_line_of_a_picture_has_its_pixels_and_bytes`, `the_checkerboard_has_every_other_square_cut_to_the_picture`, `only_a_target_in_the_text_opens_an_svg_as_its_source` (failed first). The owner looked at it in the app: manual check #109 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

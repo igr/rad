@@ -3,6 +3,7 @@
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use crate::review::status::GitPath;
 
@@ -204,6 +205,11 @@ pub enum Content {
     TooLarge {
         size: u64,
     },
+    /// A picture file; GPUI reads and draws it, so the bytes are not kept here.
+    Image {
+        size: u64,
+        modified: Option<SystemTime>,
+    },
     /// Not valid UTF-8; shown read-only with replacement characters.
     LossyText {
         text: Arc<str>,
@@ -224,7 +230,7 @@ impl Content {
     pub fn describe(&self) -> Option<String> {
         match self {
             Content::Loading => Some("Loading…".into()),
-            Content::Text(_) | Content::LossyText { .. } => None,
+            Content::Text(_) | Content::LossyText { .. } | Content::Image { .. } => None,
             Content::Binary { size } => {
                 Some(format!("Binary file ({size} bytes) — not shown as text."))
             }
@@ -238,6 +244,63 @@ impl Content {
             Content::Failed(m) => Some(format!("Could not read the file: {m}")),
         }
     }
+}
+
+/// Whether new content differs from what a document holds.
+pub fn content_changed(old: &Content, new: &Content) -> bool {
+    match (old, new) {
+        (Content::Text(a), Content::Text(b)) => a != b,
+        (
+            Content::Image {
+                size: a,
+                modified: m,
+            },
+            Content::Image {
+                size: b,
+                modified: n,
+            },
+        ) => (a, m) != (b, n),
+        _ => true,
+    }
+}
+
+/// Picture files that Browse shows as an image: the formats GPUI draws.
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "svg",
+];
+
+fn extension(path: &Path) -> Option<String> {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+}
+
+pub fn is_image(path: &Path) -> bool {
+    extension(path).is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()))
+}
+
+/// An SVG is a picture and also text: it can be shown as either.
+pub fn is_svg(path: &Path) -> bool {
+    extension(path).as_deref() == Some("svg")
+}
+
+/// Whether Browse shows the document as a picture: a picture file on disk, and an SVG unless its
+/// source is asked for.
+pub fn shows_image(uri: &DocUri, content: &Content, source: bool) -> bool {
+    match (uri, content) {
+        (DocUri::File(_), Content::Image { .. }) => true,
+        (DocUri::File(path), content) => is_svg(path) && !source && content.text().is_some(),
+        _ => false,
+    }
+}
+
+/// The size line of a picture: `1280 × 820 · 245 KB`.
+pub fn image_info(width: u32, height: u32, bytes: u64) -> String {
+    let size = match bytes {
+        b if b < 1024 => format!("{b} bytes"),
+        b if b < 1_048_576 => format!("{} KB", (b as f64 / 1024.0).round()),
+        b => format!("{:.1} MB", b as f64 / 1_048_576.0),
+    };
+    format!("{width} × {height} · {size}")
 }
 
 /// Whether `bytes` look binary: a NUL byte in the first 8 KB.
@@ -271,6 +334,10 @@ pub fn read_file(path: &Path) -> Content {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
         Err(e) => Content::Failed(e.to_string()),
         Ok(meta) if meta.is_dir() => Content::Unsupported("This is a directory.".into()),
+        Ok(meta) if is_image(path) && !is_svg(path) => Content::Image {
+            size: meta.len(),
+            modified: meta.modified().ok(),
+        },
         Ok(meta) => {
             if meta.len() as usize > MAX_TEXT_BYTES {
                 return Content::TooLarge { size: meta.len() };
@@ -345,6 +412,86 @@ mod tests {
         assert_eq!(doc.file_name(), "StringUtils.class");
         assert_eq!(doc.language(), "java");
         assert_eq!(DocUri::from_persisted(s), Some(doc));
+    }
+
+    #[test]
+    fn pictures_are_known_by_their_extension() {
+        for name in [
+            "a.png", "b.JPG", "c.jpeg", "d.gif", "e.webp", "f.bmp", "g.ico", "h.tif", "i.tiff",
+            "j.svg",
+        ] {
+            assert!(is_image(Path::new(name)), "{name}");
+        }
+        for name in ["a.txt", "png", ".png", "a.png.txt", "Makefile"] {
+            assert!(!is_image(Path::new(name)), "{name}");
+        }
+        assert!(is_svg(Path::new("/p/icon.SVG")));
+        assert!(!is_svg(Path::new("/p/icon.png")));
+    }
+
+    #[test]
+    fn a_picture_is_not_read_as_text_but_an_svg_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let png = dir.path().join("a.png");
+        std::fs::write(&png, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(matches!(read_file(&png), Content::Image { size: 8, .. }));
+        let big = dir.path().join("big.jpg");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_TEXT_BYTES as u64 + 1)
+            .unwrap();
+        assert!(matches!(read_file(&big), Content::Image { .. }));
+        let svg = dir.path().join("a.svg");
+        std::fs::write(&svg, "<svg/>").unwrap();
+        assert!(matches!(read_file(&svg), Content::Text(t) if &*t == "<svg/>"));
+    }
+
+    #[test]
+    fn a_file_on_disk_shows_as_a_picture_and_an_svg_also_as_its_source() {
+        let picture = Content::Image {
+            size: 1,
+            modified: None,
+        };
+        let text = Content::Text(Arc::from("<svg/>"));
+        let png = DocUri::file("/p/a.png");
+        let svg = DocUri::file("/p/a.svg");
+        assert!(shows_image(&png, &picture, false));
+        assert!(shows_image(&png, &picture, true));
+        assert!(shows_image(&svg, &text, false));
+        assert!(!shows_image(&svg, &text, true));
+        assert!(!shows_image(&svg, &Content::Loading, false));
+        assert!(!shows_image(&svg, &Content::Missing, false));
+        let snapshot = DocUri::Git {
+            worktree: PathBuf::from("/p"),
+            rev: GitRev::Head,
+            path: GitPath(b"a.svg".to_vec()),
+            blob: "abc".into(),
+        };
+        assert!(!shows_image(&snapshot, &text, false));
+    }
+
+    #[test]
+    fn a_picture_changed_only_when_its_size_or_time_changed() {
+        let t = std::time::SystemTime::UNIX_EPOCH;
+        let picture = |size, modified| Content::Image { size, modified };
+        assert!(!content_changed(&picture(1, Some(t)), &picture(1, Some(t))));
+        assert!(content_changed(&picture(1, Some(t)), &picture(2, Some(t))));
+        let later = t + std::time::Duration::from_secs(1);
+        assert!(content_changed(
+            &picture(1, Some(t)),
+            &picture(1, Some(later))
+        ));
+        let text = |s: &str| Content::Text(Arc::from(s));
+        assert!(!content_changed(&text("x"), &text("x")));
+        assert!(content_changed(&text("x"), &text("y")));
+        assert!(content_changed(&Content::Loading, &picture(1, None)));
+    }
+
+    #[test]
+    fn the_size_line_of_a_picture_has_its_pixels_and_bytes() {
+        assert_eq!(image_info(1280, 820, 250_880), "1280 × 820 · 245 KB");
+        assert_eq!(image_info(16, 16, 512), "16 × 16 · 512 bytes");
+        assert_eq!(image_info(4000, 3000, 3_250_585), "4000 × 3000 · 3.1 MB");
     }
 
     #[test]

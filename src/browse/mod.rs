@@ -68,6 +68,8 @@ struct Tab {
     pending: Option<Reveal>,
     /// A saved scroll position, set after `pending` once the text is shown.
     pending_scroll: Option<f64>,
+    /// An SVG shows its source text instead of the picture.
+    source: bool,
     /// The recipes of a justfile, for its ▶ strip; empty for other files.
     recipes: Vec<justfile::Recipe>,
     run_marks: RunMarks,
@@ -582,6 +584,7 @@ impl BrowseView {
                     shown_revision: 0,
                     pending: None,
                     pending_scroll: None,
+                    source: false,
                     recipes: Vec::new(),
                     run_marks: Rc::default(),
                     _sub: sub,
@@ -591,6 +594,9 @@ impl BrowseView {
             }
         };
         p.active = Some(ix);
+        if reveal.as_ref().is_some_and(reveals_text) {
+            p.tabs[ix].source = true;
+        }
         p.tabs[ix].pending = reveal;
         p.tabs[ix].pending_scroll = None;
         if !self.docs.contains_key(&uri) {
@@ -650,13 +656,16 @@ impl BrowseView {
         let Some(entry) = self.docs.get_mut(&uri) else {
             return;
         };
-        let changed = match (&entry.content, &content) {
-            (Content::Text(a), Content::Text(b)) => a != b,
-            _ => true,
-        };
+        let changed = document::content_changed(&entry.content, &content);
         if changed || entry.revision == 0 {
             entry.content = content;
             entry.revision += 1;
+            // GPUI keeps a drawn picture by its path, so a changed file must be read again.
+            if let DocUri::File(path) = &uri
+                && document::is_image(path)
+            {
+                ImageSource::from(path.clone()).remove_asset(cx);
+            }
             if entry.content.text().is_none() {
                 entry.outline = None;
             }
@@ -1283,6 +1292,103 @@ fn copy_reference(path: &Path, root: &Path, text: &str, selection: Range<usize>)
     }
 }
 
+/// The side of a checkerboard square behind a picture.
+const CHECKER_SIDE: f32 = 10.;
+
+/// A picture in the editor area: made smaller to fit, never larger, and centered, on a light
+/// checkerboard that shows its transparent parts in both themes.
+fn picture_view(path: &Path, cx: &App) -> AnyElement {
+    let resource = Resource::Path(Arc::from(path));
+    let muted = cx.theme().muted_foreground;
+    let note = move |text: &'static str| {
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Label::new(text).text_color(muted))
+            .into_any_element()
+    };
+    div()
+        .flex_1()
+        .min_h_0()
+        .p_4()
+        .child(
+            div()
+                .relative()
+                .size_full()
+                .child(
+                    canvas(
+                        move |bounds, window, cx| match window
+                            .use_asset::<ImgResourceLoader>(&resource, cx)
+                        {
+                            Some(Ok(image)) => {
+                                Some(ObjectFit::ScaleDown.get_bounds(bounds, image.size(0)))
+                            }
+                            _ => None,
+                        },
+                        |_, picture, window, _| {
+                            let Some(picture) = picture else { return };
+                            window.paint_quad(fill(picture, white()));
+                            for square in checker_squares(picture, px(CHECKER_SIDE)) {
+                                window.paint_quad(fill(square, rgb(0xE6E6E6)));
+                            }
+                        },
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(
+                    img(path.to_path_buf())
+                        .absolute()
+                        .size_full()
+                        .object_fit(ObjectFit::ScaleDown)
+                        .with_loading(move || note("Loading…"))
+                        .with_fallback(move || note("This picture cannot be shown.")),
+                ),
+        )
+        .into_any_element()
+}
+
+/// Whether opening at `reveal` points into the text (a search match, a line, a definition), so an
+/// SVG opens as its source. Back and Forward bring an empty selection, which does not.
+fn reveals_text(reveal: &Reveal) -> bool {
+    match reveal {
+        Reveal::Bytes(range) => !range.is_empty(),
+        Reveal::Line(_) | Reveal::Lsp(..) => true,
+    }
+}
+
+/// The darker squares of the checkerboard behind a picture, cut to the picture's bounds.
+fn checker_squares(picture: Bounds<Pixels>, side: Pixels) -> Vec<Bounds<Pixels>> {
+    let side = f32::from(side);
+    if side <= 0. {
+        return Vec::new();
+    }
+    let (left, top) = (f32::from(picture.origin.x), f32::from(picture.origin.y));
+    let (width, height) = (
+        f32::from(picture.size.width),
+        f32::from(picture.size.height),
+    );
+    let (columns, rows) = (
+        (width / side).ceil() as usize,
+        (height / side).ceil() as usize,
+    );
+    (0..rows)
+        .flat_map(|row| {
+            (0..columns)
+                .filter(move |column| (row + column) % 2 == 1)
+                .map(move |column| {
+                    let (x, y) = (column as f32 * side, row as f32 * side);
+                    Bounds::new(
+                        point(px(left + x), px(top + y)),
+                        size(px(side.min(width - x)), px(side.min(height - y))),
+                    )
+                })
+        })
+        .collect()
+}
+
 /// The height of a result row (Find References, Definition): room for a line of the code font.
 fn result_row_height(code_font_size: Pixels) -> Pixels {
     px((f32::from(code_font_size) * 1.5).ceil().max(20.))
@@ -1683,10 +1789,13 @@ impl BrowseView {
         let DocUri::File(path) = &tab.uri else {
             return None;
         };
-        let text = self.docs.get(&tab.uri)?.content.text()?;
+        let content = &self.docs.get(&tab.uri)?.content;
         let root = &self.session.read(cx).store(cx).project(project)?.root;
+        if matches!(content, Content::Image { .. }) {
+            return Some(copy_reference(path, root, "", 0..0));
+        }
         let selection = tab.editor.read(cx).selected_range();
-        Some(copy_reference(path, root, text, selection))
+        Some(copy_reference(path, root, content.text()?, selection))
     }
 
     /// Edit → Copy Reference (⌥⌘C): copies the reference of the active tab.
@@ -1700,7 +1809,12 @@ impl BrowseView {
         }
     }
 
-    fn render_editor(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
+    fn render_editor(
+        &self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
         };
@@ -1721,6 +1835,35 @@ impl BrowseView {
         let entry = self.docs.get(&tab.uri);
         let message = entry.and_then(|e| e.content.describe());
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
+        let picture = match (&tab.uri, entry) {
+            (DocUri::File(path), Some(e))
+                if document::shows_image(&tab.uri, &e.content, tab.source) =>
+            {
+                Some(path.clone())
+            }
+            _ => None,
+        };
+        let svg = matches!(&tab.uri, DocUri::File(path) if document::is_svg(path))
+            && entry.is_some_and(|e| e.content.text().is_some());
+        let picture_info = picture.as_ref().and_then(|path| {
+            let resource = Resource::Path(Arc::from(path.as_path()));
+            let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&resource, cx) else {
+                return None;
+            };
+            // GPUI draws an SVG at twice its own size.
+            let scale = if svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
+            let pixels = |d: DevicePixels| (u32::from(d) as f32 / scale).round() as u32;
+            let bytes = match &entry?.content {
+                Content::Image { size, .. } => *size,
+                content => content.text().map_or(0, |t| t.len() as u64),
+            };
+            let size = image.size(0);
+            Some(document::image_info(
+                pixels(size.width),
+                pixels(size.height),
+                bytes,
+            ))
+        });
         let header = match &tab.uri {
             DocUri::File(path) => match self.session.read(cx).store(cx).project(id) {
                 Some(p) => path_label(path, &p.root),
@@ -1783,6 +1926,30 @@ impl BrowseView {
                             .text_color(cx.theme().warning),
                     )
                 })
+                .when_some(picture_info, |h, info| {
+                    h.child(
+                        Label::new(info)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                })
+                .when(svg, |h| {
+                    let (label, tooltip) = if tab.source {
+                        ("Image", "Show the picture")
+                    } else {
+                        ("Source", "Show the SVG source")
+                    };
+                    h.child(
+                        Button::new("svg-source")
+                            .xsmall()
+                            .ghost()
+                            .label(label)
+                            .tooltip(tooltip)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_source(id, cx)),
+                            ),
+                    )
+                })
                 .child(
                     Button::new("nav-back")
                         .xsmall()
@@ -1801,27 +1968,32 @@ impl BrowseView {
                         .disabled(!can_forward)
                         .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
                 )
-                .child(
-                    Button::new("definition")
-                        .xsmall()
-                        .ghost()
-                        .label("Definition")
-                        .tooltip("Go to Definition (⌘B)")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.request_nav(NavKind::Definitions, w, cx)
-                        })),
-                )
-                .child(
-                    Button::new("references")
-                        .xsmall()
-                        .ghost()
-                        .label("References")
-                        .tooltip("Find References (⌘U)")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.request_nav(NavKind::References, w, cx)
-                        })),
-                ),
+                .when(picture.is_none(), |h| {
+                    h.child(
+                        Button::new("definition")
+                            .xsmall()
+                            .ghost()
+                            .label("Definition")
+                            .tooltip("Go to Definition (⌘B)")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.request_nav(NavKind::Definitions, w, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("references")
+                            .xsmall()
+                            .ghost()
+                            .label("References")
+                            .tooltip("Find References (⌘U)")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.request_nav(NavKind::References, w, cx)
+                            })),
+                    )
+                }),
         );
+        if let Some(path) = picture {
+            return col.child(picture_view(&path, cx)).into_any_element();
+        }
         col = match message {
             Some(m) => col.child(
                 v_flex()
@@ -1884,6 +2056,16 @@ impl BrowseView {
             }
         };
         col.into_any_element()
+    }
+
+    /// Switches an SVG tab between the picture and its source.
+    fn toggle_source(&mut self, project: ProjectId, cx: &mut Context<Self>) {
+        if let Some(p) = self.projects.get_mut(&project)
+            && let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix))
+        {
+            tab.source = !tab.source;
+            cx.notify();
+        }
     }
 
     /// The bar at the bottom of the editor column, also under the results panel: the language
@@ -2344,7 +2526,12 @@ impl Render for BrowseView {
             .size_full()
             .min_w_0()
             .child(self.render_tabs(id, cx))
-            .child(div().flex_1().min_h_0().child(self.render_editor(id, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.render_editor(id, window, cx)),
+            )
             .children(self.render_results(id, cx))
             .children(self.render_bottom_bar(id, cx));
         let mut layout = h_resizable("browse-layout")
@@ -2472,13 +2659,41 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, RowIcon, copy_reference, is_definition_click, language_label,
-        nav_reply_action, released_uris, result_row_height, saved_active, tree_row_icons,
+        DocUri, NavReplyAction, Reveal, RowIcon, checker_squares, copy_reference,
+        is_definition_click, language_label, nav_reply_action, released_uris, result_row_height,
+        reveals_text, saved_active, tree_row_icons,
     };
     use crate::language::LanguageStatus;
+    use crate::language::position::PositionEncoding;
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
-    use gpui_kit::{Modifiers, MouseButton, px};
+    use gpui_kit::{Bounds, Modifiers, MouseButton, point, px, size};
     use std::path::PathBuf;
+
+    #[test]
+    fn the_checkerboard_has_every_other_square_cut_to_the_picture() {
+        let picture = Bounds::new(point(px(10.), px(20.)), size(px(20.), px(10.)));
+        assert_eq!(
+            checker_squares(picture, px(8.)),
+            vec![
+                Bounds::new(point(px(18.), px(20.)), size(px(8.), px(8.))),
+                Bounds::new(point(px(10.), px(28.)), size(px(8.), px(2.))),
+                Bounds::new(point(px(26.), px(28.)), size(px(4.), px(2.))),
+            ]
+        );
+        assert!(checker_squares(picture, px(0.)).is_empty());
+    }
+
+    #[test]
+    fn only_a_target_in_the_text_opens_an_svg_as_its_source() {
+        assert!(reveals_text(&Reveal::Bytes(3..9)));
+        assert!(reveals_text(&Reveal::Line(4)));
+        assert!(reveals_text(&Reveal::Lsp(
+            lsp_types::Range::default(),
+            PositionEncoding::Utf16
+        )));
+        assert!(!reveals_text(&Reveal::Bytes(0..0)));
+        assert!(!reveals_text(&Reveal::Bytes(5..5)));
+    }
 
     #[test]
     fn only_one_command_click_goes_to_the_definition() {
