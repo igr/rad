@@ -938,6 +938,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The text says what happened to both, for example "Pulled 1 commit into main from origin/main. Rebased feature onto main." Pull now shares `head` and `has_changes` with Update.
 - Tests: `update_pulls_the_base_and_rebases_the_branch_onto_it`, `update_from_a_remote_base_fetches_it`, `update_from_a_local_base_without_upstream_rebases_onto_it`, `a_conflict_during_update_aborts_the_rebase`, `update_refuses_the_base_itself_uncommitted_changes_and_a_diverged_base` (all failed first). The owner ran Update on one of their branches: manual check #105 passed in part.
 
+## Review's paths cut on the left (2026-12-02)
+
+- The owner's request: a long path in Review lost its file name, because labels cut text at the end. The file rows of the change list and the header above the diff now cut on the left (`text_ellipsis_start`, which the GPUI build has), so the end of the path, the file name, stays in sight. No unit test: only the label's text overflow changed. The owner looked at it in the app: manual check #106 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

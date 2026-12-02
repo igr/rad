@@ -1992,9 +1992,12 @@ impl ReviewView {
                                         .text_color(color),
                                 )
                                 .child(
+                                    // Cut on the left, so the file name stays in sight.
                                     Label::new(label)
                                         .text_sm()
-                                        .truncate()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
                                         .flex_1()
                                         .min_w(px(64.)),
                                 )
@@ -2315,7 +2318,8 @@ impl ReviewView {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(Label::new(format!("{wt_name}: {}", sel.path.display())).text_sm().font_semibold().truncate())
+            // Cut on the left, so the file name stays in sight.
+            .child(Label::new(format!("{wt_name}: {}", sel.path.display())).text_sm().font_semibold().overflow_hidden().whitespace_nowrap().text_ellipsis_start())
             .child(Label::new(format!("{}  ({left} → {right})", sel.category.label())).text_xs().text_color(cx.theme().muted_foreground).truncate())
             .when_some(change.and_then(|c| c.submodule_note.clone()), |h, n| h.child(Label::new(n).text_xs().truncate()))
             .child(div().flex_1())
