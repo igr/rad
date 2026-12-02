@@ -912,6 +912,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The UI kit's editor has its own ⌘-click through an LSP `DefinitionProvider`, with an underline on ⌘-hover; RAD's navigation does not go through that interface, so it is not used.
 - Test: `only_one_command_click_goes_to_the_definition` (failed first). The owner checked it in the app: manual check #101 passed.
 
+## A failed project import shows in the bottom bar (2026-12-02)
+
+- Found with ⌘-click in the owner's Gradle project: every definition came back empty, while the bar said "Java (JDT LS) ready". JDT LS's workspace log showed the Gradle import failing: the build's `awls-repositories` plugin needs credentials (`PKG_USER`/`PKG_TOKEN`, or the Gradle properties `mvnPackageUser`/`mvnPackageToken`) that RAD's environment does not have. Without the import, JDT LS resolves nothing, not even a class in the same package.
+- A throwaway probe (a live test, not kept) ran JDT LS 1.63 on a Gradle build that throws. JDT LS sends `language/status` `ProjectStatus` `WARNING` and an error diagnostic on the project folder whose message is the Gradle chain ending with the cause ("Gradle properties 'x' & 'y' are not set."). Then it still sends `Started` and `ServiceReady`, and a definition request answers `[]`.
+- RAD now reads `textDocument/publishDiagnostics`: an error on a URI that is not a Java or Kotlin source (a project folder, `pom.xml`, a Gradle file) is an import error (`import_error`: the last line of its first error), kept per URI until that URI has no error. While a server has one, its state is "project import failed: <cause>" in place of "ready", so Browse's bar shows it with Settings… and Restart. Restart after fixing the build re-imports.
+- Tests: `import_errors_come_from_errors_on_a_project_folder_or_build_file`, and `server_status_shows_failed_imports_and_unready_jdt` grew a failed Gradle import (both failed first). The owner saw the failed import in the bar for their Gradle project; the fix-and-Restart part of manual check #102 is not run.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

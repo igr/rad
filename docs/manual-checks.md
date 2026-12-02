@@ -286,6 +286,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 101 | With JDT LS ready, ⌘-click a type name in a Java file; press ⌘[; ⌘-click a method call; ⌘-drag over some text; click a name without ⌘; ⌘-click a word in a Markdown file | The first ⌘-click opens the type's definition (several definitions: the list under the editor); ⌘[ goes back; the method call opens its method; the ⌘-drag only selects; a plain click only moves the text cursor; the Markdown ⌘-click only moves the text cursor | **Passed** (2026-12-02, `dist/RAD.app`, the owner: the ⌘-click went to the definition) |
 
+## A failed project import (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 102 | Open a Java file of a Gradle project whose build cannot run in RAD's environment (for example one that needs repository credentials RAD does not have); wait for JDT LS; hover the bar's text; fix the build and click Restart | Browse's bottom bar shows "Java (JDT LS) failed: project import failed: <the build's error>", with Settings… and Restart, not "ready"; the hover shows the whole message; after the fix and Restart the bar ends at "ready" | **Passed** in part (2026-12-02, `dist/RAD.app`, the owner's Gradle project without its repository credentials): the bar shows the failed import. The fix-and-Restart part is not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

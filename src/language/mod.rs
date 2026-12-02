@@ -7,7 +7,7 @@ pub mod process;
 pub mod settings;
 pub mod transport;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -121,6 +121,9 @@ struct Server {
     process: Option<process::ServerProcess>,
     /// Kotlin LSP import phase from `intellij/workspaceImportState`.
     import_phase: Option<String>,
+    /// Why the project did not import, by URI: the errors a server reports on a project folder
+    /// or a build file (`import_error`). JDT LS still says it is ready after a failed import.
+    import_errors: BTreeMap<String, String>,
     waiters: Vec<oneshot::Sender<Result<Arc<Connection>, String>>>,
     opened: HashMap<DocUri, (i32, u64)>,
     _task: Option<Task<()>>,
@@ -138,6 +141,7 @@ impl Server {
             service_ready: false,
             process: None,
             import_phase: None,
+            import_errors: BTreeMap::new(),
             waiters: Vec::new(),
             opened: HashMap::new(),
             _task: None,
@@ -157,11 +161,14 @@ impl Server {
                 None if self.import_phase.as_deref() == Some("FAILED") => {
                     LanguageStatus::Failed("project import failed; see log, then Reimport".into())
                 }
-                None => LanguageStatus::Ready(format!(
-                    "{} · {}",
-                    self.key.backend.name(),
-                    self.key.build.label()
-                )),
+                None => match self.import_errors.values().next() {
+                    Some(e) => LanguageStatus::Failed(format!("project import failed: {e}")),
+                    None => LanguageStatus::Ready(format!(
+                        "{} · {}",
+                        self.key.backend.name(),
+                        self.key.build.label()
+                    )),
+                },
             },
         }
     }
@@ -188,6 +195,28 @@ impl Progress {
             .unwrap_or_default();
         format!("{}{message}{pct}", self.title)
     }
+}
+
+/// What a `textDocument/publishDiagnostics` says about the project import. For a URI that is not
+/// a Java or Kotlin source (a project folder, a build file): the URI and the last line of its
+/// first error, the cause at the end of the chain, or `None` when it has no error now. `None`
+/// for a source file.
+fn import_error(params: &Value) -> Option<(String, Option<String>)> {
+    let uri = params.get("uri")?.as_str()?;
+    if uri.ends_with(".java") || uri.ends_with(".kt") {
+        return None;
+    }
+    let error = params
+        .get("diagnostics")
+        .and_then(Value::as_array)
+        .and_then(|d| {
+            d.iter()
+                .find(|d| d.get("severity").and_then(Value::as_u64) == Some(1))
+        })
+        .and_then(|d| d.get("message")?.as_str())
+        .and_then(|m| m.lines().map(str::trim).rfind(|l| !l.is_empty()))
+        .map(str::to_string);
+    Some((uri.to_string(), error))
 }
 
 /// Applies a `$/progress` notification. A field that `report` leaves out keeps its value.
@@ -784,9 +813,17 @@ impl LanguageManager {
                     }
                     cx.notify();
                 }
+                "textDocument/publishDiagnostics" => {
+                    if let Some((uri, error)) = import_error(&params) {
+                        match error {
+                            Some(e) => server.import_errors.insert(uri, e),
+                            None => server.import_errors.remove(&uri),
+                        };
+                        cx.notify();
+                    }
+                }
                 "window/logMessage"
                 | "window/showMessage"
-                | "textDocument/publishDiagnostics"
                 | "language/eventNotification"
                 | "intellij/importLog"
                 | "intellij/workspaceImportStatus" => {}
@@ -1491,6 +1528,63 @@ mod tests {
         assert!(matches!(java.status(), LanguageStatus::Starting(_)));
         java.service_ready = true;
         assert!(matches!(java.status(), LanguageStatus::Ready(_)));
+        // JDT LS says it is ready after a failed Gradle import too.
+        java.import_errors.insert(
+            "file:///p".into(),
+            "Gradle properties 'x' are not set.".into(),
+        );
+        assert_eq!(
+            java.status(),
+            LanguageStatus::Failed(
+                "project import failed: Gradle properties 'x' are not set.".into()
+            )
+        );
+        java.import_errors.clear();
+        assert!(matches!(java.status(), LanguageStatus::Ready(_)));
+    }
+
+    #[test]
+    fn import_errors_come_from_errors_on_a_project_folder_or_build_file() {
+        let diagnostics = |uri: &str, items: Value| json!({"uri": uri, "diagnostics": items});
+        let error = |message: &str| json!({"severity": 1, "message": message});
+        // JDT LS on a Gradle build that throws: the chain ends with the cause.
+        let chain = "The supplied phased action failed with an exception.\nA problem occurred evaluating root project 'p'.\nGradle properties 'x' & 'y' are not set.\n";
+        assert_eq!(
+            import_error(&diagnostics("file:///w/p", json!([error(chain)]))),
+            Some((
+                "file:///w/p".to_string(),
+                Some("Gradle properties 'x' & 'y' are not set.".to_string())
+            ))
+        );
+        assert_eq!(
+            import_error(&diagnostics(
+                "file:///w/p/pom.xml",
+                json!([error("Missing artifact a:b:1")])
+            )),
+            Some((
+                "file:///w/p/pom.xml".to_string(),
+                Some("Missing artifact a:b:1".to_string())
+            ))
+        );
+        // No error now, or only a warning: the import error is gone.
+        assert_eq!(
+            import_error(&diagnostics("file:///w/p", json!([]))),
+            Some(("file:///w/p".to_string(), None))
+        );
+        assert_eq!(
+            import_error(&diagnostics(
+                "file:///w/p",
+                json!([{"severity": 2, "message": "w"}])
+            )),
+            Some(("file:///w/p".to_string(), None))
+        );
+        // Errors in sources are not about the import.
+        for source in ["file:///w/p/A.java", "file:///w/p/B.kt"] {
+            assert_eq!(
+                import_error(&diagnostics(source, json!([error("x")]))),
+                None
+            );
+        }
     }
 
     fn key(backend: Backend) -> ServerKey {
