@@ -962,6 +962,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner's bug: after a click on a tab's ×, Browse showed "No file open" instead of the tab before it; ⌘W worked. The click on the × also reached the tab under it, whose click made the closed tab's index active again: past the end after the last tab closed, and the wrong tab after another tab closed. The × now stops the click, as the Projects bar's × does. No unit test: RAD has no GPUI event tests. The owner checked it in the app: manual check #110 passed.
 
+## Tab keys in Browse (2026-12-02)
+
+- The owner's request: ⌥1–⌥9 switch Browse's editor tabs, and ⌥[ and ⌥] go to the tab before and after. New action `SelectTab { number }` in Browse's key context, like the Terminal view's ⌥1–⌥9 for sessions; ⌥9 with fewer tabs does nothing. A click on a tab and the keys share `activate_tab`.
+- ⌥[ and ⌥] (with Navigate → Previous Tab and Next Tab) did nothing on the owner's Mac, although the keymap test matched them; the owner dropped them, and they are removed.
+- A tab that shows a picture or a message (a binary file, Loading…) does not draw the editor, so the focus that Browse gave the editor was outside the drawn view and Browse's keys did nothing there (the owner saw ⌥1–⌥9 fail). The picture and the message now take the editor's focus.
+- ⌥1–⌥9 work in the code editor (key context `Input mode=editor`) and in the rest of Browse, but not in a search field (a plain `Input`): there a `NoAction` binding lets them type, because some keyboard layouts type [ ] { } | with ⌥ and a digit.
+- Tests: `a_tab_key_picks_the_tab_of_its_number`, and `each_shortcut_reaches_its_action` checks ⌥1–⌥9 in the editor, the file tree, a search field, the Terminal view and Review (failed first). The owner checked ⌥1–⌥9 in the app (manual check #111).
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

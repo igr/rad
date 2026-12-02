@@ -32,7 +32,8 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    ReimportProject, RestartLanguageServer, RunInTerminal, ShowLanguageLog, ToggleOutline,
+    ReimportProject, RestartLanguageServer, RunInTerminal, SelectTab, ShowLanguageLog,
+    ToggleOutline,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -756,6 +757,35 @@ impl BrowseView {
         }
     }
 
+    /// Shows tab `ix` of `project` (a click on the tab, ⌥1–⌥9).
+    fn activate_tab(
+        &mut self,
+        project: ProjectId,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = self.projects.get_mut(&project) {
+            p.active = Some(ix);
+            p.nav_generation += 1;
+        }
+        self.save_ui(cx);
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
+    /// ⌥1–⌥9: shows tab `number` of the selected project, counted from 1.
+    fn select_numbered_tab(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(ix) = self
+            .projects
+            .get(&id)
+            .and_then(|p| numbered_tab(number, p.tabs.len()))
+        {
+            self.activate_tab(id, ix, window, cx);
+        }
+    }
+
     /// Closes the active editor tab of the selected project.
     pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
@@ -1297,7 +1327,7 @@ const CHECKER_SIDE: f32 = 10.;
 
 /// A picture in the editor area: made smaller to fit, never larger, and centered, on a light
 /// checkerboard that shows its transparent parts in both themes.
-fn picture_view(path: &Path, cx: &App) -> AnyElement {
+fn picture_view(path: &Path, focus: &FocusHandle, cx: &App) -> AnyElement {
     let resource = Resource::Path(Arc::from(path));
     let muted = cx.theme().muted_foreground;
     let note = move |text: &'static str| {
@@ -1310,6 +1340,7 @@ fn picture_view(path: &Path, cx: &App) -> AnyElement {
             .into_any_element()
     };
     div()
+        .track_focus(focus)
         .flex_1()
         .min_h_0()
         .p_4()
@@ -1348,6 +1379,11 @@ fn picture_view(path: &Path, cx: &App) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// Tab `number` (⌥1–⌥9), counted from 1, if that many tabs are open.
+fn numbered_tab(number: usize, count: usize) -> Option<usize> {
+    number.checked_sub(1).filter(|ix| *ix < count)
 }
 
 /// Whether opening at `reveal` points into the text (a search match, a line, a definition), so an
@@ -1746,13 +1782,7 @@ impl BrowseView {
                             .build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(p) = this.projects.get_mut(&id) {
-                            p.active = Some(ix);
-                            p.nav_generation += 1;
-                        }
-                        this.save_ui(cx);
-                        this.focus_main(window, cx);
-                        cx.notify();
+                        this.activate_tab(id, ix, window, cx);
                     }))
                     .child(
                         Label::new(title)
@@ -1837,6 +1867,9 @@ impl BrowseView {
         };
         let entry = self.docs.get(&tab.uri);
         let message = entry.and_then(|e| e.content.describe());
+        // A picture or a message stands in for the editor, so it takes the editor's focus: Browse's
+        // keys keep working, and ⌥1–⌥9 can leave the tab.
+        let focus = tab.editor.read(cx).focus_handle(cx);
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
         let picture = match (&tab.uri, entry) {
             (DocUri::File(path), Some(e))
@@ -1995,11 +2028,14 @@ impl BrowseView {
                 }),
         );
         if let Some(path) = picture {
-            return col.child(picture_view(&path, cx)).into_any_element();
+            return col
+                .child(picture_view(&path, &focus, cx))
+                .into_any_element();
         }
         col = match message {
             Some(m) => col.child(
                 v_flex()
+                    .track_focus(&focus)
                     .flex_1()
                     .items_center()
                     .justify_center()
@@ -2639,6 +2675,9 @@ impl Render for BrowseView {
                 this.request_nav(NavKind::References, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
+            .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
+                this.select_numbered_tab(a.number, window, cx)
+            }))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
                     .update(cx, |l, cx| l.restart_for_project(id, cx));
@@ -2663,14 +2702,22 @@ mod tests {
     use super::tree::{Entry, Row};
     use super::{
         DocUri, NavReplyAction, Reveal, RowIcon, checker_squares, copy_reference,
-        is_definition_click, language_label, nav_reply_action, released_uris, result_row_height,
-        reveals_text, saved_active, tree_row_icons,
+        is_definition_click, language_label, nav_reply_action, numbered_tab, released_uris,
+        result_row_height, reveals_text, saved_active, tree_row_icons,
     };
     use crate::language::LanguageStatus;
     use crate::language::position::PositionEncoding;
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
     use gpui_kit::{Bounds, Modifiers, MouseButton, point, px, size};
     use std::path::PathBuf;
+
+    #[test]
+    fn a_tab_key_picks_the_tab_of_its_number() {
+        assert_eq!(numbered_tab(1, 3), Some(0));
+        assert_eq!(numbered_tab(3, 3), Some(2));
+        assert_eq!(numbered_tab(4, 3), None);
+        assert_eq!(numbered_tab(0, 3), None);
+    }
 
     #[test]
     fn the_checkerboard_has_every_other_square_cut_to_the_picture() {

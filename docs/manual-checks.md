@@ -340,6 +340,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 110 | In Browse, open three files; with the last tab active, click its ×; then make the last tab active and click the × of the first tab | The first click shows the tab before it, not "No file open"; the second closes the first tab and the active tab stays the same | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## Tab keys in Browse (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 111 | In Browse, open four files, the first a picture; press ⌥1, ⌥3 and ⌥9 with the editor focused; show the picture tab and press ⌥2; click the file tree and press ⌥4; open Find in Project and press ⌥1 in its field | ⌥1 and ⌥3 show the first and third tab, ⌥9 does nothing; ⌥2 leaves the picture tab; ⌥4 works from the file tree; in the search field ⌥1 types its character (¡ on a US keyboard) and the tab stays | **Passed** for the tabs (2026-12-02, `dist/RAD.app`, looked at by the owner); the search field not checked |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

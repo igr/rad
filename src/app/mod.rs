@@ -81,6 +81,13 @@ pub struct SelectSession {
     pub number: usize,
 }
 
+/// Browse: select editor tab `number`, counted from 1 (⌥1–⌥9).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct SelectTab {
+    pub number: usize,
+}
+
 /// Starts `command` in a new Terminal session of the selected project and shows the Terminal
 /// view.
 #[derive(Clone, PartialEq, Action)]
@@ -151,6 +158,18 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     bindings.extend(numbers.into_iter().zip(1..).map(|(key, number)| {
         KeyBinding::new(key, SelectSession { number }, Some(TERMINAL_VIEW_CONTEXT))
     }));
+    // Browse's editor tabs: ⌥1–⌥9; in the code editor too, but not in a search field, where some
+    // keyboard layouts type [ ] { } | with them. The code editor's binding comes after the search
+    // field's, so it wins there.
+    let search_field = Some("RadBrowse > Input");
+    let code_editor = Some("RadBrowse > Input && mode == editor");
+    for (key, number) in numbers.into_iter().zip(1..) {
+        bindings.extend([
+            KeyBinding::new(key, SelectTab { number }, Some(BROWSE_CONTEXT)),
+            KeyBinding::new(key, NoAction, search_field),
+            KeyBinding::new(key, SelectTab { number }, code_editor),
+        ]);
+    }
     bindings
 }
 
@@ -401,7 +420,9 @@ mod tests {
         let does = |key: &'static str, names: &[&str], action: &dyn Action| {
             found(key, names).is_some_and(|a| a.partial_eq(action))
         };
-        let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"];
+        // The code editor; a search field in Browse is a plain "Input".
+        let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input mode=editor"];
+        let search_field = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input"];
         let terminal = [
             "Root",
             WINDOW_CONTEXT,
@@ -438,7 +459,8 @@ mod tests {
         assert!(does("cmd-t", &terminal, &NewShell));
         assert!(does("cmd-t", &terminal_view, &NewShell));
         assert!(does("cmd-t", &review, &ToggleTree));
-        // ⌥1–⌥9: a session of the list, in the Terminal view only.
+        // ⌥1–⌥9: a session of the list in the Terminal view, an editor tab in Browse.
+        let browse_view = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT];
         let numbers = [
             "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
         ];
@@ -449,16 +471,21 @@ mod tests {
                     "{key} in {names:?}"
                 );
             }
+            for names in [&editor[..], &browse_view[..]] {
+                assert!(
+                    does(key, names, &SelectTab { number }),
+                    "{key} in {names:?}"
+                );
+            }
+            assert!(found(key, &review).is_none(), "{key} is not for Review");
+            // Some keyboard layouts type [ ] { } | with ⌥ and a digit.
             assert!(
-                found(key, &editor).is_none(),
-                "{key} is for the Terminal view"
-            );
-            assert!(
-                found(key, &review).is_none(),
-                "{key} is for the Terminal view"
+                found(key, &search_field).is_none(),
+                "{key} must type in a search field"
             );
         }
         assert!(found("alt-0", &terminal).is_none());
+        assert!(found("alt-0", &editor).is_none());
         let browse: [(&'static str, &dyn Action); 8] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-k", &QuickOpen),
