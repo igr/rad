@@ -137,7 +137,7 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
 .card.browse { --accent: var(--pink); }
 .card.review { --accent: var(--orange); }
 .card.terminal { --accent: var(--teal); }
-.more { margin-top: 20px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.more { margin-top: 20px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
 .more div { padding: 4px 6px; }
 .more h4 { margin: 0 0 4px; font-size: 17px; }
 .more p { margin: 0; color: var(--muted); font-size: 15px; }
@@ -149,12 +149,16 @@ kbd {
 footer { padding: 40px 0 56px; text-align: center; color: var(--muted); font-size: 15px; }
 footer a { color: var(--text); }
 
+@media (max-width: 1000px) {
+  .more { grid-template-columns: repeat(2, 1fr); }
+}
 @media (max-width: 860px) {
-  .features, .more { grid-template-columns: 1fr; }
+  .features { grid-template-columns: 1fr; }
   nav .links { gap: 14px; }
 }
 @media (max-width: 560px) {
   .wrap { padding: 0 16px; }
+  .more { grid-template-columns: 1fr; }
   .install { padding: 18px; }
   .command { font-size: 14px; padding: 12px; }
   .command .prompt { display: none; }
@@ -188,7 +192,7 @@ footer a { color: var(--text); }
   </header>
 
   <section id="previews">
-    <h2>One window, three views</h2>
+    <h2>Three views in every window</h2>
     <p class="sub">Switch with <kbd>⌘1</kbd> <kbd>⌘2</kbd> <kbd>⌘3</kbd>. Light and dark themes.</p>
     <div class="tabs" role="tablist" hidden>
       <button class="tab" role="tab" data-view="browse" aria-selected="true">Browse</button>
@@ -249,6 +253,7 @@ footer a { color: var(--text); }
           <li>Highlighting and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
           <li>Go to Definition <kbd>⌘B</kbd> and Find References <kbd>⌘U</kbd> for Java and Kotlin, with Back and Forward</li>
           <li>Copy Reference <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
+          <li>A ▶︎ beside each <code>justfile</code> recipe runs it in a terminal</li>
         </ul>
       </div>
       <div class="card terminal">
@@ -256,7 +261,7 @@ footer a { color: var(--text); }
         <p class="what">Ask the agents</p>
         <ul>
           <li>Real terminal sessions (Ghostty) for each project, in your login shell</li>
-          <li>Start Claude or Codex with one click, or resume one of their last five sessions; add your own commands</li>
+          <li>Start Claude or Codex with one click, or resume one of their past sessions; add your own commands</li>
           <li>Sessions keep running while you browse and review</li>
           <li>Switch sessions with <kbd>⌥1</kbd>–<kbd>⌥9</kbd></li>
         </ul>
@@ -277,6 +282,10 @@ footer a { color: var(--text); }
       <div>
         <h4>Projects bar</h4>
         <p>Your projects in groups; open ones show their branch and running terminals.</p>
+      </div>
+      <div>
+        <h4>Several windows</h4>
+        <p><kbd>⌘N</kbd> opens another window with its own projects and terminals; every window comes back at the next start.</p>
       </div>
       <div>
         <h4>Themes</h4>
