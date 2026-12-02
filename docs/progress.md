@@ -900,6 +900,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - Group rows in the Projects bar show Lucide `layers` (stacked sheets) in place of `archive` (a storage box), the owner's pick from eight Lucide icons. `archive` left RAD's icon list; `layers` was already in it.
 
+## Language messages only in Browse's bottom bar (2026-12-02)
+
+- The owner's request: while a language server starts, its messages show only in the bottom bar, where its state is. The title bar showed the message of any starting or failed server of the window's open projects (`status_summary`); that text and `status_summary` are gone.
+- Browse's bottom bar shows the server and its message while it starts, for example "Java (JDT LS) importing: Maven 40%" (before: one word, "importing…"), and "failed: <error>" once it failed. A long message ends in "…"; Settings…, Restart and Copy Reference keep their width.
+- Test: `the_language_text_is_the_server_and_its_messages` (failed first for the import message). The owner looked at it in the app: manual check #100 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

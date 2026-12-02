@@ -405,19 +405,6 @@ impl LanguageManager {
         self.log_dir.clone()
     }
 
-    /// The status of a starting or failed server that serves one of `roots`.
-    pub fn status_summary(&self, roots: &[PathBuf]) -> Option<String> {
-        let serves = |s: &&Server| roots.iter().any(|r| serves_project(&s.key.build.root, r));
-        self.servers
-            .values()
-            .filter(serves)
-            .find_map(|s| match s.status() {
-                LanguageStatus::Starting(m) => Some(format!("{}: {m}", s.key.backend.name())),
-                LanguageStatus::Failed(e) => Some(format!("{}: failed: {e}", s.key.backend.name())),
-                _ => None,
-            })
-    }
-
     /// The server key for a document opened in `project`.
     fn key_for(
         &self,

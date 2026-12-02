@@ -182,17 +182,6 @@ impl BrowseView {
         self.loading.clear();
     }
 
-    /// A starting or failed language server of this window's open projects.
-    pub fn status_summary(&self, cx: &App) -> Option<String> {
-        let roots: Vec<PathBuf> = self
-            .session
-            .read(cx)
-            .open_projects(cx)
-            .map(|p| p.root.clone())
-            .collect();
-        self.language.read(cx).status_summary(&roots)
-    }
-
     /// Turns compact folder rows on or off in every project's file tree.
     pub fn set_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
         for p in self.projects.values_mut() {
@@ -1881,34 +1870,45 @@ impl BrowseView {
             crate::app::layout::bottom_bar(cx)
                 .px_2()
                 .children(server.and_then(|server| render_language_status(&lang, server, cx)))
+                // A long message shortens itself; the buttons keep their width.
                 .when(failed, |bar| {
                     bar.child(
-                        Button::new("language-settings")
-                            .small()
-                            .label("Settings…")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(crate::app::OpenLanguageSettings), cx)
-                            }),
-                    )
-                    .child(
-                        Button::new("language-restart")
-                            .small()
-                            .label("Restart")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(RestartLanguageServer), cx)
-                            }),
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .child(
+                                Button::new("language-settings")
+                                    .small()
+                                    .label("Settings…")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(
+                                            Box::new(crate::app::OpenLanguageSettings),
+                                            cx,
+                                        )
+                                    }),
+                            )
+                            .child(
+                                Button::new("language-restart")
+                                    .small()
+                                    .label("Restart")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(RestartLanguageServer), cx)
+                                    }),
+                            ),
                     )
                 })
                 .child(div().flex_1())
                 .when_some(reference, |bar, reference| {
                     bar.child(
-                        Clipboard::new("copy-reference")
-                            .small()
-                            .label("Copy Reference")
-                            .tooltip(format!(
-                                "Copy {reference}: the path and the selected lines, for a terminal or an AI prompt"
-                            ))
-                            .value(reference),
+                        div().flex_none().child(
+                            Clipboard::new("copy-reference")
+                                .small()
+                                .label("Copy Reference")
+                                .tooltip(format!(
+                                    "Copy {reference}: the path and the selected lines, for a terminal or an AI prompt"
+                                ))
+                                .value(reference),
+                        ),
                     )
                 }),
         )
@@ -2174,16 +2174,24 @@ fn render_language_status(status: &LanguageStatus, server: &str, cx: &App) -> Op
 }
 
 /// The bottom bar's language text, "<server> <state>", and its tooltip, the whole message.
-/// `None` for a file without a language server.
+/// While the server starts, the state is its message (an import's progress); once it failed,
+/// the error. `None` for a file without a language server.
 fn language_label(status: &LanguageStatus, server: &str) -> Option<(String, String)> {
     let (state, message) = match status {
         LanguageStatus::NotApplicable => return None,
-        LanguageStatus::NotStarted => ("idle", "Language service: idle".to_string()),
-        LanguageStatus::Starting(m) if m.contains("importing") => ("importing…", m.clone()),
-        LanguageStatus::Starting(m) => ("starting…", m.clone()),
-        LanguageStatus::Ready(r) => ("ready", format!("{r}: ready")),
-        LanguageStatus::Failed(e) => ("failed", format!("Language service failed: {e}")),
-        LanguageStatus::Unavailable(e) => ("unavailable", e.clone()),
+        LanguageStatus::NotStarted => ("idle".to_string(), "Language service: idle".to_string()),
+        LanguageStatus::Starting(m) => (
+            m.strip_prefix(server)
+                .map_or(m.as_str(), str::trim_start)
+                .to_string(),
+            m.clone(),
+        ),
+        LanguageStatus::Ready(r) => ("ready".to_string(), format!("{r}: ready")),
+        LanguageStatus::Failed(e) => (
+            format!("failed: {e}"),
+            format!("Language service failed: {e}"),
+        ),
+        LanguageStatus::Unavailable(e) => ("unavailable".to_string(), e.clone()),
     };
     Some((format!("{server} {state}"), message))
 }
@@ -2413,7 +2421,7 @@ mod tests {
     }
 
     #[test]
-    fn the_language_text_is_the_server_and_one_word() {
+    fn the_language_text_is_the_server_and_its_messages() {
         let text = |s: LanguageStatus| language_label(&s, "Java (JDT LS)").map(|(t, _)| t);
         assert_eq!(text(LanguageStatus::NotApplicable), None);
         let cases = [
@@ -2424,7 +2432,11 @@ mod tests {
             ),
             (
                 LanguageStatus::Starting("Java (JDT LS) importing: Maven 40%".into()),
-                "Java (JDT LS) importing…",
+                "Java (JDT LS) importing: Maven 40%",
+            ),
+            (
+                LanguageStatus::Starting("waiting for the shell environment…".into()),
+                "Java (JDT LS) waiting for the shell environment…",
             ),
             (
                 LanguageStatus::Ready("Java (JDT LS) · Maven".into()),
@@ -2432,7 +2444,7 @@ mod tests {
             ),
             (
                 LanguageStatus::Failed("exit 1".into()),
-                "Java (JDT LS) failed",
+                "Java (JDT LS) failed: exit 1",
             ),
             (
                 LanguageStatus::Unavailable("Snapshot: no semantic navigation".into()),

@@ -274,6 +274,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 99 | In a shell run `echo https://github.com/igr/rad`; hold ⌘ and point at the link, then ⌘-click it; ⌘-click a link in Claude's or Codex's output | Holding ⌘ underlines the link; the click opens it in the default browser; a plain click does not open it | **Passed** (2026-12-02, `dist/RAD.app`, the owner: the ⌘-click opened the link) |
 
+## Language messages in Browse's bottom bar (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 100 | Start RAD with a Java project whose JDT LS is not running; open a Java file in Browse and watch JDT LS start; then switch to Review | While JDT LS starts, the title bar shows no language text; Browse's bottom bar shows "Java (JDT LS) starting…", then its import messages (such as "Java (JDT LS) importing: …"), then "Java (JDT LS) ready"; a long message ends in "…" and Copy Reference stays in place | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

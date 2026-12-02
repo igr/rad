@@ -730,7 +730,6 @@ impl RadWindow {
                 .when(view != kind, |b| b.ghost())
                 .on_click(cx.listener(move |this, _, window, cx| this.apply_view(kind, window, cx)))
         };
-        let status = self.browse.read(cx).status_summary(cx);
         let projects_shown = ws.ui(cx).sidebar_visible;
         TitleBar::new().child(
             h_flex()
@@ -802,13 +801,6 @@ impl RadWindow {
                         .into_any_element(),
                 })
                 .child(div().flex_1())
-                .when_some(status, |h, s| {
-                    h.child(
-                        Label::new(s)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                })
                 .child(
                     Button::new("refresh")
                         .with_size(TITLE_ICON_BUTTON)
