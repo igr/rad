@@ -280,6 +280,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 100 | Start RAD with a Java project whose JDT LS is not running; open a Java file in Browse and watch JDT LS start; then switch to Review | While JDT LS starts, the title bar shows no language text; Browse's bottom bar shows "Java (JDT LS) starting…", then its import messages (such as "Java (JDT LS) importing: …"), then "Java (JDT LS) ready"; a long message ends in "…" and Copy Reference stays in place | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## ⌘-click goes to the definition (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 101 | With JDT LS ready, ⌘-click a type name in a Java file; press ⌘[; ⌘-click a method call; ⌘-drag over some text; click a name without ⌘; ⌘-click a word in a Markdown file | The first ⌘-click opens the type's definition (several definitions: the list under the editor); ⌘[ goes back; the method call opens its method; the ⌘-drag only selects; a plain click only moves the text cursor; the Markdown ⌘-click only moves the text cursor | **Passed** (2026-12-02, `dist/RAD.app`, the owner: the ⌘-click went to the definition) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

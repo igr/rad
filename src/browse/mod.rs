@@ -972,6 +972,17 @@ impl BrowseView {
         Some((id, tab.uri.clone(), text, offset, p.nav_generation))
     }
 
+    /// A ⌘-click in the editor goes to the definition of the name under it. A ⌘-drag that
+    /// selected text does not.
+    fn definition_click(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let at_cursor = self
+            .active_tab(cx)
+            .is_some_and(|t| t.editor.read(cx).selected_range().is_empty());
+        if is_definition_click(ev.button, ev.modifiers, ev.click_count) && at_cursor {
+            self.request_nav(NavKind::Definitions, window, cx);
+        }
+    }
+
     fn request_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
         let Some((project, uri, text, offset, generation)) = self.cursor_request(cx) else {
             return;
@@ -1850,6 +1861,18 @@ impl BrowseView {
                         }
                     })
                     .size_full();
+                // A ⌘-click: on mouse down the editor puts the text cursor at the click; on mouse
+                // up RAD goes to the definition from there, as ⌘B does.
+                let editor = div()
+                    .size_full()
+                    .when(Backend::for_uri(&tab.uri).is_some(), |d| {
+                        d.capture_any_mouse_up(cx.listener(
+                            |this, ev: &MouseUpEvent, window, cx| {
+                                this.definition_click(ev, window, cx)
+                            },
+                        ))
+                    })
+                    .child(editor);
                 let container = div().flex_1().min_h_0();
                 col.child(match run_target {
                     Some((root, path)) => container
@@ -2173,6 +2196,15 @@ fn render_language_status(status: &LanguageStatus, server: &str, cx: &App) -> Op
     )
 }
 
+/// Whether a click in the editor goes to the definition of the name under it: one click of the
+/// left button with ⌘ and no other modifier (⌥ and ⇧ clicks add cursors or extend the selection).
+fn is_definition_click(button: MouseButton, modifiers: Modifiers, click_count: usize) -> bool {
+    button == MouseButton::Left
+        && click_count == 1
+        && modifiers.platform
+        && !(modifiers.alt || modifiers.shift || modifiers.control || modifiers.function)
+}
+
 /// The bottom bar's language text, "<server> <state>", and its tooltip, the whole message.
 /// While the server starts, the state is its message (an import's progress); once it failed,
 /// the error. `None` for a file without a language server.
@@ -2399,13 +2431,39 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, RowIcon, copy_reference, language_label, nav_reply_action,
-        released_uris, result_row_height, saved_active, tree_row_icons,
+        DocUri, NavReplyAction, RowIcon, copy_reference, is_definition_click, language_label,
+        nav_reply_action, released_uris, result_row_height, saved_active, tree_row_icons,
     };
     use crate::language::LanguageStatus;
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
-    use gpui_kit::px;
+    use gpui_kit::{Modifiers, MouseButton, px};
     use std::path::PathBuf;
+
+    #[test]
+    fn only_one_command_click_goes_to_the_definition() {
+        let cmd = Modifiers {
+            platform: true,
+            ..Default::default()
+        };
+        assert!(is_definition_click(MouseButton::Left, cmd, 1));
+        assert!(!is_definition_click(
+            MouseButton::Left,
+            Modifiers::default(),
+            1
+        ));
+        assert!(!is_definition_click(MouseButton::Right, cmd, 1));
+        assert!(!is_definition_click(MouseButton::Left, cmd, 2));
+        for other in [
+            Modifiers { alt: true, ..cmd },
+            Modifiers { shift: true, ..cmd },
+            Modifiers {
+                control: true,
+                ..cmd
+            },
+        ] {
+            assert!(!is_definition_click(MouseButton::Left, other, 1));
+        }
+    }
 
     fn file(name: &str) -> Row {
         Row {

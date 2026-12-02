@@ -906,6 +906,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Browse's bottom bar shows the server and its message while it starts, for example "Java (JDT LS) importing: Maven 40%" (before: one word, "importing…"), and "failed: <error>" once it failed. A long message ends in "…"; Settings…, Restart and Copy Reference keep their width.
 - Test: `the_language_text_is_the_server_and_its_messages` (failed first for the import message). The owner looked at it in the app: manual check #100 passed.
 
+## ⌘-click goes to the definition (2026-12-02)
+
+- The owner's request, as in IntelliJ: a ⌘-click on a name in Browse's editor goes to its definition, like ⌘B. On mouse down the editor puts the text cursor at the click; a capture-phase mouse-up listener around the editor then runs Go to Definition from there (`definition_click`). Only for Java and Kotlin files, only for one left click with ⌘ alone (`is_definition_click`: ⌥ and ⇧ clicks keep adding cursors and extending the selection), and not after a ⌘-drag that selected text.
+- The UI kit's editor has its own ⌘-click through an LSP `DefinitionProvider`, with an underline on ⌘-hover; RAD's navigation does not go through that interface, so it is not used.
+- Test: `only_one_command_click_goes_to_the_definition` (failed first). The owner checked it in the app: manual check #101 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
