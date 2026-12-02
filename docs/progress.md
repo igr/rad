@@ -942,6 +942,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner's request: a long path in Review lost its file name, because labels cut text at the end. The file rows of the change list and the header above the diff now cut on the left (`text_ellipsis_start`, which the GPUI build has), so the end of the path, the file name, stays in sight. No unit test: only the label's text overflow changed. The owner looked at it in the app: manual check #106 passed.
 
+## Review's changes as a tree (2026-12-02)
+
+- The owner's request: the change list as a tree, like Browse's, without file icons, with the status letters and colors it has. Each category (Staged, Unstaged, Untracked, Conflicted, the branch's and a commit's changes) lists its changes under folder rows: folders first, then files, each by name (`change_tree`, tested on paths). With Browse's Compact Folders setting, a chain of single folders shares one row (`main/java/com/x`). A file row shows the status letter and the file name; a renamed file shows its old path → its new name.
+- A folder row has a chevron and, in a checkable category, a checkbox for all its files (checked, unchecked or partly, like the category's). A click on the row collapses or expands it; the collapsed folders live in memory per worktree and category. The folder and file names are cut on the left.
+- Tests: `changes_show_as_a_tree_with_compact_folders`, `without_compact_folders_each_folder_has_its_row`, `a_collapsed_folder_hides_what_is_under_it` (failed first). The owner looked at it in the app: manual check #107 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

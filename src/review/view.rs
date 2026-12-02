@@ -1,7 +1,7 @@
 //! Review: staged, unstaged, untracked and conflicted changes grouped by worktree, and Stage and
 //! Commit of the files the owner checks.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -276,6 +276,102 @@ pub struct ReviewSelection {
 /// Rows shown per category before a "more" note (keeps huge untracked trees usable).
 const MAX_ROWS_PER_CATEGORY: usize = 2000;
 
+/// A row of a category's tree of changes.
+#[derive(Clone, Debug, PartialEq)]
+enum TreeItem {
+    /// A folder: its path from the worktree, the name its row shows (with Compact Folders, a
+    /// chain of single folders), its depth, and the indexes of the changes under it.
+    Folder {
+        path: String,
+        name: String,
+        depth: usize,
+        changes: Vec<usize>,
+    },
+    /// The change at `index` of the list.
+    Change { index: usize, depth: usize },
+}
+
+/// The left padding of a tree row at `depth`.
+fn tree_indent(depth: usize) -> Pixels {
+    px(16. + 14. * depth as f32)
+}
+
+/// `paths` (a change's index and its path) as a tree: folders first, then files, each by name.
+/// With `compact`, a folder whose only child is a folder shares its row, as in Browse. What is
+/// under a collapsed folder is left out.
+fn change_tree(
+    paths: &[(usize, String)],
+    compact: bool,
+    collapsed: &dyn Fn(&str) -> bool,
+) -> Vec<TreeItem> {
+    #[derive(Default)]
+    struct Dir<'a> {
+        dirs: std::collections::BTreeMap<&'a str, Dir<'a>>,
+        files: Vec<(&'a str, usize)>,
+    }
+    fn under(dir: &Dir, out: &mut Vec<usize>) {
+        for sub in dir.dirs.values() {
+            under(sub, out);
+        }
+        out.extend(dir.files.iter().map(|&(_, index)| index));
+    }
+    fn by_name<T>(items: &mut [(&str, T)]) {
+        items.sort_by(|a, b| (a.0.to_lowercase(), a.0).cmp(&(b.0.to_lowercase(), b.0)));
+    }
+    fn emit(
+        dir: &Dir,
+        prefix: &str,
+        depth: usize,
+        compact: bool,
+        collapsed: &dyn Fn(&str) -> bool,
+        out: &mut Vec<TreeItem>,
+    ) {
+        let mut dirs: Vec<(&str, &Dir)> = dir.dirs.iter().map(|(n, d)| (*n, d)).collect();
+        by_name(&mut dirs);
+        for (name, mut sub) in dirs {
+            let mut name = name.to_string();
+            while compact && sub.files.is_empty() && sub.dirs.len() == 1 {
+                let (child, next) = sub.dirs.iter().next().expect("one folder");
+                name = format!("{name}/{child}");
+                sub = next;
+            }
+            let path = format!("{prefix}{name}");
+            let mut changes = Vec::new();
+            under(sub, &mut changes);
+            changes.sort_unstable();
+            let open = !collapsed(&path);
+            out.push(TreeItem::Folder {
+                path: path.clone(),
+                name,
+                depth,
+                changes,
+            });
+            if open {
+                emit(sub, &format!("{path}/"), depth + 1, compact, collapsed, out);
+            }
+        }
+        let mut files = dir.files.clone();
+        by_name(&mut files);
+        out.extend(
+            files
+                .into_iter()
+                .map(|(_, index)| TreeItem::Change { index, depth }),
+        );
+    }
+    let mut root = Dir::default();
+    for (index, path) in paths {
+        let (folders, file) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+        let mut dir = &mut root;
+        for part in folders.split('/').filter(|p| !p.is_empty()) {
+            dir = dir.dirs.entry(part).or_default();
+        }
+        dir.files.push((file, *index));
+    }
+    let mut out = Vec::new();
+    emit(&root, "", 0, compact, collapsed, &mut out);
+    out
+}
+
 #[derive(Clone, Copy)]
 enum Tone {
     Muted,
@@ -303,11 +399,25 @@ enum Row {
         /// The checkbox of a checkable category: all checked, and some checked.
         check: Option<(bool, bool)>,
     },
-    /// The change at `index` in `list`.
+    /// A folder of a category's tree (`TreeItem::Folder`); a click collapses or expands it.
+    Folder {
+        worktree: PathBuf,
+        category: Category,
+        path: String,
+        name: String,
+        depth: usize,
+        collapsed: bool,
+        /// The checkbox of a checkable category: all its files checked, and some checked.
+        check: Option<(bool, bool)>,
+        /// The files under the folder, at any depth.
+        files: Vec<GitPath>,
+    },
+    /// The change at `index` in `list`, at `depth` in its category's tree.
     Change {
         worktree: PathBuf,
         list: Arc<[Change]>,
         index: usize,
+        depth: usize,
         selected: bool,
         checked: Option<bool>,
     },
@@ -419,6 +529,8 @@ pub struct ReviewView {
     picked: Option<DiffLineRange>,
     focus: FocusHandle,
     checks: Checks,
+    /// Folders of the change trees that are collapsed, by worktree, category and folder path.
+    collapsed: HashSet<(PathBuf, Category, String)>,
     /// The commit message per worktree, in memory only.
     messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
     /// The worktree that Stage or Commit runs on, and the button text meanwhile.
@@ -490,6 +602,7 @@ impl ReviewView {
             shown_patch: None,
             focus: cx.focus_handle(),
             checks: Checks::default(),
+            collapsed: HashSet::new(),
             messages: HashMap::new(),
             writing: None,
             results: HashMap::new(),
@@ -1339,6 +1452,14 @@ impl ReviewView {
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
     }
 
+    /// Collapses or expands a folder of a category's tree.
+    fn toggle_folder(&mut self, worktree: PathBuf, category: Category, path: String) {
+        let key = (worktree, category, path);
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+    }
+
     /// Checks or unchecks every listed file of `category`.
     fn check_category(&mut self, worktree: &std::path::Path, category: Category, on: bool) {
         let Some(list) = self
@@ -1357,12 +1478,14 @@ impl ReviewView {
         self.checks.set_all(worktree, &paths, on);
     }
 
+    /// The rows of one category: its header, then its changes as a tree of folders.
     fn push_category(
         &self,
         rows: &mut Vec<Row>,
         root: &std::path::Path,
         category: Category,
         list: &Arc<[Change]>,
+        compact: bool,
     ) {
         let items: Vec<usize> = (0..list.len())
             .filter(|&i| list[i].category == category)
@@ -1381,19 +1504,52 @@ impl ReviewView {
             worktree: root.to_path_buf(),
             check,
         });
-        for &index in items.iter().take(MAX_ROWS_PER_CATEGORY) {
-            let change = &list[index];
-            // A row's own category: branch lists also hold Untracked rows.
-            let selected = self.selection.as_ref().is_some_and(|s| {
-                s.worktree == root && s.category == change.category && s.path == change.path
-            });
-            rows.push(Row::Change {
-                worktree: root.to_path_buf(),
-                list: list.clone(),
-                index,
-                selected,
-                checked: can_check.then(|| self.checks.is_checked(root, &change.path)),
-            });
+        let paths: Vec<(usize, String)> = items
+            .iter()
+            .take(MAX_ROWS_PER_CATEGORY)
+            .map(|&i| (i, list[i].path.display()))
+            .collect();
+        let collapsed = |path: &str| {
+            self.collapsed
+                .contains(&(root.to_path_buf(), category, path.to_string()))
+        };
+        for item in change_tree(&paths, compact, &collapsed) {
+            match item {
+                TreeItem::Folder {
+                    path,
+                    name,
+                    depth,
+                    changes,
+                } => {
+                    let files: Vec<GitPath> =
+                        changes.iter().map(|&i| list[i].path.clone()).collect();
+                    rows.push(Row::Folder {
+                        worktree: root.to_path_buf(),
+                        category,
+                        collapsed: collapsed(&path),
+                        check: can_check.then(|| self.checks.state(root, files.iter())),
+                        path,
+                        name,
+                        depth,
+                        files,
+                    });
+                }
+                TreeItem::Change { index, depth } => {
+                    let change = &list[index];
+                    // A row's own category: branch lists also hold Untracked rows.
+                    let selected = self.selection.as_ref().is_some_and(|s| {
+                        s.worktree == root && s.category == change.category && s.path == change.path
+                    });
+                    rows.push(Row::Change {
+                        worktree: root.to_path_buf(),
+                        list: list.clone(),
+                        index,
+                        depth,
+                        selected,
+                        checked: can_check.then(|| self.checks.is_checked(root, &change.path)),
+                    });
+                }
+            }
         }
         if items.len() > MAX_ROWS_PER_CATEGORY {
             let tool = if two_commits(category) {
@@ -1415,7 +1571,7 @@ impl ReviewView {
 
     /// The rows of Branch commits. The base and its button are in the top row; the list says only
     /// why there is nothing to compare.
-    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview) {
+    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview, compact: bool) {
         let note = |text: String, tone| Row::Note {
             text,
             tone,
@@ -1435,7 +1591,13 @@ impl ReviewView {
                         Tone::Muted,
                     ));
                 } else {
-                    self.push_category(rows, &w.info.root, Category::BranchCommits, &d.changes);
+                    self.push_category(
+                        rows,
+                        &w.info.root,
+                        Category::BranchCommits,
+                        &d.changes,
+                        compact,
+                    );
                 }
             }
         }
@@ -1445,6 +1607,8 @@ impl ReviewView {
     fn list_rows(&self, cx: &App) -> Vec<Row> {
         let ws = self.session.read(cx);
         let branch_mode = ws.ui(cx).review_mode == ReviewMode::BranchCommits;
+        // Chains of single folders share a row, as in Browse.
+        let compact = crate::config::compact_folders(cx);
         let selected = ws.selected_project(cx);
         let mut rows = Vec::new();
         let visible: Vec<&WorktreeReview> = self
@@ -1497,9 +1661,13 @@ impl ReviewView {
                     Load::Ready(ch) if ch.changes.is_empty() => {
                         rows.push(note("This commit changes no files.".into(), Tone::Muted))
                     }
-                    Load::Ready(ch) => {
-                        self.push_category(&mut rows, &w.info.root, Category::Commit, &ch.changes)
-                    }
+                    Load::Ready(ch) => self.push_category(
+                        &mut rows,
+                        &w.info.root,
+                        Category::Commit,
+                        &ch.changes,
+                        compact,
+                    ),
                 }
                 continue;
             }
@@ -1514,7 +1682,7 @@ impl ReviewView {
                     tone: Tone::Danger,
                     retry: Some(w.info.root.clone()),
                 }),
-                (Load::Ready(_), true) => self.push_branch(&mut rows, w),
+                (Load::Ready(_), true) => self.push_branch(&mut rows, w, compact),
                 (Load::Ready((_, list)), false) if list.is_empty() => rows.push(Row::Note {
                     text: "No local changes.".into(),
                     tone: Tone::Muted,
@@ -1527,7 +1695,7 @@ impl ReviewView {
                         Category::Unstaged,
                         Category::Untracked,
                     ] {
-                        self.push_category(&mut rows, &w.info.root, category, list);
+                        self.push_category(&mut rows, &w.info.root, category, list, compact);
                     }
                 }
             }
@@ -1946,17 +2114,81 @@ impl ReviewView {
                                 )
                                 .into_any_element()
                         }
+                        Row::Folder {
+                            worktree,
+                            category,
+                            path,
+                            name,
+                            depth,
+                            collapsed,
+                            check,
+                            files,
+                        } => {
+                            let toggle = (view.clone(), worktree.clone());
+                            base.pl(tree_indent(depth))
+                                .rounded(theme.radius)
+                                .hover(|d| d.bg(theme.accent.opacity(0.6)))
+                                .cursor_pointer()
+                                .when_some(check, |h, (all, some)| {
+                                    let view = view.clone();
+                                    h.child(
+                                        Checkbox::new(("check-folder", ix))
+                                            .checked(all)
+                                            .indeterminate(some && !all)
+                                            .on_click(move |on, _, cx| {
+                                                cx.stop_propagation();
+                                                let on = *on;
+                                                let _ = view.update(cx, |this, cx| {
+                                                    this.checks.set_all(&worktree, &files, on);
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
+                                .child(
+                                    Icon::new(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    Label::new(name)
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .text_ellipsis_start()
+                                        .flex_1()
+                                        .min_w(px(64.)),
+                                )
+                                .on_click(move |_, _, cx| {
+                                    let (view, worktree) = toggle.clone();
+                                    let path = path.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.toggle_folder(worktree, category, path);
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element()
+                        }
                         Row::Change {
                             worktree,
                             list,
                             index,
+                            depth,
                             selected,
                             checked,
                         } => {
                             let change = &list[index];
+                            // Its folder row holds the rest of the path.
+                            let path = change.path.display();
+                            let name = path.rsplit('/').next().unwrap_or(&path);
                             let label = match &change.orig_path {
-                                Some(o) => format!("{} → {}", o.display(), change.path.display()),
-                                None => change.path.display(),
+                                Some(o) => format!("{} → {name}", o.display()),
+                                None => name.to_string(),
                             };
                             let color = match change.kind {
                                 ChangeKind::Added | ChangeKind::Untracked => theme.success,
@@ -1966,7 +2198,7 @@ impl ReviewView {
                             };
                             let mode = change.mode_change.clone();
                             let letter = change.kind.letter();
-                            base.pl_4()
+                            base.pl(tree_indent(depth))
                                 .rounded(theme.radius)
                                 .when(selected, |d| d.bg(theme.accent))
                                 .hover(|d| d.bg(theme.accent.opacity(0.6)))
@@ -2564,6 +2796,84 @@ impl Render for ReviewView {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    /// The tree of four paths, one row per line: folders end with `/` and list their changes.
+    fn tree_rows(compact: bool, collapsed: &[&str]) -> Vec<String> {
+        let paths: Vec<(usize, String)> = [
+            "src/main/java/a/A.java",
+            "src/main/java/a/B.java",
+            "src/test/T.java",
+            "README.md",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (i, p.to_string()))
+        .collect();
+        change_tree(&paths, compact, &|p: &str| collapsed.contains(&p))
+            .into_iter()
+            .map(|item| match item {
+                TreeItem::Folder {
+                    name,
+                    depth,
+                    changes,
+                    ..
+                } => format!("{}{name}/ {changes:?}", "  ".repeat(depth)),
+                TreeItem::Change { index, depth } => {
+                    let name = paths[index].1.rsplit('/').next().unwrap();
+                    format!("{}{name}", "  ".repeat(depth))
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn changes_show_as_a_tree_with_compact_folders() {
+        assert_eq!(
+            tree_rows(true, &[]),
+            [
+                "src/ [0, 1, 2]",
+                "  main/java/a/ [0, 1]",
+                "    A.java",
+                "    B.java",
+                "  test/ [2]",
+                "    T.java",
+                "README.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn without_compact_folders_each_folder_has_its_row() {
+        assert_eq!(
+            tree_rows(false, &[]),
+            [
+                "src/ [0, 1, 2]",
+                "  main/ [0, 1]",
+                "    java/ [0, 1]",
+                "      a/ [0, 1]",
+                "        A.java",
+                "        B.java",
+                "  test/ [2]",
+                "    T.java",
+                "README.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_collapsed_folder_hides_what_is_under_it() {
+        assert_eq!(
+            tree_rows(true, &["src/main/java/a"]),
+            [
+                "src/ [0, 1, 2]",
+                "  main/java/a/ [0, 1]",
+                "  test/ [2]",
+                "    T.java",
+                "README.md",
+            ]
+        );
+        assert_eq!(tree_rows(true, &["src"]), ["src/ [0, 1, 2]", "README.md"]);
+    }
 
     fn sel(worktree: &str, category: Category, path: &str) -> ReviewSelection {
         ReviewSelection {
