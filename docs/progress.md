@@ -925,6 +925,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The bar was the last row of the editor block, so the Definitions and References panel opened under it and pushed it up. It is now its own row of Browse's middle column, after that panel (`render_bottom_bar`), so it stays at the bottom.
 - Tests: `the_language_text_is_the_server_and_its_messages`, `the_language_tooltip_keeps_the_whole_message`, `import_errors_come_from_errors_on_a_project_folder_or_build_file` and `server_status_shows_failed_imports_and_unready_jdt` changed (each failed first). The owner looked at it in the app: manual check #103 passed.
 
+## The last commit's message in Review (2026-12-02)
+
+- The owner's request: an icon-only button by Review's message box that fills it with the previous commit's message. The button is first in the row before Generate, with Lucide `rotate-ccw-clock` (the former `history` icon) and the tooltip "Use the last commit's message". A click reads `git log -1 --no-show-signature --format=%B` in the background (`commit::last_message`) and puts the text in with `replace_all`, so ⌘Z brings the typed text back, as with Generate. A branch with no commit shows Git's error in the row's result line. `--no-show-signature` keeps a `log.showSignature` config from printing the signature check into the message.
+- Test: `the_last_message_is_the_whole_message_of_head` (failed first). The owner checked it in the app: manual check #104 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

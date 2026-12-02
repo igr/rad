@@ -190,6 +190,8 @@ Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A mis
 
 **Generate (commit message).** Review's Generate button runs `commit_message.command` in the worktree folder, with your login shell's environment. Its input (stdin) is the diff of the checked files as Commit would commit them (each file as it is on disk against HEAD), cut at 200 KB. It also gets `RAD_WORKTREE` (the folder) and `RAD_FILES` (the checked files, one per line). What it prints (stdout) becomes the commit message. An exit code other than 0, no output, or more than 2 minutes keeps your message and shows the error. A long error shows its last 8 lines, scrolled to the end, because a command such as Codex prints its error last. When the command ends, RAD stops the helpers it left running in its process group; after 2 minutes it stops the whole group. RAD writes nothing to Git while it generates (not even to `.git/objects`). The new text replaces the message, and ⌘Z brings your text back. Generate works on at most 2000 checked files. The example `scripts/commit-message-codex.sh` asks Codex (`codex exec`, read-only, nothing saved) for a summary line of at most 72 characters and short bullet points.
 
+**Last commit's message.** The icon button with a clock, before Generate, puts the whole message of the last commit (HEAD) in the message box. It replaces the text, and ⌘Z brings your text back. On a branch with no commit yet it shows Git's error.
+
 Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay.
 
 ## 5 Terminal notes

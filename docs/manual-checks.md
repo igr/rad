@@ -298,6 +298,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 103 | In the Gradle project of #102 (import failed), click Details…, then Copy, then click outside the popup; open a Java file of a project that imports, press ⌘U on a name | The bar reads "Java (JDT LS) failed" with Details…, Settings… and Restart; Details… opens a popup above the bar with the whole Gradle error ("Project import failed:" and the chain), and Copy copies it; a click outside closes it; with ⌘U the References panel opens above the bar, and the bar stays at the bottom | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## The last commit's message (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 104 | In Review (Uncommitted) of a project with commits, type a few words in the message box, hover the clock button before Generate, click it, then press ⌘Z | The tooltip reads "Use the last commit's message"; the box shows the last commit's whole message, summary and body; ⌘Z brings the typed words back | **Passed** (2026-12-02, `dist/RAD.app`, the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

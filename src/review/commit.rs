@@ -72,6 +72,18 @@ pub fn commit(
     run(worktree, &["rev-parse", "--short", "HEAD"], &[])
 }
 
+/// The whole message of the last commit (HEAD), for Review's message box. An error when the
+/// branch has no commit yet.
+pub fn last_message(worktree: &Path) -> Result<String> {
+    // Without `--no-show-signature`, a `log.showSignature` config prints the signature check
+    // before the message.
+    run(
+        worktree,
+        &["log", "-1", "--no-show-signature", "--format=%B"],
+        &[],
+    )
+}
+
 /// Runs Git with `args` and `paths`, and returns what it prints, trimmed. The paths go in a file
 /// (`--pathspec-from-file`), so any number of them fits. A failure carries Git's own message.
 fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
@@ -184,6 +196,22 @@ pub(crate) mod tests {
         git_ok(&root, &["add", "-A"]);
         git_ok(&root, &["commit", "-qm", "base"]);
         (dir, root)
+    }
+
+    #[test]
+    fn the_last_message_is_the_whole_message_of_head() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        git_ok(
+            &root,
+            &["commit", "-qam", "Fix the thing\n\nWhy: because.\n"],
+        );
+        assert_eq!(
+            last_message(&root).unwrap(),
+            "Fix the thing\n\nWhy: because."
+        );
+        let (_empty_dir, empty) = empty_repo();
+        assert!(last_message(&empty).is_err());
     }
 
     fn rows(root: &Path) -> Vec<(String, Category)> {

@@ -1589,6 +1589,17 @@ impl ReviewView {
                         .flex_wrap()
                         .justify_end()
                         .child(
+                            Button::new("last-message")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(gpui_kit::assets::IconName::RotateCcwClock))
+                                .tooltip("Use the last commit's message")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.use_last_message(window, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("generate")
                                 .small()
                                 .ghost()
@@ -1651,6 +1662,39 @@ impl ReviewView {
     /// Runs the `commit_message` command for the checked files of the shown worktree, in the
     /// background. Its text goes into that worktree's message box, also when another worktree is
     /// shown by then.
+    /// Puts the whole message of the last commit in the message box. It replaces the text and
+    /// keeps undo, as Generate does.
+    fn use_last_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.shown_worktree(cx) else {
+            return;
+        };
+        self.results.remove(&root);
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let r = root.clone();
+                let result = cx
+                    .background_spawn(async move { commit::last_message(&r) })
+                    .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match result {
+                        Ok(text) => {
+                            if let Some((m, _)) = this.messages.get(&root) {
+                                m.update(cx, |m, cx| m.replace_all(text, window, cx));
+                            }
+                        }
+                        Err(e) => {
+                            let text = last_lines(&format!("{e:#}"), 8);
+                            this.results.insert(root, Err(text));
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+        )
+        .detach();
+    }
+
     fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generating.is_some() {
             return;
