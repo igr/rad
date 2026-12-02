@@ -931,6 +931,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner's request: an icon-only button by Review's message box that fills it with the previous commit's message. The button is first in the row before Generate, with Lucide `rotate-ccw-clock` (the former `history` icon) and the tooltip "Use the last commit's message". A click reads `git log -1 --no-show-signature --format=%B` in the background (`commit::last_message`) and puts the text in with `replace_all`, so ⌘Z brings the typed text back, as with Generate. A branch with no commit shows Git's error in the row's result line. `--no-show-signature` keeps a `log.showSignature` config from printing the signature check into the message.
 - Test: `the_last_message_is_the_whole_message_of_head` (failed first). The owner checked it in the app: manual check #104 passed.
 
+## Update in Review (2026-12-02)
+
+- The owner's request: an Update button next to Pull. It finds the branch this one came from, pulls it, and rebases the current branch onto it; a failed rebase is rolled back as with Pull.
+- The base is Review's (`review_base` of the worktree, else `main`, then `master`), the same branch the Branch list compares against. `push::update`: a local base with an upstream is fetched into its remote-tracking ref, then fast-forwarded with `git fetch . <tracking>:<base>` (Git refuses a base that another worktree has checked out); a base with its own commits while the remote moved on is refused. A remote base (`origin/main`) is fetched; a local base without an upstream is used as it is. Then `git rebase --no-autostash <base>`; a stopped rebase is aborted by Pull's `abort_rebase`, which names the conflicting files. Refused like Pull: a detached HEAD, uncommitted changes, a rebase in progress; and the base branch itself ("use Pull").
+- The text says what happened to both, for example "Pulled 1 commit into main from origin/main. Rebased feature onto main." Pull now shares `head` and `has_changes` with Update.
+- Tests: `update_pulls_the_base_and_rebases_the_branch_onto_it`, `update_from_a_remote_base_fetches_it`, `update_from_a_local_base_without_upstream_rebases_onto_it`, `a_conflict_during_update_aborts_the_rebase`, `update_refuses_the_base_itself_uncommitted_changes_and_a_diverged_base` (all failed first). The owner ran Update on one of their branches: manual check #105 passed in part.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

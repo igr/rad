@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 
+use super::branch::{DEFAULT_BASES, check_base, resolve};
 use super::git::{self, os};
 
 /// The checked-out branch; `None` when HEAD is detached. Not `--short`: it gives `heads/main`
@@ -97,16 +98,10 @@ pub fn pull(worktree: &Path) -> Result<String> {
         "." => merge.to_string(),
         remote => format!("{remote}/{merge}"),
     };
-    let status = [os("status"), os("--porcelain"), os("--untracked-files=no")];
-    let changes = git::run(worktree, &status, 64 * 1024)?.ok()?.text();
-    if !changes.is_empty() {
+    if has_changes(worktree)? {
         bail!("{branch} has uncommitted changes. Commit or stash them, then pull.");
     }
-    let head = || -> Result<String> {
-        let rev = [os("rev-parse"), os("--verify"), os("HEAD")];
-        Ok(git::run(worktree, &rev, 4096)?.ok()?.text())
-    };
-    let before = head()?;
+    let before = head(worktree)?;
     let pull = [
         os("pull"),
         os("--quiet"),
@@ -118,7 +113,7 @@ pub fn pull(worktree: &Path) -> Result<String> {
         return Err(abort_rebase(worktree, &branch, &upstream, &out.stderr));
     }
     out.ok()?;
-    if head()? == before {
+    if head(worktree)? == before {
         return Ok(format!("{branch} is up to date with {upstream}."));
     }
     let range = format!("{before}..@{{u}}");
@@ -134,6 +129,190 @@ pub fn pull(worktree: &Path) -> Result<String> {
         1 => format!("Pulled 1 commit into {branch} from {upstream}."),
         n => format!("Pulled {n} commits into {branch} from {upstream}."),
     })
+}
+
+/// Brings Review's base branch up to date, then rebases the checked-out branch onto it
+/// (Review's Update). `base` is Review's base of the worktree; without one, `main`, then
+/// `master`. A local base with an upstream is fetched and fast-forwarded, never merged; a remote
+/// base (`origin/main`) is fetched; a local base without an upstream is used as it is. Refuses
+/// what Pull refuses, and the base itself. A rebase that stops (on a conflict) is aborted, so the
+/// branch and its files stay as they were. Returns the text to show.
+pub fn update(worktree: &Path, base: Option<&str>) -> Result<String> {
+    if rebase_in_progress(worktree)? {
+        bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
+    }
+    let Some(branch) = checked_out_branch(worktree)? else {
+        bail!("HEAD is detached: check out a branch to update it.");
+    };
+    let base = match base.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(name) => {
+            check_base(name).map_err(|e| anyhow!(e))?;
+            name.to_string()
+        }
+        None => DEFAULT_BASES
+            .into_iter()
+            .find(|name| {
+                matches!(
+                    resolve(worktree, &format!("refs/heads/{name}")),
+                    Ok(Some(_))
+                )
+            })
+            .ok_or_else(|| anyhow!("No base branch: main and master do not exist."))?
+            .to_string(),
+    };
+    if base == branch {
+        bail!("{branch} is the base branch: use Pull to update it.");
+    }
+    if has_changes(worktree)? {
+        bail!("{branch} has uncommitted changes. Commit or stash them, then update.");
+    }
+    let base_text = update_base(worktree, &base)?;
+    let before = head(worktree)?;
+    let rebase = [
+        os("rebase"),
+        os("--quiet"),
+        os("--no-autostash"),
+        OsStr::new(&base),
+    ];
+    let out = git::run(worktree, &rebase, 1024 * 1024)?;
+    if out.code != Some(0) && rebase_in_progress(worktree)? {
+        return Err(abort_rebase(worktree, &branch, &base, &out.stderr));
+    }
+    out.ok()?;
+    let rebase_text = if head(worktree)? == before {
+        format!("{branch} is already on {base}.")
+    } else {
+        format!("Rebased {branch} onto {base}.")
+    };
+    Ok(format!("{base_text} {rebase_text}"))
+}
+
+/// Brings Update's base up to date and says what happened to it.
+fn update_base(worktree: &Path, base: &str) -> Result<String> {
+    let local = format!("refs/heads/{base}");
+    if let Some(old) = resolve(worktree, &local)? {
+        let upstream = (
+            config(worktree, &format!("branch.{base}.remote"))?,
+            config(worktree, &format!("branch.{base}.merge"))?,
+        );
+        let (Some(remote), Some(merge)) = upstream else {
+            return Ok(format!("{base} has no upstream to pull from."));
+        };
+        if remote == "." {
+            return Ok(format!("{base} has no upstream to pull from."));
+        }
+        let merge = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+        let tracking = format!("refs/remotes/{remote}/{merge}");
+        let upstream = format!("{remote}/{merge}");
+        fetch(worktree, &remote, merge, &tracking)?;
+        let new = resolve(worktree, &tracking)?
+            .ok_or_else(|| anyhow!("{upstream} was not found after the fetch."))?;
+        if new == old || is_ancestor(worktree, &new, &old)? {
+            return Ok(format!("{base} is up to date with {upstream}."));
+        }
+        if !is_ancestor(worktree, &old, &new)? {
+            bail!(
+                "{base} and {upstream} have both moved on. Bring {base} up to date in the \
+                 Terminal, then update."
+            );
+        }
+        let count = count(worktree, &old, &new)?;
+        // Only a fast-forward; Git refuses a base that another worktree has checked out.
+        let refspec = format!("{tracking}:{local}");
+        git::run(
+            worktree,
+            &[os("fetch"), os("--quiet"), os("."), OsStr::new(&refspec)],
+            64 * 1024,
+        )?
+        .ok()
+        .map_err(|e| anyhow!("Could not move {base} to {upstream}: {e:#}"))?;
+        return Ok(format!("Pulled {count} into {base} from {upstream}."));
+    }
+    let tracking = format!("refs/remotes/{base}");
+    if let (Some(old), Some((remote, name))) = (resolve(worktree, &tracking)?, base.split_once('/'))
+    {
+        fetch(worktree, remote, name, &tracking)?;
+        let new = resolve(worktree, &tracking)?
+            .ok_or_else(|| anyhow!("{base} was not found after the fetch."))?;
+        if new == old {
+            return Ok(format!("{base} is up to date."));
+        }
+        return Ok(if is_ancestor(worktree, &old, &new)? {
+            format!("Fetched {} into {base}.", count(worktree, &old, &new)?)
+        } else {
+            format!("Fetched {base}.")
+        });
+    }
+    bail!("\"{base}\" is not a branch. Choose a branch as the base, then update.")
+}
+
+/// Fetches `branch` of `remote` into `tracking`.
+fn fetch(worktree: &Path, remote: &str, branch: &str, tracking: &str) -> Result<()> {
+    let refspec = format!("+refs/heads/{branch}:{tracking}");
+    git::run(
+        worktree,
+        &[
+            os("fetch"),
+            os("--quiet"),
+            OsStr::new(remote),
+            OsStr::new(&refspec),
+        ],
+        1024 * 1024,
+    )?
+    .ok()?;
+    Ok(())
+}
+
+/// Whether commit `a` is an ancestor of commit `b`.
+fn is_ancestor(worktree: &Path, a: &str, b: &str) -> Result<bool> {
+    let args = [
+        os("merge-base"),
+        os("--is-ancestor"),
+        OsStr::new(a),
+        OsStr::new(b),
+    ];
+    let out = git::run(worktree, &args, 4096)?;
+    match out.code {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(out
+            .ok()
+            .err()
+            .unwrap_or_else(|| anyhow!("git merge-base failed"))),
+    }
+}
+
+/// "1 commit" or "<n> commits": the commits in `old..new`.
+fn count(worktree: &Path, old: &str, new: &str) -> Result<String> {
+    let range = format!("{old}..{new}");
+    let n: usize = git::run(
+        worktree,
+        &[os("rev-list"), os("--count"), OsStr::new(&range)],
+        4096,
+    )?
+    .ok()?
+    .text()
+    .parse()
+    .unwrap_or(0);
+    Ok(match n {
+        1 => "1 commit".to_string(),
+        n => format!("{n} commits"),
+    })
+}
+
+/// The commit id of HEAD.
+fn head(worktree: &Path) -> Result<String> {
+    let rev = [os("rev-parse"), os("--verify"), os("HEAD")];
+    Ok(git::run(worktree, &rev, 4096)?.ok()?.text())
+}
+
+/// Whether tracked files have changes, staged or not; untracked files do not count.
+fn has_changes(worktree: &Path) -> Result<bool> {
+    let status = [os("status"), os("--porcelain"), os("--untracked-files=no")];
+    Ok(!git::run(worktree, &status, 64 * 1024)?
+        .ok()?
+        .text()
+        .is_empty())
 }
 
 /// A rebase (or `git am`) is stopped in this worktree.
@@ -406,6 +585,109 @@ mod tests {
             pull(&root).unwrap(),
             format!("{b} is up to date with origin/{b}.")
         );
+    }
+
+    /// `root` published to `origin` on its first branch, then a `feature` branch with a commit
+    /// that changes `mine` and a commit pushed by someone else to the first branch that changes
+    /// `theirs`. Returns the first branch and the other clone's commit.
+    fn feature_behind(dir: &Path, root: &Path, mine: &str, theirs_file: &str) -> (String, String) {
+        let base = branch(root);
+        let (_other, id) = theirs(dir, root, theirs_file);
+        git_ok(root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join(mine), "mine\n").unwrap();
+        git_ok(root, &["commit", "-qam", "mine"]);
+        (base, id)
+    }
+
+    #[test]
+    fn update_pulls_the_base_and_rebases_the_branch_onto_it() {
+        let (dir, root) = repo();
+        let (base, id) = feature_behind(dir.path(), &root, "b.txt", "a.txt");
+        let text = update(&root, Some(&base)).unwrap();
+        assert_eq!(
+            text,
+            format!("Pulled 1 commit into {base} from origin/{base}. Rebased feature onto {base}.")
+        );
+        assert_eq!(head(&root, &base), id);
+        assert_eq!(branch(&root), "feature");
+        assert_eq!(head(&root, "HEAD~1"), id);
+        assert_eq!(git_ok(&root, &["log", "-1", "--format=%s"]).trim(), "mine");
+        assert_eq!(read(&root, "a.txt"), "theirs\n");
+        assert_eq!(read(&root, "b.txt"), "mine\n");
+        // Again: nothing new. Without a saved base, Review's default (main, then master) is used.
+        assert_eq!(
+            update(&root, None).unwrap(),
+            format!("{base} is up to date with origin/{base}. feature is already on {base}.")
+        );
+    }
+
+    #[test]
+    fn update_from_a_remote_base_fetches_it() {
+        let (dir, root) = repo();
+        let (base, id) = feature_behind(dir.path(), &root, "b.txt", "a.txt");
+        let remote_base = format!("origin/{base}");
+        let before = head(&root, &base);
+        let text = update(&root, Some(&remote_base)).unwrap();
+        assert_eq!(
+            text,
+            format!("Fetched 1 commit into {remote_base}. Rebased feature onto {remote_base}.")
+        );
+        assert_eq!(head(&root, "HEAD~1"), id);
+        // The local base branch stays where it was.
+        assert_eq!(head(&root, &base), before);
+    }
+
+    #[test]
+    fn update_from_a_local_base_without_upstream_rebases_onto_it() {
+        let (_dir, root) = repo();
+        let base = branch(&root);
+        git_ok(&root, &["checkout", "-q", "-b", "feature"]);
+        std::fs::write(root.join("b.txt"), "mine\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "mine"]);
+        git_ok(&root, &["checkout", "-q", &base]);
+        std::fs::write(root.join("a.txt"), "base moved\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "base moved"]);
+        git_ok(&root, &["checkout", "-q", "feature"]);
+        assert_eq!(
+            update(&root, Some(&base)).unwrap(),
+            format!("{base} has no upstream to pull from. Rebased feature onto {base}.")
+        );
+        assert_eq!(head(&root, "HEAD~1"), head(&root, &base));
+    }
+
+    #[test]
+    fn a_conflict_during_update_aborts_the_rebase() {
+        let (dir, root) = repo();
+        let (base, _) = feature_behind(dir.path(), &root, "a.txt", "a.txt");
+        let before = head(&root, "HEAD");
+        let err = update(&root, Some(&base)).unwrap_err().to_string();
+        assert!(err.contains("conflict in a.txt"), "{err}");
+        assert!(err.contains("aborted"), "{err}");
+        assert_eq!(branch(&root), "feature");
+        assert_eq!(head(&root, "HEAD"), before);
+        assert!(!root.join(".git/rebase-merge").exists());
+        assert_eq!(read(&root, "a.txt"), "mine\n");
+    }
+
+    #[test]
+    fn update_refuses_the_base_itself_uncommitted_changes_and_a_diverged_base() {
+        let (dir, root) = repo();
+        let (base, _) = feature_behind(dir.path(), &root, "b.txt", "a.txt");
+        std::fs::write(root.join("b.txt"), "unsaved\n").unwrap();
+        let err = update(&root, Some(&base)).unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
+        git_ok(&root, &["checkout", "-q", "--", "b.txt"]);
+        git_ok(&root, &["checkout", "-q", &base]);
+        let err = update(&root, Some(&base)).unwrap_err().to_string();
+        assert!(err.contains("use Pull"), "{err}");
+        // The local base has its own commit while its remote moved on.
+        std::fs::write(root.join("c.txt"), "local\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "local"]);
+        let local = head(&root, &base);
+        git_ok(&root, &["checkout", "-q", "feature"]);
+        let err = update(&root, Some(&base)).unwrap_err().to_string();
+        assert!(err.contains("in the Terminal"), "{err}");
+        assert_eq!(head(&root, &base), local);
     }
 
     #[test]

@@ -304,6 +304,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 104 | In Review (Uncommitted) of a project with commits, type a few words in the message box, hover the clock button before Generate, click it, then press ⌘Z | The tooltip reads "Use the last commit's message"; the box shows the last commit's whole message, summary and body; ⌘Z brings the typed words back | **Passed** (2026-12-02, `dist/RAD.app`, the owner) |
 
+## Update in Review (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 105 | In a scratch repository with a remote: on a feature branch, push a new commit to the base branch from another clone; in Review click Update; then make both change the same line and click Update; then click Update on the base branch | The first Update says "Pulled 1 commit into <base> from origin/<base>. Rebased feature onto <base>." and the Branch list shows only the feature's commits; on the conflict a dialog names the file and says RAD aborted the rebase, and the branch is as before; on the base branch Update says to use Pull | **Passed** in part (2026-12-02, `dist/RAD.app`, the owner ran Update on one of their branches; the conflict and base-branch cases are covered by the tests only) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

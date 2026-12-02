@@ -11,7 +11,7 @@ use super::model::{Change, ChangeKind, blob, mode_change};
 use super::status::GitPath;
 
 /// Bases tried in order when the worktree has none saved.
-const DEFAULT_BASES: [&str; 2] = ["main", "master"];
+pub(crate) const DEFAULT_BASES: [&str; 2] = ["main", "master"];
 
 pub struct BranchDiff {
     /// The base as typed, or the default that was found.

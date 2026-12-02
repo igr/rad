@@ -44,6 +44,7 @@ gpui_kit::assets::icon_assets!(
         GitCommitHorizontal,
         ArrowUpFromLine,
         ArrowDownToLine,
+        GitPullRequestArrow,
         Pencil,
         ArrowBigUpDash,
         Package,

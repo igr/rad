@@ -378,6 +378,8 @@ enum Preview {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
+    /// Brings the base branch up to date and rebases the branch onto it.
+    Update,
     Push,
     ForcePush,
 }
@@ -386,6 +388,7 @@ impl RemoteAction {
     fn label(self) -> &'static str {
         match self {
             Self::Pull => "Pull",
+            Self::Update => "Update",
             Self::Push => "Push",
             Self::ForcePush => "Force Push",
         }
@@ -395,6 +398,7 @@ impl RemoteAction {
     fn running(self) -> &'static str {
         match self {
             Self::Pull => "Pulling…",
+            Self::Update => "Updating…",
             Self::Push => "Pushing…",
             Self::ForcePush => "Force Pushing…",
         }
@@ -1152,6 +1156,14 @@ impl ReviewView {
             .find(|w| w.info.root == root)
             .map(|w| w.info.name())
             .unwrap_or_default();
+        // Update rebases onto Review's base: the one chosen for this worktree, else the default.
+        let base = self
+            .session
+            .read(cx)
+            .store(cx)
+            .review_base
+            .get(&root)
+            .cloned();
         self._remote_task = Some(cx.spawn_in(
             window,
             async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
@@ -1159,6 +1171,7 @@ impl ReviewView {
                     .background_spawn(async move {
                         match action {
                             RemoteAction::Pull => push::pull(&root),
+                            RemoteAction::Update => push::update(&root, base.as_deref()),
                             RemoteAction::Push => push::push(&root, false),
                             RemoteAction::ForcePush => push::push(&root, true),
                         }
@@ -1248,6 +1261,18 @@ impl ReviewView {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.run_remote(RemoteAction::Pull, window, cx)
+                })),
+            )
+            .child(
+                button(
+                    "review-update",
+                    RemoteAction::Update,
+                    IconName::GitPullRequestArrow,
+                    "Update the base branch from its remote, then rebase this branch onto it \
+                     (git fetch, git rebase)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.run_remote(RemoteAction::Update, window, cx)
                 })),
             )
             .child(div().flex_1())
