@@ -896,6 +896,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Fix: the owner's fork `github.com/igr/gpui-libghostty`, branch `rad-open-url` from the 0.4.1-rc.1 tag, commit `53ba76d`. Its shim opens the link through `NSWorkspace`, as Ghostty's macOS app does: a URL with a scheme as it is, anything else as a file path. `Cargo.toml` points `gpui-libghostty` at that commit with `[patch.crates-io]`; a Git build downloads Ghostty's pinned source archive itself.
 - No unit test: the change is in the library's shim and opens the browser. The owner checked it in the app: manual check #99 passed.
 
+## Group icon (2026-12-02)
+
+- Group rows in the Projects bar show Lucide `layers` (stacked sheets) in place of `archive` (a storage box), the owner's pick from eight Lucide icons. `archive` left RAD's icon list; `layers` was already in it.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

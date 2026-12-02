@@ -230,7 +230,7 @@ impl RadWindow {
                 .xsmall()
                 .text_color(cx.theme().muted_foreground),
             )
-            .child(Icon::new(gpui_kit::assets::IconName::Archive).xsmall())
+            .child(Icon::new(gpui_kit::assets::IconName::Layers).xsmall())
             .child(
                 Label::new(group.name.clone())
                     .text_sm()
