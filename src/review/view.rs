@@ -265,6 +265,18 @@ fn base_button(branch: &Load<BranchOutcome>) -> BaseButton {
     }
 }
 
+/// The checked-out branch of a worktree as Review shows it; empty while its status loads.
+fn branch_text(w: &WorktreeReview) -> String {
+    match &w.status {
+        Load::Ready((b, _)) => match (&b.head, b.is_unborn()) {
+            (_, true) => format!("{} (no commits yet)", b.head.clone().unwrap_or_default()),
+            (Some(h), _) => h.clone(),
+            (None, _) => "detached HEAD".into(),
+        },
+        _ => String::new(),
+    }
+}
+
 /// Identity of the selected row: worktree, category and raw path.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ReviewSelection {
@@ -1628,14 +1640,7 @@ impl ReviewView {
             });
         }
         for w in visible {
-            let branch = match &w.status {
-                Load::Ready((b, _)) => match (&b.head, b.is_unborn()) {
-                    (_, true) => format!("{} (no commits yet)", b.head.clone().unwrap_or_default()),
-                    (Some(h), _) => h.clone(),
-                    (None, _) => "detached HEAD".into(),
-                },
-                _ => String::new(),
-            };
+            let branch = branch_text(w);
             rows.push(Row::Worktree {
                 name: w.info.name(),
                 linked: w.info.is_linked(),
@@ -2696,6 +2701,33 @@ impl Render for ReviewView {
                         this.change_base(root.clone(), window, cx)
                     }))
             });
+        // The checked-out branch, after the mode buttons, in the Tree's branch badge colors.
+        let branch_chip = self
+            .worktrees
+            .iter()
+            .find(|w| w.shown_for(selected))
+            .map(branch_text)
+            .filter(|b| !b.is_empty())
+            .map(|branch| {
+                let colors = crate::config::colors(cx);
+                let tooltip = SharedString::from(format!("Checked-out branch: {branch}"));
+                div()
+                    .id("review-branch")
+                    .min_w_0()
+                    .h_5()
+                    .px_2()
+                    .rounded(cx.theme().radius)
+                    .text_xs()
+                    .line_height(px(20.))
+                    .bg(colors.branch_badge)
+                    .text_color(colors.branch_badge_foreground)
+                    .truncate()
+                    .child(branch)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                            .build(window, cx)
+                    })
+            });
         let mut layout = h_resizable("review-layout")
             .with_state(&state)
             .on_resize(move |state, _, cx| {
@@ -2766,6 +2798,7 @@ impl Render for ReviewView {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .children(modes)
+                    .children(branch_chip)
                     .children(base_chip)
                     .child(div().flex_1())
                     .child(

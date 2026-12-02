@@ -322,6 +322,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 107 | In Review, Uncommitted, with changes in several folders of a Java project; click a folder row, then click it again; check a folder's checkbox; uncheck one file under it; turn View → Compact Folders off | Changes show under folder rows, folders first; a chain of single folders is one row; files show their letter and name; the click collapses the folder, the second expands it; the folder's checkbox checks all its files, and after one is unchecked it shows partly checked; without Compact Folders each folder has its own row | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## The branch in Review's top row (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 108 | In Review, look at the top row in Uncommitted, then in Branch commits; make the window narrow; hover the branch chip | After Branch commits a chip shows the checked-out branch in the Tree's branch color; in Branch commits the yellow base chip follows it; in a narrow window the branch name ends in "…"; the tooltip shows the whole name | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

@@ -948,6 +948,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - A folder row has a chevron and, in a checkable category, a checkbox for all its files (checked, unchecked or partly, like the category's). A click on the row collapses or expands it; the collapsed folders live in memory per worktree and category. The folder and file names are cut on the left.
 - Tests: `changes_show_as_a_tree_with_compact_folders`, `without_compact_folders_each_folder_has_its_row`, `a_collapsed_folder_hides_what_is_under_it` (failed first). The owner looked at it in the app: manual check #107 passed.
 
+## The branch in Review's top row (2026-12-02)
+
+- The owner's request: the branch name in Review's top row, next to Branch commits and its base. After the mode buttons, in both modes, a chip shows the checked-out branch (or "detached HEAD", or "<branch> (no commits yet)") in the Tree's branch badge colors; in Branch commits mode the yellow base chip follows it. A long name ends in "…"; the tooltip has the whole name. The text comes from the same `branch_text` as the worktree row of the list. No unit test: only the top row changed. The owner looked at it in the app: manual check #108 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
