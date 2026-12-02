@@ -9,7 +9,7 @@ Tested on: MacBook Pro, Apple M4 Max, macOS 27.2.1 (build 26B131), arm64. Date: 
 | Rust toolchain | 1.98.1 | `rust-toolchain.toml` | Same version Zed pins at the GPUI snapshot. GPUI 0.3.14 does not build on 1.97 (`Option::map_or_default`). |
 | GPUI | `gpui-pre` 0.3.14 (snapshot of zed@f126950) | crates.io, through GPUI Kit | Used only through the `gpui_kit::*` facade. One GPUI in the graph (`cargo tree -i gpui-pre`). |
 | GPUI Kit | `gpui-kit` 0.11.0 (`gpui-component`, `gpui-base` 0.11.0) | crates.io | Features: `tree-sitter-java`, `tree-sitter-kotlin`, yaml, toml, markdown, bash, rust. |
-| Terminal | `gpui-libghostty` 0.4.1-rc.1 (Ghostty 1.4.0, commit 83fb956) | crates.io | Bound to GPUI Kit's GPUI with `bind_gpui!(gpui_kit)`. No local patches. |
+| Terminal | `gpui-libghostty` 0.4.1-rc.1 (Ghostty 1.4.0, commit 83fb956) | crates.io | Bound to GPUI Kit's GPUI with `bind_gpui!(gpui_kit)`. No local patches; RAD sets the scale of Ghostty's layer itself when a window moves to a display with another scale (`terminal::scale`). |
 | Zig (terminal build only) | 0.17.0 | `scripts/bootstrap-zig.sh` → `.tools/zig/0.17.0` | SHA-256 checked. `.cargo/config.toml` sets `ZIG`. |
 | Tree-sitter | `tree-sitter` 0.26, `tree-sitter-java` 0.23, `tree-sitter-kotlin-sg` 0.4 | crates.io | Same versions GPUI Kit uses, so one copy each. |
 | LSP types | `lsp-types` 0.97 | crates.io | Same as GPUI Kit. |

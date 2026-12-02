@@ -911,6 +911,7 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        super::scale::sync_layer_scale(window);
         self.sync_visibility(window, cx);
         let dark = cx.theme().mode.is_dark();
         let active = self
