@@ -334,6 +334,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 109 | In Browse, click a PNG, a JPEG and an animated GIF in the file tree; click an SVG icon, then Source and Image in the editor header; open an SVG from a Find in Project match; replace an open picture file on disk; use Copy Reference on a picture | Each picture shows centered, made smaller when it does not fit and never larger; its transparent parts show a light checkerboard in both themes; the GIF moves; the header shows the size (`1280 × 820 · 245 KB`) and no Definition or References; an SVG shows as a picture and Source shows its text, Image the picture again; the search match opens the SVG as text at the match; the replaced picture shows its new content; Copy Reference copies the file's path | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## Closing a Browse tab with its × (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 110 | In Browse, open three files; with the last tab active, click its ×; then make the last tab active and click the × of the first tab | The first click shows the tab before it, not "No file open"; the second closes the first tab and the active tab stays the same | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

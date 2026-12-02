@@ -1765,9 +1765,12 @@ impl BrowseView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.close_tab(id, ix, cx)),
-                            ),
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                // The tab under the button must not take the click too: it
+                                // would select the closed tab's place.
+                                cx.stop_propagation();
+                                this.close_tab(id, ix, cx)
+                            })),
                     ),
             );
         }

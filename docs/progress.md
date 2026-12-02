@@ -958,6 +958,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The picture is centered and made smaller to fit, never larger (`ObjectFit::ScaleDown`), on a light checkerboard drawn only under the picture, so a black icon is seen in the dark theme. The header shows `width × height · size` instead of Definition and References. When the file changes on disk (new size or time), RAD drops GPUI's cached picture, so it is read again. Copy Reference copies the picture's path.
 - Tests: `pictures_are_known_by_their_extension`, `a_picture_is_not_read_as_text_but_an_svg_is`, `a_file_on_disk_shows_as_a_picture_and_an_svg_also_as_its_source`, `a_picture_changed_only_when_its_size_or_time_changed`, `the_size_line_of_a_picture_has_its_pixels_and_bytes`, `the_checkerboard_has_every_other_square_cut_to_the_picture`, `only_a_target_in_the_text_opens_an_svg_as_its_source` (failed first). The owner looked at it in the app: manual check #109 passed.
 
+## Closing a Browse tab with its × (2026-12-02)
+
+- The owner's bug: after a click on a tab's ×, Browse showed "No file open" instead of the tab before it; ⌘W worked. The click on the × also reached the tab under it, whose click made the closed tab's index active again: past the end after the last tab closed, and the wrong tab after another tab closed. The × now stops the click, as the Projects bar's × does. No unit test: RAD has no GPUI event tests. The owner checked it in the app: manual check #110 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
