@@ -268,6 +268,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 98 | Open a Java file of a Java project in Browse while JDT LS starts, then when it is ready; hover the language text; select lines and click Copy Reference; open a Markdown file; switch to Review, then look at the Projects bar | Browse's bottom bar, Review's and the Projects bar's have the same height; Browse's shows "Java (JDT LS) starting…" or "importing…", then "Java (JDT LS) ready" on the left, with the whole message on hover, and Copy Reference on the right, which copies the path and the lines; the row above the editor has no language text; the Markdown file shows no language text | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
+## Links in the terminal (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 99 | In a shell run `echo https://github.com/igr/rad`; hold ⌘ and point at the link, then ⌘-click it; ⌘-click a link in Claude's or Codex's output | Holding ⌘ underlines the link; the click opens it in the default browser; a plain click does not open it | **Passed** (2026-12-02, `dist/RAD.app`, the owner: the ⌘-click opened the link) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

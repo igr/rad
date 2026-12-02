@@ -890,6 +890,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Browse's bar always shows under an open file. On the right, Copy Reference: the button keeps its copy icon and says "Copy Reference" in place of the whole reference; the tooltip names the reference it copies. On the left, the language text moved there from the row above the editor and is short: the server and one word, for example "Java (JDT LS) ready", "starting…", "importing…", "failed" (`language_label`). The whole message (an import's progress, a failure) shows on hover. Settings… and Restart moved with it and show when the server failed.
 - Tests: `the_language_text_is_the_server_and_one_word`, `the_language_tooltip_keeps_the_whole_message` (failed first). The owner looked at it in the app: manual check #98 passed.
 
+## ⌘-click opens links in the terminal (2026-12-02)
+
+- Bug: a ⌘-click on a link in a terminal did nothing. Ghostty asks the embedder to open a clicked link (`GHOSTTY_ACTION_OPEN_URL`); the shim of `gpui-libghostty` answers only render actions, and Ghostty's fallback opener (patched in `gpui-libghostty`) refuses clicked links, which have the kinds `unknown` and `osc8`, on macOS. The mouse events and the ⌘ modifier reach Ghostty correctly. No release has a fix (0.4.1 and upstream's main checked), and RAD cannot wrap it: the request never leaves the library's compiled shim, and its options have no hook for links.
+- Fix: the owner's fork `github.com/igr/gpui-libghostty`, branch `rad-open-url` from the 0.4.1-rc.1 tag, commit `53ba76d`. Its shim opens the link through `NSWorkspace`, as Ghostty's macOS app does: a URL with a scheme as it is, anything else as a file path. `Cargo.toml` points `gpui-libghostty` at that commit with `[patch.crates-io]`; a Git build downloads Ghostty's pinned source archive itself.
+- No unit test: the change is in the library's shim and opens the browser. The owner checked it in the app: manual check #99 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
