@@ -199,7 +199,7 @@ impl TerminalPanel {
     }
 
     fn select_first_for_selected_project(&mut self, cx: &mut Context<Self>) {
-        let selected = self.session.read(cx).selected_project();
+        let selected = self.session.read(cx).selected_project(cx);
         let active_project = self
             .active
             .and_then(|id| self.sessions.iter().find(|s| s.id == id))
@@ -251,8 +251,8 @@ impl TerminalPanel {
     pub fn load_past(&mut self, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
         let Some(folder) = ws
-            .selected_project()
-            .and_then(|id| ws.store.project(id))
+            .selected_project(cx)
+            .and_then(|id| ws.store(cx).project(id))
             .map(|p| p.root.clone())
         else {
             return;
@@ -339,7 +339,7 @@ impl TerminalPanel {
     /// ⌥1–⌥9: selects session `number` of the Sessions list.
     fn select_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
-        let open: Vec<ProjectId> = ws.store.open_projects().map(|p| p.id).collect();
+        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
         if let Some(id) = numbered(&open, &self.sessions, |s| s.project_id, number).map(|s| s.id) {
             self.select(id, window, cx);
         }
@@ -374,7 +374,7 @@ impl TerminalPanel {
     ) -> Result<TerminalSessionId, String> {
         let ws = self.session.read(cx);
         let project = ws
-            .store
+            .store(cx)
             .project(project_id)
             .ok_or("The project no longer exists.")?;
         if !project.root.is_dir() {
@@ -385,7 +385,7 @@ impl TerminalPanel {
         }
         let id = TerminalSessionId(self.next_id);
         let cwd = project.root.clone();
-        let shell = ws.login_shell.clone();
+        let shell = ws.login_shell(cx);
         let (spec, title, command_label) = match &command {
             None => {
                 let name = shell
@@ -449,7 +449,7 @@ impl TerminalPanel {
             drop(self.sessions.remove(ix));
         }
         if self.active == Some(id) {
-            let selected = self.session.read(cx).selected_project();
+            let selected = self.session.read(cx).selected_project(cx);
             self.active = self
                 .sessions
                 .iter()
@@ -594,7 +594,7 @@ impl TerminalPanel {
     }
 
     pub fn new_shell_for_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.session.read(cx).selected_project() {
+        if let Some(project) = self.session.read(cx).selected_project(cx) {
             self.start(project, None, window, cx);
         }
     }
@@ -739,9 +739,9 @@ impl TerminalPanel {
     fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = cx.theme().mode.is_dark();
         let ws = self.session.read(cx);
-        let selected_project = ws.selected_project();
+        let selected_project = ws.selected_project(cx);
         let mut col = v_flex().flex_shrink_0().gap_1().p_2();
-        if let Some(project) = selected_project.and_then(|id| ws.store.project(id)) {
+        if let Some(project) = selected_project.and_then(|id| ws.store(cx).project(id)) {
             let project_id = project.id;
             col = col.child(
                 Label::new(format!("New in {}", project.name))
@@ -786,9 +786,9 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground),
             );
         }
-        let open: Vec<ProjectId> = ws.store.open_projects().map(|p| p.id).collect();
+        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
         for (project, mine) in by_open_project(&open, &self.sessions, |s| s.project_id) {
-            let name = ws.store.project(project).map(|p| p.name.clone());
+            let name = ws.store(cx).project(project).map(|p| p.name.clone());
             col = col.child(
                 Label::new(name.unwrap_or_default())
                     .text_xs()
@@ -920,7 +920,7 @@ impl Render for TerminalPanel {
         let main: AnyElement = match active {
             Some(s) => {
                 let project_name = ws
-                    .store
+                    .store(cx)
                     .project(s.project_id)
                     .map(|p| p.name.clone())
                     .unwrap_or_else(|| "removed project".into());
@@ -1024,7 +1024,7 @@ impl Render for TerminalPanel {
                     Label::new("No terminal session selected")
                         .text_color(cx.theme().muted_foreground),
                 )
-                .when(ws.selected_project().is_some(), |d| {
+                .when(ws.selected_project(cx).is_some(), |d| {
                     d.child(
                         Button::new("start-shell-empty")
                             .label("Start a Shell in the Selected Project")
@@ -1033,7 +1033,7 @@ impl Render for TerminalPanel {
                             })),
                     )
                 })
-                .when(ws.selected_project().is_none(), |d| {
+                .when(ws.selected_project(cx).is_none(), |d| {
                     d.child(Label::new("No open project. Open one in the Projects bar.").text_sm())
                 })
                 .into_any_element(),

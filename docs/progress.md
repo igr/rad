@@ -849,6 +849,27 @@ Not checked in the GUI: manual check #93.
 
 The others failed first (stubs). Not checked in the GUI: manual check #94.
 
+## Multiple windows (2026-12-01)
+
+- RAD shows several windows, each with its own open projects, as in IntelliJ (the owner's choice). File → New Window (⌘N), the Dock menu and Open in New Window (project and group menus) open one. A project is open in one window at a time; the other windows mark it with a ring and bring its window to the front on a click. ⇧⌘W closes a window (its projects close); the last window quits RAD as before. ⌘Q asks once for the running sessions of all windows. The next start opens every window that was open at quit, at its place. Design: `docs/superpowers/specs/2026-12-01-multiple-windows-design.md`; plan: `docs/superpowers/plans/2026-12-01-multiple-windows.md`.
+- `projects.json` format 2: `windows` (back to front: open projects, view, layout, place with the display's UUID), with `project_ui` and `review_base` shared at the top. A format 1 file becomes the first window; an older RAD refuses format 2 and saves nothing.
+- Code: the app-wide `Projects` entity (`projects/shared.rs`) owns the store with every window's state, Git discovery, one file watcher, the login environment and saving. `Session` stays per window as a view onto its own entry and forwards the events of its window, so Browse, Review and Terminal kept their code. One `LanguageManager` serves the app: a document stays open in its server while any window shows it, file changes reach the servers once, and the title bar shows only the status of the window's own servers. `app/windows.rs` opens, finds and closes windows and runs Quit; a settings change reaches every window through observers of the shared settings.
+- Found in the GUI and fixed: a global action (New Window, Quit) runs while the active window is busy, so reading that window failed; ⌘Q with running sessions then did nothing. Both now run after the window's update (`cx.defer`).
+- BetterTouchTool on the test Mac re-tiles new windows within about 150 ms, so the 28 px step of a new window could not be watched; the step is unit-tested, and the new window takes the size of the window in front.
+
+| Test | Proves |
+| --- | --- |
+| `a_project_open_in_another_window_stays_there`, `open_group_skips_projects_open_elsewhere_and_selects_one_open_here`, `remove_project_closes_it_in_the_window_that_has_it` | One project, one window; open, open group and remove reach the window that has the project |
+| `sanitize_keeps_a_project_only_in_the_first_window_that_lists_it`, `add_window_drops_projects_open_elsewhere_and_remove_window_closes_its_projects`, `all_open_lists_the_open_projects_of_every_window` | A hand-edited or new window never shares a project; servers and watching see every window's projects |
+| `a_new_window_takes_the_layout_but_shows_browse_and_the_projects_bar` | A new window's layout |
+| `a_format_1_file_becomes_the_first_window`, `projects_round_trip` | The migration (open projects, view, layout, tabs, base branches) and a round trip with two windows and a place |
+| `windows_are_saved_back_to_front_with_unknown_ones_first`, `a_window_gets_its_own_events_and_the_shared_ones` | The saved window order; one window's selection, closed projects and refresh never reach another window |
+| `a_new_window_steps_down_and_right_of_the_front_one` and three more placement tests | The new window's place and a restored window on a smaller or missing display |
+| `a_document_two_windows_show_stays_open_until_both_let_go`, `the_servers_see_a_new_revision_whenever_the_text_changes` | A language server keeps a document that another window still shows, and gets every text change from any window |
+| `each_shortcut_reaches_its_action` | ⌘N, ⇧⌘W, ⌘M and ⌘` in Browse, Review, the Terminal view and a focused terminal |
+
+The model, persistence, placement and viewer tests failed first. GUI: manual check #95 passed on `dist/RAD.app` with the test folders: one JDT LS for B while two windows ran; the close and quit questions counted the right sessions; three windows came back at their places. Found in that run and fixed: macOS's own ⌘` did not switch GPUI windows, so RAD binds ⌘` (Window → Next Window) itself; a real ⌘` key press still needs a check on the owner's keyboard. After the final review: the shared language server now gives each document text its own revision (two windows' counters could match for different text, so a change was not sent; `the_servers_see_a_new_revision_whenever_the_text_changes`), and ⌘Q with every window minimized brings the front window back with its question (before, the question opened in a minimized window). Also checked then: a window minimized or full screen at quit saves its normal place and comes back there as a normal window.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

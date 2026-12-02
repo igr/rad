@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::browse::document::{DocUri, file_uri};
 use crate::projects::model::ProjectId;
-use crate::projects::session::{FsChange, Session};
+use crate::projects::shared::{FsChange, Projects, ProjectsEvent};
 use build_root::{BuildRoot, build_root_for, is_build_file};
 use position::{LineIndex, PositionEncoding};
 use settings::LanguageSettings;
@@ -217,6 +217,43 @@ fn apply_progress(progress: &mut HashMap<String, Progress>, params: &Value) {
 type ConnectionTask = Task<Result<Arc<Connection>, String>>;
 type PositionRequest = (ServerKey, ConnectionTask, Value);
 
+/// Which Browse views show each document. A document closes in its server when the last one
+/// lets go, so a document that two windows show stays open while one of them closes it.
+#[derive(Default)]
+struct Viewers(HashMap<DocUri, HashSet<EntityId>>);
+
+impl Viewers {
+    fn show(&mut self, uri: &DocUri, viewer: EntityId) {
+        self.0.entry(uri.clone()).or_default().insert(viewer);
+    }
+
+    /// Forgets that `viewer` shows `uri`; true when no viewer is left.
+    fn hide(&mut self, uri: &DocUri, viewer: EntityId) -> bool {
+        let Some(viewers) = self.0.get_mut(uri) else {
+            return true;
+        };
+        viewers.remove(&viewer);
+        if viewers.is_empty() {
+            self.0.remove(uri);
+            return true;
+        }
+        false
+    }
+}
+
+/// The revision the servers see for a document's `text`: the same while the text stays, a new
+/// one when it changes. Each Browse view counts its own revisions, so two windows' numbers could
+/// match for different text; RAD gives the servers its own.
+fn sync_revision(docs: &HashMap<DocUri, DocInfo>, next: &mut u64, uri: &DocUri, text: &str) -> u64 {
+    match docs.get(uri) {
+        Some(doc) if *doc.text == *text => doc.revision,
+        _ => {
+            *next += 1;
+            *next
+        }
+    }
+}
+
 /// Documents RAD knows: text snapshot, revision and the server they belong to.
 struct DocInfo {
     text: Arc<str>,
@@ -225,11 +262,14 @@ struct DocInfo {
 }
 
 pub struct LanguageManager {
-    session: Entity<Session>,
+    projects: Entity<Projects>,
     settings: LanguageSettings,
     settings_note: Option<String>,
     servers: HashMap<ServerKey, Server>,
     docs: HashMap<DocUri, DocInfo>,
+    /// The last revision given to a document text (see `sync_revision`).
+    next_revision: u64,
+    viewers: Viewers,
     /// Which server a virtual document came from.
     virtual_owner: HashMap<DocUri, ServerKey>,
     log_dir: PathBuf,
@@ -238,10 +278,15 @@ pub struct LanguageManager {
     env_pending: bool,
     /// Build roots whose server state is discarded on the next launch (Reimport).
     pending_wipe: HashSet<ServerKey>,
-    _env_watch: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<LanguageEvent> for LanguageManager {}
+
+/// The app's one `LanguageManager`: every window's documents use its servers.
+pub struct AppLanguage(pub Entity<LanguageManager>);
+
+impl Global for AppLanguage {}
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -251,30 +296,40 @@ pub fn kill_all_server_groups() {
 }
 
 impl LanguageManager {
-    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+    pub fn new(projects: Entity<Projects>, cx: &mut Context<Self>) -> Self {
         let data_dir = crate::projects::persistence::data_dir();
-        let config_dir = session.read(cx).config_dir.clone();
+        let config_dir = projects.read(cx).config_dir.clone();
         let (settings, settings_note) = LanguageSettings::load(&config_dir);
         let log_dir = data_dir.join("logs");
         let _ = std::fs::create_dir_all(&log_dir);
-        let env_watch = cx.observe(&session, |this: &mut Self, session, cx| {
-            if this.env_pending && session.read(cx).login_env.is_some() {
-                this.env_pending = false;
-                this.start_pending(cx);
-            }
-        });
+        let subs = vec![
+            cx.observe(&projects, |this: &mut Self, projects, cx| {
+                if this.env_pending && projects.read(cx).login_env.is_some() {
+                    this.env_pending = false;
+                    this.start_pending(cx);
+                }
+            }),
+            // Once for all windows: file changes and closed projects.
+            cx.subscribe(&projects, |this, _, ev: &ProjectsEvent, cx| match ev {
+                ProjectsEvent::FsChanged(change) => this.files_changed(change, cx),
+                ProjectsEvent::ProjectClosed(..) => this.project_closed(cx),
+                _ => {}
+            }),
+        ];
         Self {
-            session,
+            projects,
             settings,
             settings_note,
             servers: HashMap::new(),
             docs: HashMap::new(),
+            next_revision: 0,
+            viewers: Viewers::default(),
             virtual_owner: HashMap::new(),
             log_dir,
             cache_dir: data_dir.join("cache"),
             env_pending: false,
             pending_wipe: HashSet::new(),
-            _env_watch: env_watch,
+            _subscriptions: subs,
         }
     }
 
@@ -311,7 +366,7 @@ impl LanguageManager {
         change: impl FnOnce(&mut LanguageSettings),
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let config_dir = self.session.read(cx).config_dir.clone();
+        let config_dir = self.projects.read(cx).config_dir.clone();
         let settings =
             crate::config::update_language_servers(&config_dir, change).map_err(|e| {
                 format!(
@@ -350,12 +405,17 @@ impl LanguageManager {
         self.log_dir.clone()
     }
 
-    pub fn status_summary(&self) -> Option<String> {
-        self.servers.values().find_map(|s| match s.status() {
-            LanguageStatus::Starting(m) => Some(format!("{}: {m}", s.key.backend.name())),
-            LanguageStatus::Failed(e) => Some(format!("{}: failed: {e}", s.key.backend.name())),
-            _ => None,
-        })
+    /// The status of a starting or failed server that serves one of `roots`.
+    pub fn status_summary(&self, roots: &[PathBuf]) -> Option<String> {
+        let serves = |s: &&Server| roots.iter().any(|r| serves_project(&s.key.build.root, r));
+        self.servers
+            .values()
+            .filter(serves)
+            .find_map(|s| match s.status() {
+                LanguageStatus::Starting(m) => Some(format!("{}: {m}", s.key.backend.name())),
+                LanguageStatus::Failed(e) => Some(format!("{}: failed: {e}", s.key.backend.name())),
+                _ => None,
+            })
     }
 
     /// The server key for a document opened in `project`.
@@ -374,10 +434,10 @@ impl LanguageManager {
         let path = uri
             .path()
             .ok_or("Git snapshots are not indexed by language services")?;
-        let ws = self.session.read(cx);
+        let ws = self.projects.read(cx);
         let project = project
             .and_then(|id| ws.store.project(id))
-            .or_else(|| ws.store.open_projects().find(|p| path.starts_with(&p.root)))
+            .or_else(|| ws.store.all_open().find(|p| path.starts_with(&p.root)))
             .ok_or("The file is outside every project")?;
         let limit = ws
             .worktree(project.id)
@@ -423,16 +483,19 @@ impl LanguageManager {
 
     // ---- document synchronization
 
+    /// `viewer` (a Browse view) shows the document with this text.
     pub fn document_changed(
         &mut self,
         uri: &DocUri,
         text: Arc<str>,
-        revision: u64,
+        viewer: EntityId,
         cx: &mut Context<Self>,
     ) {
         if Backend::for_uri(uri).is_none() {
             return;
         }
+        self.viewers.show(uri, viewer);
+        let revision = sync_revision(&self.docs, &mut self.next_revision, uri, &text);
         self.docs.insert(
             uri.clone(),
             DocInfo {
@@ -446,7 +509,11 @@ impl LanguageManager {
         cx.notify();
     }
 
-    pub fn document_closed(&mut self, uri: &DocUri, _cx: &mut Context<Self>) {
+    /// `viewer` no longer shows the document; it closes when no window shows it.
+    pub fn document_closed(&mut self, uri: &DocUri, viewer: EntityId, _cx: &mut Context<Self>) {
+        if !self.viewers.hide(uri, viewer) {
+            return;
+        }
         self.docs.remove(uri);
         for s in self.servers.values_mut() {
             if s.opened.remove(uri).is_some()
@@ -533,7 +600,7 @@ impl LanguageManager {
         if self.servers.contains_key(key) {
             return;
         }
-        let Some(login) = self.session.read(cx).login_env.clone() else {
+        let Some(login) = self.projects.read(cx).login_env.clone() else {
             // Resolving executables needs the login shell's PATH (Finder launches lack it).
             self.env_pending = true;
             return;
@@ -860,7 +927,7 @@ impl LanguageManager {
     }
 
     fn keys_for_project(&self, project: ProjectId, cx: &App) -> Vec<ServerKey> {
-        let ws = self.session.read(cx);
+        let ws = self.projects.read(cx);
         let Some(p) = ws.store.project(project) else {
             return Vec::new();
         };
@@ -894,13 +961,13 @@ impl LanguageManager {
         self.restart(keys, true, cx);
     }
 
-    /// Stops the servers that no open project uses any more.
+    /// Stops the servers that no project open in any window uses any more.
     pub fn project_closed(&mut self, cx: &mut Context<Self>) {
-        let ws = self.session.read(cx);
-        let roots: Vec<PathBuf> = ws.store.open_projects().map(|p| p.root.clone()).collect();
+        let ws = self.projects.read(cx);
+        let roots: Vec<PathBuf> = ws.store.all_open().map(|p| p.root.clone()).collect();
         let worktrees: Vec<PathBuf> = ws
             .store
-            .open_projects()
+            .all_open()
             .filter_map(|p| ws.worktree(p.id).map(|w| w.root.clone()))
             .collect();
         let unused: Vec<ServerKey> = self
@@ -924,7 +991,6 @@ impl LanguageManager {
         project: ProjectId,
         uri: &DocUri,
         text: Arc<str>,
-        revision: u64,
         offset: usize,
         cx: &mut Context<Self>,
     ) -> Result<PositionRequest, String> {
@@ -933,6 +999,7 @@ impl LanguageManager {
             .to_lsp()
             .ok_or("This document cannot be sent to a language server")?;
         if matches!(uri, DocUri::File(_)) {
+            let revision = sync_revision(&self.docs, &mut self.next_revision, uri, &text);
             self.docs.insert(
                 uri.clone(),
                 DocInfo {
@@ -959,19 +1026,10 @@ impl LanguageManager {
         project: ProjectId,
         uri: &DocUri,
         text: Arc<str>,
-        revision: u64,
         offset: usize,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
-        self.navigation(
-            project,
-            uri,
-            text,
-            revision,
-            offset,
-            "textDocument/definition",
-            cx,
-        )
+        self.navigation(project, uri, text, offset, "textDocument/definition", cx)
     }
 
     pub fn references(
@@ -979,19 +1037,10 @@ impl LanguageManager {
         project: ProjectId,
         uri: &DocUri,
         text: Arc<str>,
-        revision: u64,
         offset: usize,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
-        self.navigation(
-            project,
-            uri,
-            text,
-            revision,
-            offset,
-            "textDocument/references",
-            cx,
-        )
+        self.navigation(project, uri, text, offset, "textDocument/references", cx)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1000,16 +1049,14 @@ impl LanguageManager {
         project: ProjectId,
         uri: &DocUri,
         text: Arc<str>,
-        revision: u64,
         offset: usize,
         method: &'static str,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
-        let (key, conn, mut params) =
-            match self.position_request(project, uri, text, revision, offset, cx) {
-                Ok(v) => v,
-                Err(e) => return Task::ready(NavResult::Unavailable(e)),
-            };
+        let (key, conn, mut params) = match self.position_request(project, uri, text, offset, cx) {
+            Ok(v) => v,
+            Err(e) => return Task::ready(NavResult::Unavailable(e)),
+        };
         if method == "textDocument/references" {
             params["context"] = json!({"includeDeclaration": false});
         }
@@ -1350,6 +1397,50 @@ mod tests {
     use super::*;
     // `gpui_kit::*` also exports a `test` macro; use the standard one.
     use core::prelude::v1::test;
+
+    /// What the servers see after a window shows `text`: the revision RAD gives it.
+    fn shown(docs: &mut HashMap<DocUri, DocInfo>, next: &mut u64, uri: &DocUri, text: &str) -> u64 {
+        let revision = sync_revision(docs, next, uri, text);
+        docs.insert(
+            uri.clone(),
+            DocInfo {
+                text: Arc::from(text),
+                revision,
+                key: None,
+            },
+        );
+        revision
+    }
+
+    #[test]
+    fn the_servers_see_a_new_revision_whenever_the_text_changes() {
+        // Two windows count their own revisions, so RAD gives the servers its own: a window's
+        // number cannot match an older one for different text.
+        let uri = DocUri::File(PathBuf::from("/p/X.java"));
+        let (mut docs, mut next) = (HashMap::new(), 0);
+        let first = shown(&mut docs, &mut next, &uri, "a");
+        assert_eq!(shown(&mut docs, &mut next, &uri, "a"), first, "same text");
+        let second = shown(&mut docs, &mut next, &uri, "b");
+        assert_ne!(second, first);
+        let third = shown(&mut docs, &mut next, &uri, "a");
+        assert!(
+            third != first && third != second,
+            "text that comes back is a change"
+        );
+    }
+
+    #[test]
+    fn a_document_two_windows_show_stays_open_until_both_let_go() {
+        let uri = DocUri::File(PathBuf::from("/p/A.java"));
+        let (one, two) = (EntityId::from(1u64), EntityId::from(2u64));
+        let mut viewers = Viewers::default();
+        viewers.show(&uri, one);
+        viewers.show(&uri, two);
+        assert!(!viewers.hide(&uri, one));
+        assert!(!viewers.hide(&uri, one));
+        assert!(viewers.hide(&uri, two));
+        assert!(viewers.hide(&uri, two), "a document nobody shows closes");
+    }
 
     #[test]
     fn a_server_stays_while_an_open_project_shares_its_worktree() {

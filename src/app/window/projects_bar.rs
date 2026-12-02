@@ -10,7 +10,7 @@ impl RadWindow {
     pub(super) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = crate::config::colors(cx);
         let ws = self.session.read(cx);
-        let store = &ws.store;
+        let store = ws.store(cx);
         let mut list = v_flex().gap_0p5().px_1();
         if store.projects.is_empty() {
             list = list.child(
@@ -31,10 +31,10 @@ impl RadWindow {
                     ),
             );
         }
-        for project in store.open_projects() {
+        for project in ws.open_projects(cx) {
             list = list.child(self.render_open_row(project, ws, cx));
         }
-        if !store.open.is_empty() {
+        if !ws.open(cx).is_empty() {
             list = list.child(div().mx_1().my_1().h(px(1.)).bg(cx.theme().border));
         }
         let mut full = v_flex().id("project-full-list").flex_shrink_0().px_1();
@@ -121,7 +121,7 @@ impl RadWindow {
         let colors = crate::config::colors(cx);
         let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
         let id = project.id;
-        let runtime = ws.runtime.get(&id);
+        let runtime = ws.runtime(id, cx);
         let (status, color) = match runtime.map(|r| (&r.discovery, r.exists)) {
             Some((_, false)) => ("missing folder".to_string(), cx.theme().danger),
             Some((Discovery::Git(info), _)) => (
@@ -139,7 +139,7 @@ impl RadWindow {
             _ => ("…".to_string(), cx.theme().muted_foreground),
         };
         let sessions = self.terminal.read(cx).running_for_project(id);
-        let is_selected = ws.selected_project() == Some(id);
+        let is_selected = ws.selected_project(cx) == Some(id);
         h_flex()
             .id(SharedString::from(format!("open-{id}")))
             .w_full()
@@ -287,35 +287,49 @@ impl RadWindow {
                     .flex_1()
                     .truncate(),
             )
-            .when(ws.store.is_open(id), |d| {
-                d.child(
+            .map(|d| match ws.window_of(id, cx) {
+                // Open in this window: a dot; open in another window: a ring.
+                Some(key) if key == ws.key => d.child(
                     div()
                         .size(px(7.))
                         .rounded_full()
                         .bg(colors.projects_open_mark),
-                )
+                ),
+                Some(_) => d.child(
+                    div()
+                        .size(px(7.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(colors.projects_open_mark),
+                ),
+                None => d,
             })
             .context_menu(self.project_menu(id, ws, cx))
     }
 
+    /// Opens the project here; one that another window has open shows in that window.
     fn open_project(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
-        self.session.update(cx, |s, cx| s.open_project(id, cx));
-        let view = self.session.read(cx).store.ui.active_view;
+        if let Some(other) = self.session.update(cx, |s, cx| s.open_project(id, cx)) {
+            windows::show(other, Some(id), cx);
+            return;
+        }
+        let view = self.session.read(cx).ui(cx).active_view;
         self.apply_view(view, window, cx);
     }
 
     fn open_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| s.open_group(id, cx));
-        let view = self.session.read(cx).store.ui.active_view;
+        let view = self.session.read(cx).ui(cx).active_view;
         self.apply_view(view, window, cx);
     }
 
     fn close_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
-        let store = &self.session.read(cx).store;
-        let ids: Vec<ProjectId> = store
+        let ws = self.session.read(cx);
+        let ids: Vec<ProjectId> = ws
+            .store(cx)
             .projects_in(Some(id))
             .iter()
-            .filter(|p| store.is_open(p.id))
+            .filter(|p| ws.is_open(p.id, cx))
             .map(|p| p.id)
             .collect();
         self.request_close_projects(ids, window, cx);
@@ -325,7 +339,7 @@ impl RadWindow {
         let name = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .group(id)
             .map(|g| g.name.clone())
             .unwrap_or_default();
@@ -352,11 +366,14 @@ impl RadWindow {
         type Handler = fn(&mut RadWindow, GroupId, &mut Window, &mut Context<RadWindow>);
         let weak = cx.entity().downgrade();
         let terminal = self.terminal.downgrade();
-        let any_open = ws
-            .store
-            .projects_in(Some(id))
+        let members = ws.store(cx).projects_in(Some(id));
+        let any_open = members.iter().any(|p| ws.is_open(p.id, cx));
+        // The members that no window has open, in the group's order.
+        let closed: Vec<ProjectId> = members
             .iter()
-            .any(|p| ws.store.is_open(p.id));
+            .filter(|p| ws.window_of(p.id, cx).is_none())
+            .map(|p| p.id)
+            .collect();
         move |menu, window, cx| {
             TerminalPanel::hide_under_menu(&terminal, window, cx);
             let item = |label: &'static str, f: Handler| {
@@ -365,9 +382,14 @@ impl RadWindow {
                     let _ = weak.update(cx, |this, cx| f(this, id, window, cx));
                 })
             };
+            let closed = closed.clone();
+            let in_new_window = PopupMenuItem::new("Open Group in New Window")
+                .disabled(closed.is_empty())
+                .on_click(move |_, _, cx| windows::open_new(closed.clone(), cx));
             menu.item(item("Open Group", |this, id, window, cx| {
                 this.open_group(id, window, cx)
             }))
+            .item(in_new_window)
             .item(
                 item("Close Group", |this, id, window, cx| {
                     this.close_group(id, window, cx)
@@ -396,29 +418,42 @@ impl RadWindow {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let weak = cx.entity().downgrade();
         let terminal = self.terminal.downgrade();
-        let open = ws.store.is_open(id);
-        let current = ws.store.project(id).and_then(|p| p.group);
+        let here = ws.is_open(id, cx);
+        let elsewhere = ws.window_of(id, cx).filter(|key| *key != ws.key);
+        let current = ws.store(cx).project(id).and_then(|p| p.group);
         let groups: Vec<(GroupId, SharedString)> = ws
-            .store
+            .store(cx)
             .sorted_groups()
             .iter()
             .map(|g| (g.id, g.name.clone().into()))
             .collect();
         move |menu, window, cx| {
             TerminalPanel::hide_under_menu(&terminal, window, cx);
-            let toggle = {
-                let weak = weak.clone();
-                PopupMenuItem::new(if open { "Close" } else { "Open" }).on_click(
-                    move |_, window, cx| {
+            // Closed: Open, Open in New Window; open here: Close; open in another window: Show
+            // Window.
+            let first: Vec<PopupMenuItem> = match (here, elsewhere) {
+                (true, _) => {
+                    let weak = weak.clone();
+                    vec![PopupMenuItem::new("Close").on_click(move |_, window, cx| {
                         let _ = weak.update(cx, |this, cx| {
-                            if open {
-                                this.request_close_projects(vec![id], window, cx);
-                            } else {
-                                this.open_project(id, window, cx);
-                            }
+                            this.request_close_projects(vec![id], window, cx)
                         });
-                    },
-                )
+                    })]
+                }
+                (false, Some(other)) => vec![
+                    PopupMenuItem::new("Show Window")
+                        .on_click(move |_, _, cx| windows::show(other, Some(id), cx)),
+                ],
+                (false, None) => {
+                    let weak = weak.clone();
+                    vec![
+                        PopupMenuItem::new("Open").on_click(move |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| this.open_project(id, window, cx));
+                        }),
+                        PopupMenuItem::new("Open in New Window")
+                            .on_click(move |_, _, cx| windows::open_new(vec![id], cx)),
+                    ]
+                }
             };
             let remove = {
                 let weak = weak.clone();
@@ -427,7 +462,9 @@ impl RadWindow {
                 })
             };
             let (sub_weak, sub_groups) = (weak.clone(), groups.clone());
-            menu.item(toggle)
+            first
+                .into_iter()
+                .fold(menu, |menu, item| menu.item(item))
                 .submenu("Move to Group", window, cx, move |sub, _, _| {
                     let move_to = |group: Option<GroupId>, label: SharedString| {
                         let weak = sub_weak.clone();
@@ -460,8 +497,11 @@ impl RadWindow {
         });
         let session = self.session.clone();
         cx.spawn(async move |_, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                session.update(cx, |s, cx| s.add_projects(paths, group, cx));
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(other) = session.update(cx, |s, cx| s.add_projects(paths, group, cx))
+            {
+                // The chosen folder is open in another window: show that window.
+                cx.update(|cx| windows::show(other, None, cx));
             }
         })
         .detach();

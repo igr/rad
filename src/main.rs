@@ -1,3 +1,5 @@
+use gpui_kit::AppContext as _;
+
 mod app;
 mod browse;
 mod config;
@@ -29,10 +31,14 @@ fn main() {
             config::apply_theme(&theme, cx);
             cx.set_global(theme);
             config::apply_code_font(&config.code_font, cx);
+            let projects = cx.new(projects::shared::Projects::load);
+            let language = cx.new(|cx| language::LanguageManager::new(projects.clone(), cx));
+            cx.set_global(projects::shared::AppProjects(projects));
+            cx.set_global(language::AppLanguage(language));
             app::init(cx);
-            app::open_main_window(cx);
-            cx.on_app_quit(|_| {
-                language::kill_all_server_groups();
+            app::windows::open_saved(cx);
+            cx.on_app_quit(|cx| {
+                app::windows::on_app_quit(cx);
                 async {}
             })
             .detach();

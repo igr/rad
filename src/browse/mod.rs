@@ -142,7 +142,7 @@ pub struct BrowseView {
 
 impl BrowseView {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let language = cx.new(|cx| LanguageManager::new(session.clone(), cx));
+        let language = cx.global::<crate::language::AppLanguage>().0.clone();
         let subs = vec![
             cx.subscribe_in(
                 &session,
@@ -170,15 +170,27 @@ impl BrowseView {
         }
     }
 
-    pub fn shutdown(&mut self, cx: &mut Context<Self>) {
-        self.language.update(cx, |l, cx| l.shutdown_all(cx));
+    /// The window closes: its documents no longer keep their language servers busy.
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        let viewer = cx.entity_id();
+        for uri in self.docs.keys() {
+            self.language
+                .update(cx, |l, cx| l.document_closed(uri, viewer, cx));
+        }
         self.projects.clear();
         self.docs.clear();
         self.loading.clear();
     }
 
+    /// A starting or failed language server of this window's open projects.
     pub fn status_summary(&self, cx: &App) -> Option<String> {
-        self.language.read(cx).status_summary()
+        let roots: Vec<PathBuf> = self
+            .session
+            .read(cx)
+            .open_projects(cx)
+            .map(|p| p.root.clone())
+            .collect();
+        self.language.read(cx).status_summary(&roots)
     }
 
     /// Turns compact folder rows on or off in every project's file tree.
@@ -199,7 +211,7 @@ impl BrowseView {
     }
 
     fn selected(&self, cx: &App) -> Option<ProjectId> {
-        self.session.read(cx).selected_project()
+        self.session.read(cx).selected_project(cx)
     }
 
     fn on_session_event(&mut self, ev: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,14 +225,14 @@ impl BrowseView {
                         .values()
                         .flat_map(|p| p.tabs.iter().map(|t| t.uri.clone()))
                         .collect();
+                    let viewer = cx.entity_id();
                     for uri in released_uris(&closed, &shown) {
                         self.docs.remove(&uri);
                         self.loading.remove(&uri);
                         self.language
-                            .update(cx, |l, cx| l.document_closed(&uri, cx));
+                            .update(cx, |l, cx| l.document_closed(&uri, viewer, cx));
                     }
                 }
-                self.language.update(cx, |l, cx| l.project_closed(cx));
             }
             SessionEvent::FsChanged(change) => {
                 let change = change.clone();
@@ -242,8 +254,6 @@ impl BrowseView {
                 for uri in affected {
                     self.load_doc(uri, window, cx);
                 }
-                self.language
-                    .update(cx, |l, cx| l.files_changed(&change, cx));
                 self.load_tree_dirs(cx);
                 let ws = self.session.read(cx);
                 let touched: Vec<ProjectId> = self
@@ -251,7 +261,7 @@ impl BrowseView {
                     .keys()
                     .copied()
                     .filter(|id| {
-                        ws.worktree(*id).is_some_and(|w| {
+                        ws.worktree(*id, cx).is_some_and(|w| {
                             change.touches(&w.root)
                                 || change.touches(&w.git_dir)
                                 || change.touches(&w.common_dir)
@@ -296,7 +306,11 @@ impl BrowseView {
 
     /// Reads `git status` of the project's worktree in the background, for the tree colors.
     fn refresh_git(&mut self, id: ProjectId, cx: &mut Context<Self>) {
-        let worktree = self.session.read(cx).worktree(id).map(|w| w.root.clone());
+        let worktree = self
+            .session
+            .read(cx)
+            .worktree(id, cx)
+            .map(|w| w.root.clone());
         let Some(p) = self.projects.get_mut(&id) else {
             return;
         };
@@ -364,10 +378,15 @@ impl BrowseView {
             return;
         }
         let ws = self.session.read(cx);
-        let Some(project) = ws.store.project(id) else {
+        let Some(project) = ws.store(cx).project(id) else {
             return;
         };
-        let saved = ws.store.ui.projects.get(&id).cloned().unwrap_or_default();
+        let saved = ws
+            .store(cx)
+            .project_ui
+            .get(&id)
+            .cloned()
+            .unwrap_or_default();
         let mut tree = FileTree::new(project.root.clone(), saved.expanded_dirs.clone());
         tree.compact = crate::config::compact_folders(cx);
         let browse = ProjectBrowse {
@@ -477,12 +496,13 @@ impl BrowseView {
             ));
         }
         self.session.update(cx, |s, cx| {
-            for (id, ui) in states {
-                if s.store.project(id).is_some() {
-                    s.store.ui.projects.insert(id, ui);
+            s.update_store(cx, |store| {
+                for (id, ui) in states {
+                    if store.project(id).is_some() {
+                        store.project_ui.insert(id, ui);
+                    }
                 }
-            }
-            s.mark_dirty(cx);
+            })
         });
     }
 
@@ -520,7 +540,7 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.session.read(cx).selected_project() != Some(project) {
+        if self.session.read(cx).selected_project(cx) != Some(project) {
             self.session
                 .update(cx, |s, cx| s.select_project(project, cx));
         }
@@ -651,10 +671,10 @@ impl BrowseView {
             if entry.content.text().is_none() {
                 entry.outline = None;
             }
-            let revision = entry.revision;
             if let (Some(text), DocUri::File(_)) = (entry.content.text().cloned(), &uri) {
+                let viewer = cx.entity_id();
                 self.language
-                    .update(cx, |l, cx| l.document_changed(&uri, text, revision, cx));
+                    .update(cx, |l, cx| l.document_changed(&uri, text, viewer, cx));
             }
             self.compute_outline(uri.clone(), cx);
         }
@@ -772,8 +792,9 @@ impl BrowseView {
         if !still_open {
             self.docs.remove(&tab.uri);
             self.loading.remove(&tab.uri);
+            let viewer = cx.entity_id();
             self.language
-                .update(cx, |l, cx| l.document_closed(&tab.uri, cx));
+                .update(cx, |l, cx| l.document_closed(&tab.uri, viewer, cx));
         }
         self.save_ui(cx);
         cx.notify();
@@ -828,7 +849,7 @@ impl BrowseView {
         let Some(root) = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .project(id)
             .map(|p| p.root.clone())
         else {
@@ -880,7 +901,7 @@ impl BrowseView {
         let Some(root) = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .project(project)
             .map(|p| p.root.clone())
         else {
@@ -952,31 +973,23 @@ impl BrowseView {
 
     // ---- language actions
 
-    fn cursor_request(&self, cx: &App) -> Option<(ProjectId, DocUri, Arc<str>, u64, usize, u64)> {
+    fn cursor_request(&self, cx: &App) -> Option<(ProjectId, DocUri, Arc<str>, usize, u64)> {
         let id = self.selected(cx)?;
         let p = self.projects.get(&id)?;
         let tab = p.tabs.get(p.active?)?;
         let entry = self.docs.get(&tab.uri)?;
         let text = entry.content.text()?.clone();
         let offset = tab.editor.read(cx).cursor();
-        Some((
-            id,
-            tab.uri.clone(),
-            text,
-            entry.revision,
-            offset,
-            p.nav_generation,
-        ))
+        Some((id, tab.uri.clone(), text, offset, p.nav_generation))
     }
 
     fn request_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((project, uri, text, revision, offset, generation)) = self.cursor_request(cx)
-        else {
+        let Some((project, uri, text, offset, generation)) = self.cursor_request(cx) else {
             return;
         };
         let task = self.language.update(cx, |l, cx| match kind {
-            NavKind::Definitions => l.definition(project, &uri, text, revision, offset, cx),
-            NavKind::References => l.references(project, &uri, text, revision, offset, cx),
+            NavKind::Definitions => l.definition(project, &uri, text, offset, cx),
+            NavKind::References => l.references(project, &uri, text, offset, cx),
         });
         self.handle_nav_task(project, generation, kind, task, window, cx);
     }
@@ -1009,8 +1022,8 @@ impl BrowseView {
                         return;
                     };
                     let ws = this.session.read(cx);
-                    let same_project = ws.selected_project() == Some(project);
-                    let browse_visible = ws.store.ui.active_view == ViewKind::Browse;
+                    let same_project = ws.selected_project(cx) == Some(project);
+                    let browse_visible = ws.ui(cx).active_view == ViewKind::Browse;
                     let action = nav_reply_action(
                         generation,
                         p.nav_generation,
@@ -1440,7 +1453,7 @@ impl BrowseView {
         let root = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .project(id)
             .map(|p| p.root.clone())
             .unwrap_or_default();
@@ -1671,7 +1684,7 @@ impl BrowseView {
             return None;
         };
         let text = self.docs.get(&tab.uri)?.content.text()?;
-        let root = &self.session.read(cx).store.project(project)?.root;
+        let root = &self.session.read(cx).store(cx).project(project)?.root;
         let selection = tab.editor.read(cx).selected_range();
         Some(copy_reference(path, root, text, selection))
     }
@@ -1709,7 +1722,7 @@ impl BrowseView {
         let message = entry.and_then(|e| e.content.describe());
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
         let header = match &tab.uri {
-            DocUri::File(path) => match self.session.read(cx).store.project(id) {
+            DocUri::File(path) => match self.session.read(cx).store(cx).project(id) {
                 Some(p) => path_label(path, &p.root),
                 None => tilde(path),
             },
@@ -1743,7 +1756,7 @@ impl BrowseView {
             DocUri::File(path) if justfile::is_justfile(path) => self
                 .session
                 .read(cx)
-                .store
+                .store(cx)
                 .project(id)
                 .map(|project| (project.root.clone(), path.clone())),
             _ => None,
@@ -2015,7 +2028,7 @@ impl BrowseView {
         let root = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .project(id)
             .map(|p| p.root.clone())
             .unwrap_or_default();
@@ -2190,15 +2203,14 @@ impl Render for BrowseView {
         let exists = self
             .session
             .read(cx)
-            .runtime
-            .get(&id)
+            .runtime(id, cx)
             .map(|r| r.exists)
             .unwrap_or(true);
         if !exists {
             let root = self
                 .session
                 .read(cx)
-                .store
+                .store(cx)
                 .project(id)
                 .map(|p| tilde(&p.root))
                 .unwrap_or_default();
@@ -2217,7 +2229,7 @@ impl Render for BrowseView {
                 .into_any_element();
         }
         let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
-        let ui = &self.session.read(cx).store.ui;
+        let ui = self.session.read(cx).ui(cx);
         let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
         let available = view_width(
             f32::from(window.viewport_size().width),
@@ -2250,13 +2262,14 @@ impl Render for BrowseView {
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
                 session.update(cx, |s, cx| {
-                    if let Some(w) = sizes.first() {
-                        s.store.ui.file_panel_width = f32::from(*w);
-                    }
-                    if sizes.len() == 3 {
-                        s.store.ui.outline_width = f32::from(sizes[2]);
-                    }
-                    s.mark_dirty(cx);
+                    s.update_ui(cx, |ui| {
+                        if let Some(w) = sizes.first() {
+                            ui.file_panel_width = f32::from(*w);
+                        }
+                        if sizes.len() == 3 {
+                            ui.outline_width = f32::from(sizes[2]);
+                        }
+                    })
                 });
             })
             .child(

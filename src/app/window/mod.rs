@@ -21,10 +21,12 @@ use super::settings::LanguageSettingsView;
 use super::*;
 use crate::browse::BrowseView;
 use crate::config::UiTheme;
-use crate::projects::model::{ProjectId, ViewKind, group_name};
+use crate::projects::model::{ProjectId, SavedBounds, ViewKind, group_name};
 use crate::projects::session::{Discovery, Session, SessionEvent};
+use crate::projects::shared::{AppProjects, WindowKey};
 use crate::review::view::ReviewView;
 use crate::terminal::panel::TerminalPanel;
+use gpui_libghostty::TerminalTheme;
 
 pub struct RadWindow {
     session: Entity<Session>,
@@ -38,6 +40,11 @@ pub struct RadWindow {
     shut_down: bool,
     /// Problems in config.json already shown; shown again only when they change.
     config_notes: Vec<String>,
+    /// The shared settings that this window's views show: the theme (name, file text, terminal
+    /// colors), Compact Folders, and Claude and Codex.
+    theme_shown: (String, String, Option<TerminalTheme>),
+    compact_shown: bool,
+    agents_shown: crate::config::ShowAgents,
     /// The Projects bar and the view beside it.
     main_layout: FittedLayout,
     _subscriptions: Vec<Subscription>,
@@ -46,8 +53,7 @@ pub struct RadWindow {
 impl RadWindow {
     fn toggle_projects(&mut self, _: &ToggleProjects, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| {
-            s.store.ui.sidebar_visible = !s.store.ui.sidebar_visible;
-            s.mark_dirty(cx);
+            s.update_ui(cx, |ui| ui.sidebar_visible = !ui.sidebar_visible)
         });
         cx.notify();
     }
@@ -63,7 +69,6 @@ impl RadWindow {
             window.push_notification(n, cx);
         }
         self.use_theme(theme, cx);
-        window.refresh();
     }
 
     /// View → Compact Folders: turns compact folder rows on or off and saves it in `config.json`.
@@ -99,39 +104,67 @@ impl RadWindow {
         self.use_show_agents(shown, cx);
     }
 
-    /// Gives the Claude and Codex setting to the Terminal view and to the menu's check marks.
+    /// Gives the Claude and Codex setting to every window and to the menu's check marks.
     fn use_show_agents(&mut self, shown: crate::config::ShowAgents, cx: &mut Context<Self>) {
         cx.set_global(shown);
-        self.terminal.update(cx, |t, cx| {
-            t.load_past(cx);
-            cx.notify();
-        });
         crate::app::set_menus(cx);
     }
 
-    /// Gives the compact-folders setting to Browse and to the menu's check mark.
+    /// Gives the compact-folders setting to every window and to the menu's check mark.
     fn use_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
         cx.set_global(crate::config::CompactFolders(on));
-        self.browse
-            .update(cx, |b, cx| b.set_compact_folders(on, cx));
         crate::app::set_menus(cx);
     }
 
     /// Applies `theme` when it differs from the current one, and lists the themes in the menu.
+    /// Every window then takes its colors (see `theme_changed`).
     fn use_theme(&mut self, theme: UiTheme, cx: &mut Context<Self>) {
         let current = cx.global::<UiTheme>();
         let menus = current.name != theme.name || current.names != theme.names;
         let changed = current.name != theme.name || current.source != theme.source;
-        let terminal = (current.terminal != theme.terminal).then_some(theme.terminal);
         if changed {
             crate::config::apply_theme(&theme, cx);
-        }
-        if let Some(colors) = terminal {
-            self.terminal.update(cx, |t, cx| t.apply_theme(colors, cx));
         }
         cx.set_global(theme);
         if menus {
             crate::app::set_menus(cx);
+        }
+    }
+
+    /// The theme changed (in any window): this window's terminals take its colors, and the
+    /// window draws again.
+    fn theme_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = cx.global::<UiTheme>();
+        let shown = (theme.name.clone(), theme.source.clone(), theme.terminal);
+        if shown == self.theme_shown {
+            return;
+        }
+        if shown.2 != self.theme_shown.2 {
+            self.terminal.update(cx, |t, cx| t.apply_theme(shown.2, cx));
+        }
+        self.theme_shown = shown;
+        window.refresh();
+    }
+
+    /// Compact Folders changed (in any window): this window's file trees follow.
+    fn compact_changed(&mut self, cx: &mut Context<Self>) {
+        let on = crate::config::compact_folders(cx);
+        if on != self.compact_shown {
+            self.compact_shown = on;
+            self.browse
+                .update(cx, |b, cx| b.set_compact_folders(on, cx));
+        }
+    }
+
+    /// Claude or Codex was shown or hidden (in any window): this window's Terminal view follows.
+    fn agents_changed(&mut self, cx: &mut Context<Self>) {
+        let shown = crate::config::show_agents(cx);
+        if shown != self.agents_shown {
+            self.agents_shown = shown;
+            self.terminal.update(cx, |t, cx| {
+                t.load_past(cx);
+                cx.notify();
+            });
         }
     }
 
@@ -168,17 +201,35 @@ impl RadWindow {
             }
             self.config_notes = notes;
         }
-        window.refresh();
+        // The code font is part of the UI kit's theme: every window draws again.
+        cx.refresh_windows();
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let session = cx.new(Session::load);
+    /// The window `key` of `Projects`; `notices` show once it is open.
+    pub fn new(
+        key: WindowKey,
+        notices: Vec<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let projects = cx.global::<AppProjects>().0.clone();
+        let session = cx.new(|cx| Session::new(projects, key, cx));
         let browse = cx.new(|cx| BrowseView::new(session.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPanel::new(session.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(session.clone(), browse.clone(), window, cx));
         let subs = vec![
             cx.observe(&session, |_, _, cx| cx.notify()),
             cx.observe(&terminal, |_, _, cx| cx.notify()),
+            // Shared settings changed in any window.
+            cx.observe_global_in::<UiTheme>(window, |this, window, cx| {
+                this.theme_changed(window, cx)
+            }),
+            cx.observe_global_in::<crate::config::CompactFolders>(window, |this, _, cx| {
+                this.compact_changed(cx)
+            }),
+            cx.observe_global_in::<crate::config::ShowAgents>(window, |this, _, cx| {
+                this.agents_changed(cx)
+            }),
             cx.subscribe_in(
                 &session,
                 window,
@@ -199,11 +250,6 @@ impl RadWindow {
                     this.reload_config(window, cx);
                 }
             }),
-            // Every quit runs this, also Dock → Quit, logout and restart.
-            cx.on_app_quit(|this, cx| {
-                this.shutdown(cx);
-                async {}
-            }),
         ];
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -219,17 +265,20 @@ impl RadWindow {
             closing_confirmed: false,
             shut_down: false,
             config_notes: Vec::new(),
+            theme_shown: {
+                let theme = cx.global::<UiTheme>();
+                (theme.name.clone(), theme.source.clone(), theme.terminal)
+            },
+            compact_shown: crate::config::compact_folders(cx),
+            agents_shown: crate::config::show_agents(cx),
             main_layout: FittedLayout::default(),
             _subscriptions: subs,
         };
         this.update_title(window, cx);
         // Root (dialogs, notifications) is created after this view; finish setup once it exists.
         cx.defer_in(window, |this, window, cx| {
-            let view = this.session.read(cx).store.ui.active_view;
+            let view = this.session.read(cx).ui(cx).active_view;
             this.apply_view(view, window, cx);
-            let notices = this
-                .session
-                .update(cx, |s, _| std::mem::take(&mut s.notices));
             for n in notices {
                 window.push_notification(n, cx);
             }
@@ -241,8 +290,8 @@ impl RadWindow {
     fn update_title(&self, window: &mut Window, cx: &mut Context<Self>) {
         let s = self.session.read(cx);
         let title = s
-            .selected_project()
-            .and_then(|id| s.store.project(id))
+            .selected_project(cx)
+            .and_then(|id| s.store(cx).project(id))
             .map(|p| format!("{} — RAD", p.name))
             .unwrap_or_else(|| "RAD".into());
         window.set_window_title(&title);
@@ -259,7 +308,7 @@ impl RadWindow {
 
     /// Puts keyboard focus on something the current view draws, so shortcuts and menus work.
     fn focus_current_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.session.read(cx).store.ui.active_view {
+        match self.session.read(cx).ui(cx).active_view {
             ViewKind::Browse => self.browse.update(cx, |b, cx| b.focus_main(window, cx)),
             ViewKind::Review => self.review.update(cx, |r, cx| r.focus(window, cx)),
             ViewKind::Terminal => self.terminal.update(cx, |t, cx| t.focus_active(window, cx)),
@@ -272,23 +321,58 @@ impl RadWindow {
         }
         let running = self.terminal.read(cx).running_count();
         if running == 0 {
-            self.shutdown(cx);
+            self.finish_close(window, cx);
             return true;
         }
         self.confirm_terminate_all(running, CloseKind::Window, window, cx);
         false
     }
 
-    fn shutdown(&mut self, cx: &mut Context<Self>) {
+    /// The window closes: with other windows open, its projects close and RAD forgets it; the
+    /// last window is saved, so the next start opens it again.
+    fn finish_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.shutdown(window, cx);
+        let (projects, key) = {
+            let s = self.session.read(cx);
+            (s.projects.clone(), s.key)
+        };
+        if super::windows::count(cx) > 1 {
+            projects.update(cx, |p, cx| p.forget_window(key, cx));
+        } else {
+            projects.update(cx, |p, _| p.save_now());
+        }
+        super::windows::unregister(key, cx);
+    }
+
+    /// Saves the window's place and Browse state and stops its terminal sessions. Runs once.
+    pub fn shutdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shut_down {
             return;
         }
         self.shut_down = true;
-        // UI state first, then one synchronous save (a delayed save would not run at quit).
+        let bounds = saved_bounds(window, cx);
+        self.session.update(cx, |s, cx| s.set_bounds(bounds, cx));
         self.browse.update(cx, |b, cx| b.save_ui(cx));
-        self.session.update(cx, |s, _| s.save_now());
         self.terminal.update(cx, |t, cx| t.terminate_all(cx));
-        self.browse.update(cx, |b, cx| b.shutdown(cx));
+        self.browse.update(cx, |b, cx| b.release(cx));
+    }
+
+    pub fn running_sessions(&self, cx: &App) -> usize {
+        self.terminal.read(cx).running_count()
+    }
+
+    pub fn running_for_project(&self, id: ProjectId, cx: &App) -> usize {
+        self.terminal.read(cx).running_for_project(id)
+    }
+
+    pub fn terminate_project(&mut self, id: ProjectId, cx: &mut Context<Self>) {
+        self.terminal
+            .update(cx, |t, cx| t.terminate_project(id, cx));
+    }
+
+    /// Quit with `running` terminal sessions in all windows: asks first.
+    pub fn confirm_quit(&mut self, running: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.confirm_terminate_all(running, CloseKind::Quit, window, cx);
     }
 
     fn confirm_terminate_all(
@@ -317,7 +401,7 @@ impl RadWindow {
                 match kind {
                     CloseKind::Quit => cx.quit(),
                     CloseKind::Window => {
-                        this.shutdown(cx);
+                        this.finish_close(window, cx);
                         window.remove_window();
                     }
                 }
@@ -325,15 +409,6 @@ impl RadWindow {
             window,
             cx,
         );
-    }
-
-    fn on_quit(&mut self, _: &Quit, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self.terminal.read(cx).running_count();
-        if running == 0 {
-            cx.quit();
-        } else {
-            self.confirm_terminate_all(running, CloseKind::Quit, window, cx);
-        }
     }
 
     /// Terminal: the session's name becomes a text field in the header.
@@ -345,7 +420,7 @@ impl RadWindow {
     /// ⌘W closes the active editor tab in Browse and the shown session in Terminal (asking first
     /// when it runs). It never closes the window.
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
-        match self.session.read(cx).store.ui.active_view {
+        match self.session.read(cx).ui(cx).active_view {
             ViewKind::Browse => self.browse.update(cx, |b, cx| b.close_active_tab(cx)),
             ViewKind::Terminal => self.terminal.update(cx, |t, cx| t.close_active(window, cx)),
             ViewKind::Review => {}
@@ -368,7 +443,7 @@ impl RadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.session.read(cx).selected_project() {
+        if let Some(id) = self.session.read(cx).selected_project(cx) {
             self.request_remove_project(id, window, cx);
         }
     }
@@ -382,13 +457,25 @@ impl RadWindow {
         let Some(name) = self
             .session
             .read(cx)
-            .store
+            .store(cx)
             .project(id)
             .map(|p| p.name.clone())
         else {
             return;
         };
-        let running = self.terminal.read(cx).running_for_project(id);
+        // The project's terminal sessions run in the window that has it open.
+        let (key, owner) = {
+            let s = self.session.read(cx);
+            (s.key, s.window_of(id, cx))
+        };
+        let other = owner
+            .filter(|owner| *owner != key)
+            .and_then(|owner| super::windows::find(owner, cx))
+            .and_then(|w| w.view.upgrade());
+        let running = match &other {
+            Some(view) => view.read(cx).running_for_project(id, cx),
+            None => self.terminal.read(cx).running_for_project(id),
+        };
         let kept = "Only RAD's record is removed; files on disk are not touched.";
         let (text, ok) = if running > 0 {
             let sessions = plural(running, "terminal session");
@@ -403,10 +490,12 @@ impl RadWindow {
             text,
             ok,
             move |this, window, cx| {
-                this.terminal
-                    .update(cx, |t, cx| t.terminate_project(id, cx));
+                match &other {
+                    Some(view) => view.update(cx, |w, cx| w.terminate_project(id, cx)),
+                    None => this.terminate_project(id, cx),
+                }
                 this.session.update(cx, |s, cx| s.remove_project(id, cx));
-                let view = this.session.read(cx).store.ui.active_view;
+                let view = this.session.read(cx).ui(cx).active_view;
                 this.apply_view(view, window, cx);
             },
             window,
@@ -431,7 +520,7 @@ impl RadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(id) = self.session.read(cx).selected_project() {
+        if let Some(id) = self.session.read(cx).selected_project(cx) {
             self.request_close_projects(vec![id], window, cx);
         }
     }
@@ -443,8 +532,9 @@ impl RadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let store = &self.session.read(cx).store;
-        let ids: Vec<ProjectId> = ids.into_iter().filter(|id| store.is_open(*id)).collect();
+        let ws = self.session.read(cx);
+        let store = ws.store(cx);
+        let ids: Vec<ProjectId> = ids.into_iter().filter(|id| ws.is_open(*id, cx)).collect();
         let title = match ids.as_slice() {
             [] => return,
             [id] => format!(
@@ -482,7 +572,7 @@ impl RadWindow {
                 .update(cx, |t, cx| t.terminate_project(*id, cx));
             self.session.update(cx, |s, cx| s.close_project(*id, cx));
         }
-        let view = self.session.read(cx).store.ui.active_view;
+        let view = self.session.read(cx).ui(cx).active_view;
         self.apply_view(view, window, cx);
     }
 
@@ -559,7 +649,7 @@ impl RadWindow {
     }
 
     fn set_build_root(&mut self, _: &SetBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.session.read(cx).selected_project() else {
+        let Some(project) = self.session.read(cx).selected_project(cx) else {
             return;
         };
         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -584,7 +674,7 @@ impl RadWindow {
     }
 
     fn clear_build_root(&mut self, _: &ClearBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.session.read(cx).selected_project() else {
+        let Some(project) = self.session.read(cx).selected_project(cx) else {
             return;
         };
         self.session
@@ -620,18 +710,16 @@ impl RadWindow {
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = self.session.read(cx);
-        let view = ws.store.ui.active_view;
+        let view = ws.ui(cx).active_view;
         let project = ws
-            .selected_project()
-            .and_then(|id| ws.store.project(id))
+            .selected_project(cx)
+            .and_then(|id| ws.store(cx).project(id))
             .map(|p| p.name.clone());
         let open: Vec<(ProjectId, SharedString)> = ws
-            .store
-            .open
-            .iter()
-            .filter_map(|id| ws.store.project(*id).map(|p| (*id, p.name.clone().into())))
+            .open_projects(cx)
+            .map(|p| (p.id, p.name.clone().into()))
             .collect();
-        let selected = ws.selected_project();
+        let selected = ws.selected_project(cx);
         let tab = |id: &'static str, label: &'static str, kind: ViewKind, key: &'static str| {
             Button::new(id)
                 .small()
@@ -642,7 +730,7 @@ impl RadWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.apply_view(kind, window, cx)))
         };
         let status = self.browse.read(cx).status_summary(cx);
-        let projects_shown = ws.store.ui.sidebar_visible;
+        let projects_shown = ws.ui(cx).sidebar_visible;
         TitleBar::new().child(
             h_flex()
                 .w_full()
@@ -734,6 +822,20 @@ impl RadWindow {
     }
 }
 
+/// The window's place on its display, to open it there again. A full-screen window keeps the
+/// place it had before.
+fn saved_bounds(window: &Window, cx: &App) -> SavedBounds {
+    let (WindowBounds::Windowed(b) | WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b)) =
+        window.window_bounds();
+    SavedBounds {
+        display: window.display(cx).and_then(|d| d.uuid().ok()),
+        x: f32::from(b.origin.x),
+        y: f32::from(b.origin.y),
+        width: f32::from(b.size.width),
+        height: f32::from(b.size.height),
+    }
+}
+
 /// Go to File and Find in Project open from every view but Terminal: there ⌘K and ⌘⇧F belong
 /// to the shell, so their menu items are off and do not take the keys too.
 fn opens_browse_tools(view: ViewKind) -> bool {
@@ -748,7 +850,7 @@ enum CloseKind {
 
 impl Render for RadWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let ui = &self.session.read(cx).store.ui;
+        let ui = self.session.read(cx).ui(cx);
         let (view, sidebar_width, sidebar_visible) =
             (ui.active_view, ui.sidebar_width, ui.sidebar_visible);
         // In a narrow window the bar gets narrower, so the view keeps room for its panels.
@@ -770,8 +872,7 @@ impl Render for RadWindow {
             .on_resize(move |state, _, cx| {
                 if let Some(w) = state.read(cx).sizes().first().copied() {
                     session.update(cx, |s, cx| {
-                        s.store.ui.sidebar_width = f32::from(w);
-                        s.mark_dirty(cx);
+                        s.update_ui(cx, |ui| ui.sidebar_width = f32::from(w))
                     });
                 }
             })
@@ -799,8 +900,9 @@ impl Render for RadWindow {
             .on_action(
                 cx.listener(|this, _: &ShowReview, w, cx| this.apply_view(ViewKind::Review, w, cx)),
             )
-            .on_action(cx.listener(Self::on_quit))
             .on_action(cx.listener(Self::on_close_window))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::rename_session))
             .on_action(cx.listener(Self::add_project))
@@ -832,7 +934,7 @@ impl Render for RadWindow {
                     .update(cx, |t, cx| t.new_shell_for_selected(window, cx));
             }))
             .on_action(cx.listener(|this, a: &RunInTerminal, window, cx| {
-                let Some(project) = this.session.read(cx).selected_project() else {
+                let Some(project) = this.session.read(cx).selected_project(cx) else {
                     return;
                 };
                 this.apply_view(ViewKind::Terminal, window, cx);

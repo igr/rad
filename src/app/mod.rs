@@ -1,7 +1,9 @@
 pub mod assets;
 pub mod layout;
+pub mod placement;
 mod settings;
 mod window;
+pub mod windows;
 
 use gpui_kit::component::{
     Disableable as _, WindowExt as _,
@@ -25,7 +27,11 @@ actions!(
         NewGroup,
         CloseProject,
         Quit,
+        NewWindow,
+        NextWindow,
         CloseWindow,
+        Minimize,
+        Zoom,
         CloseTab,
         GoBack,
         GoForward,
@@ -118,6 +124,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // In Review ⌘T opens and closes the Tree instead.
         KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-shift-w", CloseWindow, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-m", Minimize, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-n", NewWindow, None),
+        // macOS does not cycle GPUI windows by itself.
+        KeyBinding::new("cmd-`", NextWindow, None),
         KeyBinding::new("cmd-q", Quit, None),
         // Browse-only shortcuts, so they never take keys from a focused terminal.
         KeyBinding::new("cmd-k", QuickOpen, Some(BROWSE_CONTEXT)),
@@ -145,6 +156,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 pub fn init(cx: &mut App) {
     cx.bind_keys(key_bindings());
     set_menus(cx);
+    cx.set_dock_menu(vec![MenuItem::action("New Window", NewWindow)]);
+    // App-wide, so they work from the Dock menu and from every window.
+    cx.on_action(|_: &NewWindow, cx| windows::open_new(Vec::new(), cx));
+    cx.on_action(|_: &Quit, cx| windows::quit(cx));
+    cx.on_action(|_: &NextWindow, cx| windows::next(cx));
 }
 
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
@@ -170,6 +186,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Quit RAD", Quit),
         ]),
         Menu::new("File").items([
+            MenuItem::action("New Window", NewWindow),
+            MenuItem::separator(),
             MenuItem::action("Add Project Folder…", AddProject),
             MenuItem::action("New Group…", NewGroup),
             MenuItem::separator(),
@@ -230,23 +248,14 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Clear Build Root", ClearBuildRoot),
             MenuItem::action("Show Language Server Log", ShowLanguageLog),
         ]),
+        // macOS lists the open windows in the menu named "Window".
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Next Window", NextWindow),
+        ]),
     ]);
-}
-
-pub fn open_main_window(cx: &mut App) {
-    let mut options = gpui_kit::component::TitleBar::window_options();
-    options.window_bounds = Some(WindowBounds::centered(None, size(px(1280.), px(820.)), cx));
-    options.window_min_size = Some(size(px(720.), px(480.)));
-    options.app_id = Some("dev.oblac.rad".into());
-    match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| RadWindow::new(window, cx))
-    }) {
-        Ok(_) => {}
-        Err(e) => {
-            log::error!("cannot open window: {e:#}");
-            cx.quit();
-        }
-    }
 }
 
 /// An alert with Cancel and `ok`; `on_ok` runs on the entity of `cx`.
@@ -404,6 +413,16 @@ mod tests {
             for (key, action) in anywhere {
                 assert!(does(key, names, action), "{key} in {names:?}");
             }
+        }
+        // Window shortcuts work everywhere, also while a terminal has focus.
+        for names in [&editor[..], &terminal[..], &terminal_view[..], &review[..]] {
+            assert!(does("cmd-n", names, &NewWindow), "cmd-n in {names:?}");
+            assert!(
+                does("cmd-shift-w", names, &CloseWindow),
+                "cmd-shift-w in {names:?}"
+            );
+            assert!(does("cmd-m", names, &Minimize), "cmd-m in {names:?}");
+            assert!(does("cmd-`", names, &NextWindow), "cmd-` in {names:?}");
         }
         // ⌘T: a new shell, except in Review, where it opens and closes the Tree.
         assert!(does("cmd-t", &editor, &NewShell));

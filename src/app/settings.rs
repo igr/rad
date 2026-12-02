@@ -144,7 +144,7 @@ impl LanguageSettingsView {
         let dirs = self
             .session
             .read(cx)
-            .login_env
+            .login_env(cx)
             .as_deref()
             .map(|e| e.path_dirs())
             .unwrap_or_else(|| platform::LoginEnvironment::default().path_dirs());

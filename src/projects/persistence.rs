@@ -1,4 +1,4 @@
-//! `projects.json`: the projects, the groups, the open projects and the UI state.
+//! `projects.json`: the projects, the groups, the windows and the per-project state.
 
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -112,14 +112,15 @@ pub fn projects_path(base: &Path) -> PathBuf {
     base.join("projects.json")
 }
 
-/// Reads `projects.json`. The result has no ids that name nothing (see `ProjectStore::sanitize`).
+/// Reads `projects.json`; a format 1 file becomes format 2. The result has no ids that name
+/// nothing (see `ProjectStore::sanitize`).
 pub fn load_projects(base: &Path) -> Result<ProjectStore, LoadError> {
     let bytes = match fs::read(projects_path(base)) {
         Ok(b) => b,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(LoadError::Missing),
         Err(e) => return Err(LoadError::Io(e)),
     };
-    let value: serde_json::Value =
+    let mut value: serde_json::Value =
         serde_json::from_slice(&bytes).map_err(|e| LoadError::Corrupt(e.to_string()))?;
     let version = schema_version(&value)
         .ok_or_else(|| LoadError::Corrupt("missing schema_version".into()))?;
@@ -129,10 +130,36 @@ pub fn load_projects(base: &Path) -> Result<ProjectStore, LoadError> {
             supported: PROJECTS_SCHEMA_VERSION,
         });
     }
+    if version < 2 {
+        migrate_v1(&mut value);
+    }
     let mut store: ProjectStore =
         serde_json::from_value(value).map_err(|e| LoadError::Corrupt(e.to_string()))?;
     store.sanitize();
     Ok(store)
+}
+
+/// Turns a format 1 file into format 2: its `open` and `ui` become the first window, and
+/// `ui.projects` and `ui.review_base` move to the top as `project_ui` and `review_base`.
+fn migrate_v1(value: &mut serde_json::Value) {
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    let open = map.remove("open").unwrap_or_else(|| serde_json::json!([]));
+    let mut ui = map.remove("ui").unwrap_or_else(|| serde_json::json!({}));
+    if let Some(ui) = ui.as_object_mut() {
+        if let Some(projects) = ui.remove("projects") {
+            map.insert("project_ui".into(), projects);
+        }
+        if let Some(base) = ui.remove("review_base") {
+            map.insert("review_base".into(), base);
+        }
+    }
+    map.insert(
+        "windows".into(),
+        serde_json::json!([{ "open": open, "ui": ui }]),
+    );
+    map.insert("schema_version".into(), PROJECTS_SCHEMA_VERSION.into());
 }
 
 fn schema_version(value: &serde_json::Value) -> Option<u32> {
@@ -163,7 +190,7 @@ pub fn save_projects(base: &Path, store: &ProjectStore) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::projects::model::{ProjectId, ProjectUi};
+    use crate::projects::model::{ProjectId, ProjectUi, SavedBounds, ViewKind, WindowState};
 
     #[test]
     fn write_atomic_writes_through_a_link_and_keeps_the_mode() {
@@ -235,10 +262,20 @@ mod tests {
         let mut s = ProjectStore::default();
         let g = s.new_group("Work").unwrap();
         let a = s.add_project("/tmp/with space/a".into(), Some(g));
-        s.add_project("/tmp/b".into(), None);
-        s.open_project(a);
-        s.ui.sidebar_width = 300.0;
-        s.ui.projects.insert(
+        let b = s.add_project("/tmp/b".into(), None);
+        s.add_window(WindowState::default());
+        s.add_window(WindowState::default());
+        s.open_project(0, a);
+        s.open_project(1, b);
+        s.windows[0].ui.sidebar_width = 300.0;
+        s.windows[1].bounds = Some(SavedBounds {
+            display: Some(uuid::Uuid::new_v4()),
+            x: 120.0,
+            y: 80.0,
+            width: 1280.0,
+            height: 820.0,
+        });
+        s.project_ui.insert(
             a,
             ProjectUi {
                 expanded_dirs: vec!["src".into()],
@@ -247,6 +284,44 @@ mod tests {
         );
         save_projects(dir.path(), &s).unwrap();
         assert_eq!(load_projects(dir.path()).unwrap(), s);
+    }
+
+    #[test]
+    fn a_format_1_file_becomes_the_first_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (ProjectId::new(), ProjectId::new());
+        fs::write(
+            projects_path(dir.path()),
+            format!(
+                r#"{{"schema_version":1,
+                "projects":[{{"id":"{a}","name":"a","root":"/p/a"}},{{"id":"{b}","name":"b","root":"/p/b"}}],
+                "open":["{a}","{b}"],
+                "ui":{{"active_view":"review","selected_project":"{b}","sidebar_width":300.0,
+                       "review_base":{{"/w":"develop"}},
+                       "projects":{{"{a}":{{"expanded_dirs":["src"]}}}}}}}}"#
+            ),
+        )
+        .unwrap();
+        let s = load_projects(dir.path()).unwrap();
+        assert_eq!(s.schema_version, 2);
+        assert_eq!(s.windows.len(), 1);
+        let w = &s.windows[0];
+        assert_eq!(w.open, vec![a, b]);
+        assert_eq!(w.ui.active_view, ViewKind::Review);
+        assert_eq!(w.ui.selected_project, Some(b));
+        assert_eq!(w.ui.sidebar_width, 300.0);
+        assert_eq!(w.bounds, None);
+        assert_eq!(s.review_base[Path::new("/w")], "develop");
+        assert_eq!(s.project_ui[&a].expanded_dirs, vec![PathBuf::from("src")]);
+        save_projects(dir.path(), &s).unwrap();
+        let text: serde_json::Value =
+            serde_json::from_slice(&fs::read(projects_path(dir.path())).unwrap()).unwrap();
+        assert!(text.get("windows").is_some(), "{text}");
+        assert!(
+            text.get("open").is_none() && text.get("ui").is_none(),
+            "{text}"
+        );
+        assert_eq!(text["schema_version"], 2);
     }
 
     #[test]
@@ -302,7 +377,8 @@ mod tests {
         )
         .unwrap();
         let s = load_projects(dir.path()).unwrap();
-        assert!(s.open.is_empty());
-        assert_eq!(s.ui.selected_project, None);
+        assert_eq!(s.windows.len(), 1);
+        assert!(s.windows[0].open.is_empty());
+        assert_eq!(s.windows[0].ui.selected_project, None);
     }
 }

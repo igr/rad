@@ -108,7 +108,7 @@ Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/27
 | --- | --- |
 | App config (language servers, theme, code font) | `~/.config/rad/config.json` |
 | Your own themes | `~/.config/rad/themes/*.json` |
-| Projects, groups, open projects, window layout | `~/.config/rad/projects.json` |
+| Projects, groups, windows (open projects, layout, place) | `~/.config/rad/projects.json` |
 | Language server state and indexes | `~/Library/Application Support/RAD/cache/` (safe to delete; rebuilt) |
 | Logs | `~/Library/Application Support/RAD/logs/` (`rad.log`, one file per language server) |
 
@@ -116,11 +116,11 @@ Set `RAD_CONFIG_DIR=/some/dir` to use another config folder. Set `RAD_DATA_DIR=/
 
 A missing `projects.json` starts with an empty project list, and a missing `config.json` is written with the defaults. RAD no longer reads files from earlier versions (`workspaces/`, `app-state.json`, `language-settings.json`); you can delete them.
 
-`projects.json` is versioned JSON written atomically. A file that RAD cannot read (invalid JSON, newer format) is never overwritten: RAD shows a note, starts with an empty list and saves nothing in that run.
+`projects.json` is versioned JSON written atomically. A file that RAD cannot read (invalid JSON, newer format) is never overwritten: RAD shows a note, starts with an empty list and saves nothing in that run. Format 2 keeps one entry per window (its open projects, view, layout and place). RAD reads a format 1 file of an earlier RAD as one window and writes it as format 2; an earlier RAD cannot read format 2, so it shows its note and saves nothing.
 
 ### config.json
 
-RAD writes the file with defaults when it is missing. When the file lacks a setting, for example one that a newer RAD added, RAD adds it at the end with the value it uses; a key missing inside a setting (such as `code_font.size`) is added too. Your values, also wrong ones, and the key order stay; `commit_message` is not added, since it has no default. A read-only file is left as it is; a link to the file (for example from a dotfiles folder) stays a link, and the file keeps its permissions. RAD reads the file again each time its window becomes active, so an edit applies without a restart: theme changes at once, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a font name belongs) only affects that value: the rest of the file still applies.
+RAD writes the file with defaults when it is missing. When the file lacks a setting, for example one that a newer RAD added, RAD adds it at the end with the value it uses; a key missing inside a setting (such as `code_font.size`) is added too. Your values, also wrong ones, and the key order stay; `commit_message` is not added, since it has no default. A read-only file is left as it is; a link to the file (for example from a dotfiles folder) stays a link, and the file keeps its permissions. RAD reads the file again each time one of its windows becomes active, so an edit applies without a restart: the theme changes at once in every window, and changed language servers restart. A file RAD cannot read (invalid JSON, newer format) is never overwritten: RAD uses the defaults and shows a note. A wrong value in one section (for example a number where a font name belongs) only affects that value: the rest of the file still applies.
 
 ```json
 {
@@ -164,7 +164,7 @@ A theme is a JSON file in the UI kit's theme format (`name`, `mode`, `colors`, `
 | --- | --- |
 | `projects_background` | Background of the Projects bar |
 | `projects_active` | Background of the active project in the Projects bar |
-| `projects_open_mark` | The dot that marks an open project in the full list of the Projects bar, and a running session in Terminal |
+| `projects_open_mark` | The dot that marks an open project in the full list of the Projects bar (a ring when another window has it open), and a running session in Terminal |
 | `panel_background` | Background of the side panels: Browse files and outline, the Review list, the Terminal sessions. The center (editor, diff, terminal) uses the kit's `background` and `highlight.editor.background` |
 | `git_new` | Browse file tree: a new file (untracked, or added to the index) |
 | `git_modified` | Browse file tree: a changed or renamed file |
@@ -182,6 +182,8 @@ Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A mis
 
 **Push and Force Push.** The buttons under the Tree push the current branch. Push sends it to its upstream; a branch without an upstream goes to `origin` under the same name and gets `origin` as its upstream. Force Push asks first and uses `--force-with-lease`: Git refuses it when the remote branch changed after your last fetch. Git runs without a terminal, so a remote that asks for a password fails; use an SSH key in an agent or a credential helper. Git's error text shows under the buttons. A detached HEAD, or a branch without an upstream in a repository without `origin`, is refused with a note.
 
+**Windows.** File → New Window (⌘N), or New Window in the menu of RAD's Dock icon, opens an empty window. Each window has its own open projects, selected project, view, terminal sessions and layout. All windows share the project list, the groups, the settings of `config.json` (a change shows in every window) and the language servers. A project is open in one window at a time: in the other windows its row in the Projects bar has a ring instead of a dot, and a click on it (or Show Window in its right-click menu) brings its window to the front. Right-click a closed project for Open in New Window, or a group for Open Group in New Window (its projects that no window has open). File → Close Window (⇧⌘W) or the red button closes a window: RAD asks first when terminal sessions run in it, and its projects close. Closing the last window quits RAD. The Window menu lists the windows; ⌘M minimizes the window, and Next Window (⌘`) brings the next RAD window to the front. At the next start, RAD opens every window that was open at quit, with its projects, view, size and place; a window on a display that is gone opens in the middle of the main display.
+
 **Narrow window.** Side panels keep the width you give them. In a window too narrow for that, they get narrower, so the editor and the diff keep at least 240 px; the Projects bar gets narrower below a window width of about 780 px. No side panel gets narrower than 160 px (the outline 140 px). Your widths are kept, and the panels get them back in a wider window. A drag in a narrow window saves the widths you then see. In a narrow list or Tree, rows cut their text with "…": a file name keeps its start, and in the Tree the author gives up its width first, then the date, then the badges.
 
 **Stage and Commit.** Stage adds the checked files as they are on disk. Commit commits exactly the checked files (`git commit --only`): it adds the checked new files first, other staged files stay staged, and a rejected commit (for example by a hook) leaves the index as it was: the checked new files are taken out again. Commit refuses a staged deletion whose file is still on disk (for example after `git rm --cached`), because Git would commit the file as it is on disk; commit that change in the Terminal. Git runs with your login shell's `PATH`, so hooks find tools such as `npx` or `gpg` after a Finder launch. Any number of files fits: RAD gives Git the paths in a file.
@@ -198,4 +200,4 @@ Language Settings (Language menu) changes only the commands and JDK homes in `la
 - In Browse, the button under the editor (or ⌥⌘C, Edit → Copy Reference, or Copy Reference in the editor's right-click menu) copies a reference to the open file for a terminal or an AI prompt: its path from the project folder (where terminals start) with the selected lines, for example `docs/Foo.md:23-34` (one line: `docs/Foo.md:23`; no selection: the path only). A file outside the project gets its absolute path. A dependency source or a Git snapshot has no reference: the button is not there, and Copy Reference is off.
 - RAD does not change your shell files, `PATH` or terminal preferences.
 - The terminal is drawn above the rest of the window, so it hides while a dialog, a note or a menu of the Projects bar or the title bar is open. A note shows for a few seconds. The right-click menu of a session is a macOS menu, so the terminal stays visible.
-- Quitting RAD or closing its window asks before it stops running sessions. Quitting from the Dock or at logout cannot be cancelled by RAD; sessions are then stopped without a prompt, and RAD still saves its window and tab state.
+- Quitting RAD asks once before it stops the running sessions of all windows; closing a window asks about the sessions of that window. Quitting from the Dock or at logout cannot be cancelled by RAD; sessions are then stopped without a prompt, and RAD still saves its windows and tab state.

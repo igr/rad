@@ -1,4 +1,4 @@
-//! Projects, groups and the open projects: what `projects.json` holds.
+//! Projects, groups and the windows with their open projects: what `projects.json` holds.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-pub const PROJECTS_SCHEMA_VERSION: u32 = 1;
+/// Format 2 keeps one `WindowState` per window; format 1 had one `open` list and one `ui`.
+pub const PROJECTS_SCHEMA_VERSION: u32 = 2;
 
 macro_rules! id_type {
     ($name:ident) => {
@@ -86,7 +87,7 @@ impl Project {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-/// Window layout, view settings and the saved state of each project.
+/// One window's view, selection and layout.
 pub struct UiState {
     #[serde(default)]
     pub active_view: ViewKind,
@@ -112,11 +113,6 @@ pub struct UiState {
     pub review_tree: bool,
     #[serde(default = "default_review_tree_width")]
     pub review_tree_width: f32,
-    /// Base branch per worktree root. No entry means `main`, then `master`.
-    #[serde(default)]
-    pub review_base: BTreeMap<PathBuf, String>,
-    #[serde(default)]
-    pub projects: BTreeMap<ProjectId, ProjectUi>,
 }
 
 /// What Review compares.
@@ -132,42 +128,108 @@ pub enum ReviewMode {
 }
 
 fn default_sidebar_width() -> f32 {
-    220.
+    UiState::DEFAULT.sidebar_width
 }
 fn default_true() -> bool {
     true
 }
 fn default_outline_width() -> f32 {
-    240.
+    UiState::DEFAULT.outline_width
 }
 fn default_file_panel_width() -> f32 {
-    260.
+    UiState::DEFAULT.file_panel_width
 }
 fn default_review_list_width() -> f32 {
-    320.
+    UiState::DEFAULT.review_list_width
 }
 fn default_review_tree_width() -> f32 {
-    360.
+    UiState::DEFAULT.review_tree_width
+}
+
+impl UiState {
+    pub const DEFAULT: UiState = UiState {
+        active_view: ViewKind::Browse,
+        selected_project: None,
+        sidebar_width: 220.,
+        sidebar_visible: true,
+        outline_width: 240.,
+        file_panel_width: 260.,
+        review_list_width: 320.,
+        review_split: false,
+        review_mode: ReviewMode::Uncommitted,
+        review_tree: false,
+        review_tree_width: 360.,
+    };
 }
 
 impl Default for UiState {
     fn default() -> Self {
-        Self {
+        Self::DEFAULT
+    }
+}
+
+/// A window's place, relative to the top-left corner of its display.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedBounds {
+    /// The display's UUID; `None` when it was not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display: Option<Uuid>,
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// One window: its open projects (in the order they were opened), its view and layout, and its
+/// place.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct WindowState {
+    #[serde(default)]
+    pub open: Vec<ProjectId>,
+    #[serde(default)]
+    pub ui: UiState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<SavedBounds>,
+}
+
+impl WindowState {
+    /// A new window with `open` open and the first of them selected. It shows Browse and the
+    /// Projects bar; the widths and Review's options come from `layout`.
+    pub fn new(layout: Option<&UiState>, open: Vec<ProjectId>) -> Self {
+        let ui = UiState {
             active_view: ViewKind::Browse,
-            selected_project: None,
-            sidebar_width: default_sidebar_width(),
+            selected_project: open.first().copied(),
             sidebar_visible: true,
-            outline_width: default_outline_width(),
-            file_panel_width: default_file_panel_width(),
-            review_list_width: default_review_list_width(),
-            review_split: false,
-            review_mode: ReviewMode::Uncommitted,
-            review_tree: false,
-            review_tree_width: default_review_tree_width(),
-            review_base: BTreeMap::new(),
-            projects: BTreeMap::new(),
+            ..layout.cloned().unwrap_or_default()
+        };
+        Self {
+            open,
+            ui,
+            bounds: None,
         }
     }
+
+    /// A selection outside the open projects moves to the first open project.
+    fn fix_selection(&mut self) {
+        if !self
+            .ui
+            .selected_project
+            .is_some_and(|s| self.open.contains(&s))
+        {
+            self.ui.selected_project = self.open.first().copied();
+        }
+    }
+}
+
+/// What `ProjectStore::open_project` did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// The project is open in this window now, and selected.
+    Here,
+    /// Another window (this index) has the project open and keeps it.
+    Elsewhere(usize),
+    /// No such project or window.
+    Unknown,
 }
 
 /// Per-project UI state restored on reopen.
@@ -191,7 +253,7 @@ pub struct SavedDocument {
     pub scroll_y: f64,
 }
 
-/// Every project, the groups, the open projects and the UI state.
+/// Every project, the groups, the windows and the per-project state that all windows share.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProjectStore {
     pub schema_version: u32,
@@ -199,11 +261,15 @@ pub struct ProjectStore {
     pub projects: Vec<Project>,
     #[serde(default)]
     pub groups: Vec<Group>,
-    /// Open projects, in the order they were opened.
+    /// The windows, from back to front. A project is open in at most one of them.
     #[serde(default)]
-    pub open: Vec<ProjectId>,
+    pub windows: Vec<WindowState>,
+    /// Base branch per worktree root. No entry means `main`, then `master`.
     #[serde(default)]
-    pub ui: UiState,
+    pub review_base: BTreeMap<PathBuf, String>,
+    /// Saved tabs and folders of each project, restored when it opens again.
+    #[serde(default)]
+    pub project_ui: BTreeMap<ProjectId, ProjectUi>,
 }
 
 impl Default for ProjectStore {
@@ -212,8 +278,9 @@ impl Default for ProjectStore {
             schema_version: PROJECTS_SCHEMA_VERSION,
             projects: Vec::new(),
             groups: Vec::new(),
-            open: Vec::new(),
-            ui: UiState::default(),
+            windows: Vec::new(),
+            review_base: BTreeMap::new(),
+            project_ui: BTreeMap::new(),
         }
     }
 }
@@ -236,13 +303,30 @@ impl ProjectStore {
         self.project(project).and_then(|p| p.group)
     }
 
-    pub fn is_open(&self, id: ProjectId) -> bool {
-        self.open.contains(&id)
+    /// The window that has the project open.
+    pub fn window_of(&self, id: ProjectId) -> Option<usize> {
+        self.windows.iter().position(|w| w.open.contains(&id))
     }
 
-    /// The open projects, in the order they were opened.
-    pub fn open_projects(&self) -> impl Iterator<Item = &Project> {
-        self.open.iter().filter_map(|id| self.project(*id))
+    pub fn is_open_in(&self, w: usize, id: ProjectId) -> bool {
+        self.windows.get(w).is_some_and(|w| w.open.contains(&id))
+    }
+
+    /// The open projects of window `w`, in the order they were opened.
+    pub fn open_projects(&self, w: usize) -> impl Iterator<Item = &Project> {
+        self.windows
+            .get(w)
+            .into_iter()
+            .flat_map(|w| w.open.iter())
+            .filter_map(|id| self.project(*id))
+    }
+
+    /// The open projects of every window.
+    pub fn all_open(&self) -> impl Iterator<Item = &Project> {
+        self.windows
+            .iter()
+            .flat_map(|w| w.open.iter())
+            .filter_map(|id| self.project(*id))
     }
 
     pub fn sorted_groups(&self) -> Vec<&Group> {
@@ -286,11 +370,14 @@ impl ProjectStore {
         id
     }
 
-    /// Closes the project and removes RAD's record of it. Never touches files on disk.
+    /// Closes the project in its window and removes RAD's record of it. Never touches files on
+    /// disk.
     pub fn remove_project(&mut self, id: ProjectId) -> Option<Project> {
-        self.close_project(id);
+        if let Some(w) = self.window_of(id) {
+            self.close_project(w, id);
+        }
         let ix = self.projects.iter().position(|p| p.id == id)?;
-        self.ui.projects.remove(&id);
+        self.project_ui.remove(&id);
         self.drop_from_order(id);
         Some(self.projects.remove(ix))
     }
@@ -315,55 +402,81 @@ impl ProjectStore {
         }
     }
 
-    /// Opens the project (at the end of the open list) and selects it.
-    pub fn open_project(&mut self, id: ProjectId) -> bool {
-        if self.project(id).is_none() {
-            return false;
+    /// Opens the project in window `w` (at the end of its open list) and selects it there,
+    /// unless another window has it open.
+    pub fn open_project(&mut self, w: usize, id: ProjectId) -> Opened {
+        if self.project(id).is_none() || w >= self.windows.len() {
+            return Opened::Unknown;
         }
-        if !self.is_open(id) {
-            self.open.push(id);
+        match self.window_of(id) {
+            Some(other) if other != w => return Opened::Elsewhere(other),
+            Some(_) => {}
+            None => self.windows[w].open.push(id),
         }
-        self.ui.selected_project = Some(id);
-        true
+        self.windows[w].ui.selected_project = Some(id);
+        Opened::Here
     }
 
-    /// Closes the project. A selection on it moves to the next open project, else the previous.
-    pub fn close_project(&mut self, id: ProjectId) -> bool {
-        let Some(ix) = self.open.iter().position(|o| *o == id) else {
+    /// Closes the project in window `w`. A selection on it moves to the next open project of the
+    /// window, else the previous.
+    pub fn close_project(&mut self, w: usize, id: ProjectId) -> bool {
+        let Some(window) = self.windows.get_mut(w) else {
             return false;
         };
-        self.open.remove(ix);
-        if self.ui.selected_project == Some(id) {
-            self.ui.selected_project = self
+        let Some(ix) = window.open.iter().position(|o| *o == id) else {
+            return false;
+        };
+        window.open.remove(ix);
+        if window.ui.selected_project == Some(id) {
+            window.ui.selected_project = window
                 .open
                 .get(ix)
-                .or_else(|| ix.checked_sub(1).and_then(|i| self.open.get(i)))
+                .or_else(|| ix.checked_sub(1).and_then(|i| window.open.get(i)))
                 .copied();
         }
         true
     }
 
-    /// Opens the group's closed projects in name order and returns them. Selects the group's
-    /// first project, unless the selected project is already in the group.
-    pub fn open_group(&mut self, group: GroupId) -> Vec<ProjectId> {
-        if self.group(group).is_none() {
+    /// Opens in window `w` the group's projects that no window has open, in the group's order,
+    /// and returns them. Selects the group's first project that is open in `w`, unless the
+    /// selected project is already in the group.
+    pub fn open_group(&mut self, w: usize, group: GroupId) -> Vec<ProjectId> {
+        if self.group(group).is_none() || w >= self.windows.len() {
             return Vec::new();
         }
         let members = ids_of(self.projects_in(Some(group)));
         let opened: Vec<ProjectId> = members
             .iter()
             .copied()
-            .filter(|id| !self.is_open(*id))
+            .filter(|id| self.window_of(*id).is_none())
             .collect();
-        self.open.extend(&opened);
-        let inside = self
+        let window = &mut self.windows[w];
+        window.open.extend(&opened);
+        let inside = window
             .ui
             .selected_project
             .is_some_and(|s| members.contains(&s));
-        if !inside && let Some(first) = members.first() {
-            self.ui.selected_project = Some(*first);
+        if !inside && let Some(first) = members.iter().find(|id| window.open.contains(id)) {
+            window.ui.selected_project = Some(*first);
         }
         opened
+    }
+
+    /// Adds a window and returns its index. It keeps only known projects that no other window
+    /// has open.
+    pub fn add_window(&mut self, mut window: WindowState) -> usize {
+        let mut seen = HashSet::new();
+        window.open.retain(|id| {
+            self.project(*id).is_some() && self.window_of(*id).is_none() && seen.insert(*id)
+        });
+        window.fix_selection();
+        self.windows.push(window);
+        self.windows.len() - 1
+    }
+
+    /// Removes window `w`; its projects are then closed.
+    pub fn remove_window(&mut self, w: usize) -> Option<WindowState> {
+        (w < self.windows.len()).then(|| self.windows.remove(w))
     }
 
     pub fn new_group(&mut self, name: &str) -> Option<GroupId> {
@@ -453,13 +566,16 @@ impl ProjectStore {
         }
     }
 
-    /// Drops ids that name nothing (after a hand edit or an old file) and keeps the selection open.
+    /// Drops ids that name nothing (after a hand edit or an old file), keeps each project open in
+    /// one window only (the first that lists it), and keeps each window's selection open.
     pub fn sanitize(&mut self) {
         let known: HashSet<ProjectId> = self.projects.iter().map(|p| p.id).collect();
         let mut seen = HashSet::new();
-        self.open
-            .retain(|id| known.contains(id) && seen.insert(*id));
-        self.ui.projects.retain(|id, _| known.contains(id));
+        for w in &mut self.windows {
+            w.open.retain(|id| known.contains(id) && seen.insert(*id));
+            w.fix_selection();
+        }
+        self.project_ui.retain(|id, _| known.contains(id));
         let groups: HashSet<GroupId> = self.groups.iter().map(|g| g.id).collect();
         for p in &mut self.projects {
             if p.group.is_some_and(|g| !groups.contains(&g)) {
@@ -472,13 +588,6 @@ impl ProjectStore {
             let mut seen = HashSet::new();
             g.order
                 .retain(|id| member_of.get(id) == Some(&Some(g.id)) && seen.insert(*id));
-        }
-        if !self
-            .ui
-            .selected_project
-            .is_some_and(|s| self.open.contains(&s))
-        {
-            self.ui.selected_project = self.open.first().copied();
         }
     }
 }
@@ -508,6 +617,18 @@ mod tests {
         ids_of(v)
     }
 
+    /// A store with `n` empty windows.
+    fn with_windows(n: usize) -> ProjectStore {
+        ProjectStore {
+            windows: vec![WindowState::default(); n],
+            ..ProjectStore::default()
+        }
+    }
+
+    fn selected(s: &ProjectStore, w: usize) -> Option<ProjectId> {
+        s.windows[w].ui.selected_project
+    }
+
     #[test]
     fn sidebar_visible_defaults_to_true() {
         let mut ui: UiState = serde_json::from_str(r#"{"sidebar_width":200.0}"#).unwrap();
@@ -532,19 +653,26 @@ mod tests {
     }
 
     #[test]
-    fn review_mode_and_bases_default_and_round_trip() {
+    fn review_mode_defaults_and_round_trips() {
         let mut ui: UiState = serde_json::from_str(r#"{"active_view":"review"}"#).unwrap();
         assert_eq!(ui.review_mode, ReviewMode::Uncommitted);
-        assert!(ui.review_base.is_empty());
         ui.review_mode = ReviewMode::BranchCommits;
-        ui.review_base
-            .insert(PathBuf::from("/w/a"), "origin/main".into());
-        ui.review_base
-            .insert(PathBuf::from("/w/b"), "develop".into());
         let json = serde_json::to_string(&ui).unwrap();
         assert!(json.contains(r#""review_mode":"branch_commits""#), "{json}");
         let back: UiState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ui);
+    }
+
+    #[test]
+    fn base_branches_are_shared_and_round_trip() {
+        let mut s = ProjectStore::default();
+        assert!(s.review_base.is_empty());
+        s.review_base
+            .insert(PathBuf::from("/w/a"), "origin/main".into());
+        s.review_base
+            .insert(PathBuf::from("/w/b"), "develop".into());
+        let back: ProjectStore = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
         assert_eq!(
             back.review_base[std::path::Path::new("/w/a")],
             "origin/main"
@@ -574,61 +702,61 @@ mod tests {
         assert_eq!(s.projects.len(), 1);
         assert_eq!(s.project(a).unwrap().group, Some(g));
         assert_eq!(s.project(a).unwrap().name, "rad");
-        assert!(!s.is_open(a));
+        assert_eq!(s.window_of(a), None);
     }
 
     #[test]
     fn closing_the_selected_project_selects_the_next_open_one() {
-        let mut s = ProjectStore::default();
+        let mut s = with_windows(1);
         let [a, b, c] = ["a", "b", "c"].map(|n| s.add_project(format!("/p/{n}").into(), None));
         for id in [a, b, c] {
-            assert!(s.open_project(id));
+            assert_eq!(s.open_project(0, id), Opened::Here);
         }
-        assert_eq!(s.ui.selected_project, Some(c));
-        s.ui.selected_project = Some(b);
-        assert!(s.close_project(b));
-        assert_eq!(s.ui.selected_project, Some(c));
-        assert!(s.close_project(a));
+        assert_eq!(selected(&s, 0), Some(c));
+        s.windows[0].ui.selected_project = Some(b);
+        assert!(s.close_project(0, b));
+        assert_eq!(selected(&s, 0), Some(c));
+        assert!(s.close_project(0, a));
         assert_eq!(
-            s.ui.selected_project,
+            selected(&s, 0),
             Some(c),
             "closing another project keeps the selection"
         );
-        assert!(s.close_project(c));
-        assert_eq!(s.ui.selected_project, None);
-        assert!(!s.close_project(c));
+        assert!(s.close_project(0, c));
+        assert_eq!(selected(&s, 0), None);
+        assert!(!s.close_project(0, c));
         assert_eq!(s.projects.len(), 3);
     }
 
     #[test]
     fn open_group_opens_by_name_and_selects_the_first_unless_the_selection_is_inside() {
-        let mut s = ProjectStore::default();
+        let mut s = with_windows(1);
         let g = s.new_group("Work").unwrap();
         let x = s.add_project("/p/x".into(), None);
         let z = s.add_project("/p/zeta".into(), Some(g));
         let a = s.add_project("/p/Alpha".into(), Some(g));
-        s.open_project(x);
-        assert_eq!(s.open_group(g), vec![a, z]);
-        assert_eq!(s.open, vec![x, a, z]);
-        assert_eq!(s.ui.selected_project, Some(a));
-        s.ui.selected_project = Some(z);
-        s.close_project(a);
-        assert_eq!(s.open_group(g), vec![a]);
-        assert_eq!(s.ui.selected_project, Some(z));
+        s.open_project(0, x);
+        assert_eq!(s.open_group(0, g), vec![a, z]);
+        assert_eq!(s.windows[0].open, vec![x, a, z]);
+        assert_eq!(selected(&s, 0), Some(a));
+        s.windows[0].ui.selected_project = Some(z);
+        s.close_project(0, a);
+        assert_eq!(s.open_group(0, g), vec![a]);
+        assert_eq!(selected(&s, 0), Some(z));
     }
 
     #[test]
     fn remove_project_closes_it_and_drops_its_saved_state() {
-        let mut s = ProjectStore::default();
+        let mut s = with_windows(1);
         let a = s.add_project("/p/a".into(), None);
         let b = s.add_project("/p/b".into(), None);
-        s.open_project(a);
-        s.open_project(b);
-        s.ui.projects.insert(b, ProjectUi::default());
+        s.open_project(0, a);
+        s.open_project(0, b);
+        s.project_ui.insert(b, ProjectUi::default());
         assert!(s.remove_project(b).is_some());
-        assert_eq!(s.open, vec![a]);
-        assert_eq!(s.ui.selected_project, Some(a));
-        assert!(s.project(b).is_none() && !s.ui.projects.contains_key(&b));
+        assert_eq!(s.windows[0].open, vec![a]);
+        assert_eq!(selected(&s, 0), Some(a));
+        assert!(s.project(b).is_none() && !s.project_ui.contains_key(&b));
     }
 
     #[test]
@@ -783,18 +911,152 @@ mod tests {
 
     #[test]
     fn sanitize_drops_stale_ids_and_fixes_the_selection() {
-        let mut s = ProjectStore::default();
+        let mut s = with_windows(1);
         let a = s.add_project("/p/a".into(), None);
         let b = s.add_project("/p/b".into(), None);
         let ghost = ProjectId::new();
         s.project_mut(b).unwrap().group = Some(GroupId::new());
-        s.open = vec![ghost, a, a];
-        s.ui.selected_project = Some(b);
-        s.ui.projects.insert(ghost, ProjectUi::default());
+        s.windows[0].open = vec![ghost, a, a];
+        s.windows[0].ui.selected_project = Some(b);
+        s.project_ui.insert(ghost, ProjectUi::default());
         s.sanitize();
-        assert_eq!(s.open, vec![a]);
+        assert_eq!(s.windows[0].open, vec![a]);
         assert_eq!(s.project(b).unwrap().group, None);
-        assert_eq!(s.ui.selected_project, Some(a));
-        assert!(!s.ui.projects.contains_key(&ghost));
+        assert_eq!(selected(&s, 0), Some(a));
+        assert!(!s.project_ui.contains_key(&ghost));
+    }
+
+    #[test]
+    fn a_project_open_in_another_window_stays_there() {
+        let mut s = with_windows(2);
+        let a = s.add_project("/p/a".into(), None);
+        assert_eq!(s.open_project(0, a), Opened::Here);
+        assert_eq!(s.open_project(1, a), Opened::Elsewhere(0));
+        assert_eq!(s.windows[0].open, vec![a]);
+        assert!(s.windows[1].open.is_empty());
+        assert_eq!(selected(&s, 1), None);
+        assert_eq!(s.window_of(a), Some(0));
+        assert!(s.is_open_in(0, a) && !s.is_open_in(1, a));
+        assert_eq!(s.open_project(0, ProjectId::new()), Opened::Unknown);
+        assert_eq!(s.open_project(2, a), Opened::Unknown);
+    }
+
+    #[test]
+    fn open_group_skips_projects_open_elsewhere_and_selects_one_open_here() {
+        let mut s = with_windows(2);
+        let g = s.new_group("Work").unwrap();
+        let a = s.add_project("/p/a".into(), Some(g));
+        let b = s.add_project("/p/b".into(), Some(g));
+        s.open_project(0, b);
+        assert_eq!(s.open_group(1, g), vec![a]);
+        assert_eq!(s.windows[1].open, vec![a]);
+        assert_eq!(selected(&s, 1), Some(a));
+        assert_eq!(s.windows[0].open, vec![b]);
+        assert_eq!(s.window_of(b), Some(0));
+    }
+
+    #[test]
+    fn remove_project_closes_it_in_the_window_that_has_it() {
+        let mut s = with_windows(2);
+        let a = s.add_project("/p/a".into(), None);
+        let b = s.add_project("/p/b".into(), None);
+        s.open_project(1, a);
+        s.open_project(1, b);
+        s.project_ui.insert(b, ProjectUi::default());
+        assert!(s.remove_project(b).is_some());
+        assert_eq!(s.windows[1].open, vec![a]);
+        assert_eq!(selected(&s, 1), Some(a));
+        assert!(s.windows[0].open.is_empty());
+        assert!(!s.project_ui.contains_key(&b));
+    }
+
+    #[test]
+    fn sanitize_keeps_a_project_only_in_the_first_window_that_lists_it() {
+        let mut s = ProjectStore::default();
+        let a = s.add_project("/p/a".into(), None);
+        let b = s.add_project("/p/b".into(), None);
+        s.windows = vec![
+            WindowState {
+                open: vec![a],
+                ..WindowState::default()
+            },
+            WindowState {
+                open: vec![a, b],
+                ui: UiState {
+                    selected_project: Some(a),
+                    ..UiState::DEFAULT
+                },
+                bounds: None,
+            },
+        ];
+        s.sanitize();
+        assert_eq!(s.windows[0].open, vec![a]);
+        assert_eq!(s.windows[1].open, vec![b]);
+        assert_eq!(selected(&s, 1), Some(b));
+    }
+
+    #[test]
+    fn a_new_window_takes_the_layout_but_shows_browse_and_the_projects_bar() {
+        let a = ProjectId::new();
+        let layout = UiState {
+            active_view: ViewKind::Review,
+            selected_project: Some(ProjectId::new()),
+            sidebar_width: 300.,
+            sidebar_visible: false,
+            outline_width: 200.,
+            file_panel_width: 400.,
+            review_list_width: 500.,
+            review_split: true,
+            review_mode: ReviewMode::BranchCommits,
+            review_tree: true,
+            review_tree_width: 420.,
+        };
+        let w = WindowState::new(Some(&layout), vec![a]);
+        assert_eq!(w.open, vec![a]);
+        assert_eq!(
+            w.ui,
+            UiState {
+                active_view: ViewKind::Browse,
+                selected_project: Some(a),
+                sidebar_visible: true,
+                ..layout
+            }
+        );
+        assert_eq!(w.bounds, None);
+        let empty = WindowState::new(None, Vec::new());
+        assert!(empty.open.is_empty());
+        assert_eq!(empty.ui, UiState::DEFAULT);
+    }
+
+    #[test]
+    fn add_window_drops_projects_open_elsewhere_and_remove_window_closes_its_projects() {
+        let mut s = with_windows(1);
+        let a = s.add_project("/p/a".into(), None);
+        let b = s.add_project("/p/b".into(), None);
+        s.open_project(0, a);
+        let w = s.add_window(WindowState::new(None, vec![a, b, ProjectId::new(), b]));
+        assert_eq!(w, 1);
+        assert_eq!(s.windows[1].open, vec![b]);
+        assert_eq!(selected(&s, 1), Some(b));
+        assert!(s.remove_window(1).is_some());
+        assert_eq!(s.window_of(b), None);
+        assert_eq!(s.window_of(a), Some(0));
+        assert!(s.remove_window(5).is_none());
+    }
+
+    #[test]
+    fn all_open_lists_the_open_projects_of_every_window() {
+        let mut s = with_windows(2);
+        let a = s.add_project("/p/a".into(), None);
+        let b = s.add_project("/p/b".into(), None);
+        s.add_project("/p/c".into(), None);
+        s.open_project(0, a);
+        s.open_project(1, b);
+        assert_eq!(s.all_open().map(|p| p.id).collect::<Vec<_>>(), vec![a, b]);
+        assert_eq!(
+            s.open_projects(1).map(|p| p.id).collect::<Vec<_>>(),
+            vec![b]
+        );
+        assert_eq!(s.open_projects(7).count(), 0);
     }
 }
