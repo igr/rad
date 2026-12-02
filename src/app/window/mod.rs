@@ -233,10 +233,10 @@ impl RadWindow {
             cx.subscribe_in(
                 &session,
                 window,
-                |this, _, ev: &SessionEvent, window, cx| match ev {
-                    SessionEvent::SelectionChanged => this.update_title(window, cx),
-                    SessionEvent::Notice(msg) => window.push_notification(msg.clone(), cx),
-                    _ => {}
+                |this, _, ev: &SessionEvent, window, cx| {
+                    if let SessionEvent::SelectionChanged = ev {
+                        this.update_title(window, cx)
+                    }
                 },
             ),
             // If the focused element disappears (for example a closed tab), refocus the view.
@@ -463,16 +463,7 @@ impl RadWindow {
         else {
             return;
         };
-        // The project's terminal sessions run in the window that has it open.
-        let (key, owner) = {
-            let s = self.session.read(cx);
-            (s.key, s.window_of(id, cx))
-        };
-        let other = owner
-            .filter(|owner| *owner != key)
-            .and_then(|owner| super::windows::find(owner, cx))
-            .and_then(|w| w.view.upgrade());
-        let running = match &other {
+        let running = match self.other_owner(id, cx) {
             Some(view) => view.read(cx).running_for_project(id, cx),
             None => self.terminal.read(cx).running_for_project(id),
         };
@@ -490,7 +481,8 @@ impl RadWindow {
             text,
             ok,
             move |this, window, cx| {
-                match &other {
+                // The window that has the project now: it may have moved while RAD asked.
+                match this.other_owner(id, cx) {
                     Some(view) => view.update(cx, |w, cx| w.terminate_project(id, cx)),
                     None => this.terminate_project(id, cx),
                 }
@@ -501,6 +493,15 @@ impl RadWindow {
             window,
             cx,
         );
+    }
+
+    /// Another RAD window that has the project open; its terminal sessions run there.
+    fn other_owner(&self, id: ProjectId, cx: &App) -> Option<Entity<RadWindow>> {
+        let s = self.session.read(cx);
+        s.window_of(id, cx)
+            .filter(|owner| *owner != s.key)
+            .and_then(|owner| super::windows::find(owner, cx))
+            .and_then(|w| w.view.upgrade())
     }
 
     fn new_group(&mut self, _: &NewGroup, window: &mut Window, cx: &mut Context<Self>) {

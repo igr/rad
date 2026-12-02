@@ -1,7 +1,7 @@
 //! Projects, groups and the windows with their open projects: what `projects.json` holds.
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -301,6 +301,20 @@ impl ProjectStore {
     /// The group that holds the project.
     pub fn group_of(&self, project: ProjectId) -> Option<GroupId> {
         self.project(project).and_then(|p| p.group)
+    }
+
+    /// Sets the base branch of a worktree; empty text goes back to the default (`main`, then
+    /// `master`). Returns whether the base changed.
+    pub fn set_review_base(&mut self, worktree: &Path, text: &str) -> bool {
+        if text.is_empty() {
+            self.review_base.remove(worktree).is_some()
+        } else if self.review_base.get(worktree).map(String::as_str) == Some(text) {
+            false
+        } else {
+            self.review_base
+                .insert(worktree.to_path_buf(), text.to_string());
+            true
+        }
     }
 
     /// The window that has the project open.
@@ -661,6 +675,21 @@ mod tests {
         assert!(json.contains(r#""review_mode":"branch_commits""#), "{json}");
         let back: UiState = serde_json::from_str(&json).unwrap();
         assert_eq!(back, ui);
+    }
+
+    #[test]
+    fn a_base_branch_change_reports_only_a_real_change() {
+        let mut s = ProjectStore::default();
+        let w = std::path::Path::new("/w/a");
+        assert!(s.set_review_base(w, "develop"));
+        assert!(!s.set_review_base(w, "develop"), "the same base again");
+        assert_eq!(s.review_base[w], "develop");
+        assert!(
+            s.set_review_base(w, ""),
+            "empty text goes back to the default"
+        );
+        assert!(!s.review_base.contains_key(w));
+        assert!(!s.set_review_base(w, ""));
     }
 
     #[test]

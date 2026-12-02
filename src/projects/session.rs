@@ -22,11 +22,12 @@ pub enum SessionEvent {
     FsChanged(Arc<FsChange>),
     /// Manual or focus refresh: re-read disk and Git state.
     RefreshRequested,
-    /// A problem the user should see now (for example a failed save).
-    Notice(String),
+    /// The base branch of this worktree changed.
+    BaseChanged(PathBuf),
 }
 
-/// The event that window `key` gets for `ev`: the events of this window and the shared ones.
+/// The event that window `key` gets for `ev`: the events of this window and the shared ones. A
+/// note (for example a failed save) is not one of them: it shows once, in the front window.
 fn event_for(key: WindowKey, ev: &ProjectsEvent) -> Option<SessionEvent> {
     Some(match ev {
         ProjectsEvent::ProjectsChanged => SessionEvent::ProjectsChanged,
@@ -35,10 +36,11 @@ fn event_for(key: WindowKey, ev: &ProjectsEvent) -> Option<SessionEvent> {
         ProjectsEvent::DiscoveryChanged => SessionEvent::DiscoveryChanged,
         ProjectsEvent::FsChanged(change) => SessionEvent::FsChanged(change.clone()),
         ProjectsEvent::RefreshRequested(k) if *k == key => SessionEvent::RefreshRequested,
-        ProjectsEvent::Notice(text) => SessionEvent::Notice(text.clone()),
+        ProjectsEvent::BaseChanged(worktree) => SessionEvent::BaseChanged(worktree.clone()),
         ProjectsEvent::SelectionChanged(_)
         | ProjectsEvent::ProjectClosed(..)
-        | ProjectsEvent::RefreshRequested(_) => return None,
+        | ProjectsEvent::RefreshRequested(_)
+        | ProjectsEvent::Notice(_) => return None,
     })
 }
 
@@ -162,18 +164,6 @@ impl Session {
             .update(cx, |p, cx| p.close_project(key, id, cx));
     }
 
-    /// Adds the folders and opens them here (see `Projects::add_projects`).
-    pub fn add_projects(
-        &mut self,
-        roots: Vec<PathBuf>,
-        group: Option<GroupId>,
-        cx: &mut Context<Self>,
-    ) -> Option<WindowKey> {
-        let key = self.key;
-        self.projects
-            .update(cx, |p, cx| p.add_projects(key, roots, group, cx))
-    }
-
     /// Keeps the window's place, to open it there again.
     pub fn set_bounds(&mut self, bounds: SavedBounds, cx: &mut Context<Self>) {
         let key = self.key;
@@ -192,6 +182,12 @@ impl Session {
     /// Changes the shared per-project state (saved tabs, base branches); it is saved later.
     pub fn update_store(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut ProjectStore)) {
         self.projects.update(cx, |p, cx| p.update_store(cx, f));
+    }
+
+    /// Sets the base branch of a worktree; Review in every window compares again.
+    pub fn set_review_base(&mut self, worktree: PathBuf, text: &str, cx: &mut Context<Self>) {
+        self.projects
+            .update(cx, |p, cx| p.set_review_base(worktree, text, cx));
     }
 
     /// Removes RAD's record of the project. Callers must stop its terminal sessions first.
@@ -277,9 +273,11 @@ mod tests {
             ProjectsEvent::ProjectsChanged,
             ProjectsEvent::DiscoveryChanged,
             ProjectsEvent::FsChanged(Arc::new(FsChange::default())),
-            ProjectsEvent::Notice("x".into()),
+            ProjectsEvent::BaseChanged(PathBuf::from("/w")),
         ] {
             assert!(got(shared.clone()).is_some(), "{shared:?}");
         }
+        // A note (for example a failed save) shows once, in the front window, not in each.
+        assert_eq!(got(ProjectsEvent::Notice("x".into())), None);
     }
 }

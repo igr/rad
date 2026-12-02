@@ -495,13 +495,11 @@ impl RadWindow {
             multiple: true,
             prompt: Some("Add Project".into()),
         });
-        let session = self.session.clone();
+        // The picker does not block the window: it may close before the user chooses.
+        let key = self.session.read(cx).key;
         cx.spawn(async move |_, cx: &mut AsyncApp| {
-            if let Ok(Ok(Some(paths))) = rx.await
-                && let Some(other) = session.update(cx, |s, cx| s.add_projects(paths, group, cx))
-            {
-                // The chosen folder is open in another window: show that window.
-                cx.update(|cx| windows::show(other, None, cx));
+            if let Ok(Ok(Some(paths))) = rx.await {
+                cx.update(|cx| windows::add_folders(key, paths, group, cx));
             }
         })
         .detach();

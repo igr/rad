@@ -1,12 +1,14 @@
 //! RAD's windows: opening them, finding them, and quitting.
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 
 use super::RadWindow;
 use super::placement;
 use crate::language::AppLanguage;
-use crate::projects::model::{ProjectId, SavedBounds, WindowState};
+use crate::projects::model::{GroupId, ProjectId, SavedBounds, WindowState};
 use crate::projects::shared::{AppProjects, Projects, WindowKey};
+use std::path::PathBuf;
 
 /// An open RAD window.
 #[derive(Clone)]
@@ -174,6 +176,17 @@ fn open_new_now(open_projects: Vec<ProjectId>, cx: &mut App) {
     open(key, bounds, display, Vec::new(), cx);
 }
 
+/// Shows `text` once, in the front window. Deferred: it can come while a window is busy.
+pub fn show_notice(text: String, cx: &mut App) {
+    cx.defer(move |cx| {
+        if let Some(w) = front(cx) {
+            let _ = w
+                .handle
+                .update(cx, |_, window, cx| window.push_notification(text, cx));
+        }
+    });
+}
+
 /// ⌘`: brings the next RAD window (in the order they opened) to the front.
 pub fn next(cx: &mut App) {
     let windows = all(cx);
@@ -185,6 +198,19 @@ pub fn next(cx: &mut App) {
         && Some(next) != current
     {
         let _ = w.handle.update(cx, |_, window, _| window.activate_window());
+    }
+}
+
+/// Adds the folders chosen in window `key`'s folder picker and opens them there, or in the front
+/// window when that window closed while the picker was open. A folder that another window has
+/// open stays there, and that window comes to the front.
+pub fn add_folders(key: WindowKey, roots: Vec<PathBuf>, group: Option<GroupId>, cx: &mut App) {
+    let Some(target) = find(key, cx).or_else(|| front(cx)) else {
+        return;
+    };
+    let projects = projects(cx);
+    if let Some(other) = projects.update(cx, |p, cx| p.add_projects(target.key, roots, group, cx)) {
+        show(other, None, cx);
     }
 }
 

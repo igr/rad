@@ -299,7 +299,7 @@ impl BrowseView {
                     self.refresh_git(id, cx);
                 }
             }
-            SessionEvent::Notice(_) => {}
+            SessionEvent::BaseChanged(_) => {}
         }
         cx.notify();
     }

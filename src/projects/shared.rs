@@ -102,6 +102,8 @@ pub enum ProjectsEvent {
     FsChanged(Arc<FsChange>),
     /// Manual or focus refresh of the window: re-read disk and Git state.
     RefreshRequested(WindowKey),
+    /// The base branch of this worktree changed (Review in every window compares again).
+    BaseChanged(PathBuf),
     /// A problem the user should see now (for example a failed save).
     Notice(String),
 }
@@ -527,6 +529,14 @@ impl Projects {
         f(&mut self.store);
         self.mark_dirty(cx);
         cx.notify();
+    }
+
+    /// Sets the base branch of a worktree (see `ProjectStore::set_review_base`).
+    pub fn set_review_base(&mut self, worktree: PathBuf, text: &str, cx: &mut Context<Self>) {
+        if self.store.set_review_base(&worktree, text) {
+            self.mark_dirty(cx);
+            cx.emit(ProjectsEvent::BaseChanged(worktree));
+        }
     }
 
     /// Puts the windows in their order on screen, before the save at quit.

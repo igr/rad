@@ -557,7 +557,7 @@ impl ReviewView {
                 self.sync_tree(cx);
                 cx.notify();
             }
-            SessionEvent::Notice(_) => {}
+            SessionEvent::BaseChanged(worktree) => self.base_changed(worktree, cx),
         }
     }
 
@@ -944,15 +944,12 @@ impl ReviewView {
 
     /// Saves the base of one worktree (empty text: the default) and compares again.
     fn set_base(&mut self, worktree: PathBuf, text: String, cx: &mut Context<Self>) {
-        self.session.update(cx, |s, cx| {
-            s.update_store(cx, |store| {
-                if text.is_empty() {
-                    store.review_base.remove(&worktree);
-                } else {
-                    store.review_base.insert(worktree.clone(), text);
-                }
-            })
-        });
+        self.session
+            .update(cx, |s, cx| s.set_review_base(worktree, &text, cx));
+    }
+
+    /// The base of `worktree` changed (in this or another window): compare again.
+    fn base_changed(&mut self, worktree: &std::path::Path, cx: &mut Context<Self>) {
         if self
             .selection
             .as_ref()
@@ -962,7 +959,7 @@ impl ReviewView {
         }
         if let Some(w) = self.worktrees.iter_mut().find(|w| w.info.root == worktree) {
             w.branch = Load::Loading;
-            self.refresh(&worktree, cx);
+            self.refresh(worktree, cx);
         }
         // The base mark of the tree follows the base.
         if self.tree.as_ref().is_some_and(|t| t.worktree == worktree) {

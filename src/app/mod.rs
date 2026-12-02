@@ -12,6 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
+use crate::projects::shared::{AppProjects, ProjectsEvent};
 use crate::terminal::panel::TerminalPanel;
 pub use window::RadWindow;
 
@@ -161,6 +162,14 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| windows::open_new(Vec::new(), cx));
     cx.on_action(|_: &Quit, cx| windows::quit(cx));
     cx.on_action(|_: &NextWindow, cx| windows::next(cx));
+    // A note about the project list (for example a failed save) shows once, in the front window.
+    let projects = cx.global::<AppProjects>().0.clone();
+    cx.subscribe(&projects, |_, ev: &ProjectsEvent, cx| {
+        if let ProjectsEvent::Notice(text) = ev {
+            windows::show_notice(text.clone(), cx);
+        }
+    })
+    .detach();
 }
 
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
