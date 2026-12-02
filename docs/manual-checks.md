@@ -140,7 +140,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 64 | Open three projects; click "Project: …" in the title bar in Browse, Review and Terminal (with a running session), pick another project; then close all projects | The menu lists only the open projects, in the order of the Projects bar, with a check on the selected one; it is fully visible over the terminal; a pick selects that project in all views and the window title; after the menu closes, typing goes to the view again; with no open project the title bar says "No project selected" and has no menu | **Passed** (2026-11-29) |
 | 65 | Review, Uncommitted and Branch commits | The list starts with the worktree row (name, branch); no path and no "projects:" line under it | **Passed** (2026-11-29) |
 | 66 | The title bar in Browse, light and dark; hover each icon button | The Projects, Refresh and Outline icons are clearly bigger than before (18 px), as tall as the view tabs, and centered; the title bar height is unchanged | **Passed** (2026-11-29) |
-| 67 | Light and dark: an open project in the full list of the Projects bar, and a running and an exited session in Terminal | The open project and the running session have the same dot: same size, same green; an exited session's dot is gray | **Passed** (2026-11-29) |
+| 67 | Light and dark: an open project in the full list of the Projects bar, and a running and an exited session in Terminal | The open project and the running session have the same dot: same size, same green; an exited session's dot is gray (since 2026-12-02 red, at the end of the row: #97) | **Passed** (2026-11-29) |
 | 68 | Review, Uncommitted, in a repository with a file that is staged and changed again, untracked files and a conflict; then Branch commits | A file listed twice has one state: a click on one box changes both rows; the category box checks all its files and shows a dash when only some are; conflicted rows have no box; a click on a box does not select the row; Branch commits has no boxes, no message box and no buttons | **Passed** (2026-11-30 evening) |
 | 69 | Check a changed, an untracked and a deleted file; click Stage | The three files move to Staged and stay checked; "Staged 3 files." shows under the buttons | **Passed** (2026-11-30 evening) |
 | 70 | Stage one more file but leave it unchecked; check two others; Commit with an empty message, then with a message; while a commit runs, select a project in another worktree | Commit is disabled while the message is blank; `git log -1 --stat` in the Terminal lists only the two checked files; the unchecked staged file stays staged; the message box clears; "Committed 2 files (<id>)."; the result shows on the first worktree when you go back to it | **Passed** (2026-11-30 evening): a 6 s pre-commit hook kept the commit running while another worktree was selected |
@@ -255,6 +255,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 96 | With a Retina display and a 1x display: in the Terminal view on the Retina display run `ls -la` in a shell; drag the window to the 1x display and type in the shell; drag it back; start a shell in a window on the 1x display and drag that window to the Retina display | On both displays the terminal text keeps its size, stays sharp and fills the terminal area; while the window crosses, the text does not grow or shrink for a moment (on the Retina display it can look soft for a moment) | **Passed** (2026-12-02, `dist/RAD.app`, the owner, between the Retina display and a 1x DELL U3417W): the size stays right and the flash is gone |
+
+## Session state dots (added 2026-12-02)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 97 | Light and dark: in Terminal, a running session and an exited one (type `exit` in a shell); look at the session list, the header of each, and an open project's dot in the Projects bar | Each session row ends with a 7 px dot and has no "running" or "exited" text; the running session's dot has the green of the open project's dot, the exited one's is red; the header's "Running" has that green and "Exited" that red | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
 
 ## End-to-end walkthrough (M6)
 

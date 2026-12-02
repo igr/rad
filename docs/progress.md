@@ -878,6 +878,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner then saw a short flash while the window crossed: the text grew for a moment on the 1x monitor and shrank on the Retina display. Until Ghostty draws at the new scale, the layer shows its last frame, and Ghostty's top-left contents gravity shows it at double or half size. With the new scale RAD now also sets the gravity to resize, so the last frame keeps its size (on the Retina display it can look soft for a moment).
 - Test: `only_the_layers_of_views_of_the_class_take_the_new_scale_and_stretch` (failed first for the scale, then for the gravity). It uses `NSButton` in place of the shim's view class, which a test binary does not link. GUI: the owner checked the flash fix on the DELL too; manual check #96 passed.
 
+## Session state dots (2026-12-02)
+
+- The owner's request: the Terminal view's session list shows a dot instead of the words "running" and "exited", like the dots elsewhere, in the colors of the header's state. Each row now ends with a 7 px dot, as an open project's row in the Projects bar does; the dot at the start of the row is gone. A running session's dot has the green of the Projects bar's open mark, and an exited session's dot is red (before: gray).
+- The header keeps its words "Running" and "Exited" in the same two colors: `state_color` gives both. Before, "Running" had the theme's success green, a slightly different green.
+- No unit test: the change only places and colors a dot. The owner looked at it in the app: manual check #97 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

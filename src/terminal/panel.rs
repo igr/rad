@@ -795,14 +795,9 @@ impl TerminalPanel {
                     .font_semibold()
                     .mt_1(),
             );
-            let running = crate::config::colors(cx).projects_open_mark;
             for s in mine {
                 let id = s.id;
                 let active = Some(id) == self.active;
-                let state = match &s.state {
-                    SessionState::Running => "running",
-                    SessionState::Exited => "exited",
-                };
                 col = col.child(
                     h_flex()
                         .id(("session-row", id.0))
@@ -819,11 +814,6 @@ impl TerminalPanel {
                                 window.dispatch_action(Box::new(RenameSession { id }), cx);
                             }
                         }))
-                        .child(div().size(px(7.)).rounded_full().bg(if s.is_running() {
-                            running
-                        } else {
-                            cx.theme().muted_foreground
-                        }))
                         .child(command_icon(s.command.as_ref(), dark))
                         .child(
                             Label::new(format!("{} #{}", s.title, id.0))
@@ -831,9 +821,11 @@ impl TerminalPanel {
                                 .flex_1(),
                         )
                         .child(
-                            Label::new(state)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
+                            div()
+                                .flex_none()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(state_color(&s.state, cx)),
                         )
                         // A native menu opens above the terminal surface, so the terminal
                         // stays visible.
@@ -909,6 +901,15 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
     }
 }
 
+/// The color of a session's state, in the session list and the header: while it runs, the
+/// green of the Projects bar's open mark; once it exited, red.
+fn state_color(state: &SessionState, cx: &App) -> Hsla {
+    match state {
+        SessionState::Running => crate::config::colors(cx).projects_open_mark,
+        SessionState::Exited => cx.theme().danger,
+    }
+}
+
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::scale::sync_layer_scale(window);
@@ -967,14 +968,14 @@ impl Render for TerminalPanel {
                         .flex_1()
                         .truncate(),
                     )
-                    .child(match &s.state {
-                        SessionState::Running => Label::new("Running")
-                            .text_xs()
-                            .text_color(cx.theme().success),
-                        SessionState::Exited => {
-                            Label::new("Exited").text_xs().text_color(cx.theme().danger)
-                        }
-                    })
+                    .child(
+                        Label::new(match &s.state {
+                            SessionState::Running => "Running",
+                            SessionState::Exited => "Exited",
+                        })
+                        .text_xs()
+                        .text_color(state_color(&s.state, cx)),
+                    )
                     .when(!running, |h| {
                         h.child(
                             Button::new("restart")
