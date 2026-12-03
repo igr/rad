@@ -987,6 +987,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Push and Force Push now fail with stdout, then stderr. The popup's text has its own scroll area, at most half the window high, with a scrollbar; it opens at its end (`ScrollHandle::scroll_to_bottom`), so Git's last line shows.
 - Test: `a_rejecting_pre_push_hook_shows_its_output_before_gits_error` (failed first). The scroll has no unit test (Review has no GPUI test harness); the owner checked it in the app (#90).
 
+## Origin branches in Review (2026-12-03)
+
+- The owner wants to check out a branch of origin without the Terminal, and to see origin's branches first. Design: `docs/superpowers/specs/2026-12-03-review-origin-branches-design.md` (approach 1: fetch when the panel opens and on Refresh).
+- Review's top row has Origin (cloud icon) before Tree. Both use the right panel and its width. `UiState::toggle_review_tree` and `toggle_review_origin` keep at most one open; `review_origin` is saved.
+- `push::fetch_origin` runs `git fetch --quiet --prune origin`. `push::origin_branches` reads `refs/remotes/origin/` with `git for-each-ref` (name order, no `origin/HEAD`). `push::checkout` switches to the local branch of that name or creates one that tracks origin's, and refuses changes and a rebase in progress as Pull does. Checkout is a `RemoteAction`, so one remote action runs at a time; its row says "Checking out…".
+- The window's refresh event now says whether the owner asked for it (`RefreshRequested { manual }`). ⌘R and the Refresh buttons fetch; a window that comes to the front does not, because a fetch can ask an SSH agent for approval each time.
+- Tests: `origin_branches_are_the_fetched_ones_in_name_order_without_head`, `a_fetch_drops_branches_deleted_on_origin`, `without_origin_there_is_nothing_to_fetch_or_list`, `checkout_creates_a_tracking_branch_or_switches_to_the_local_one`, `checkout_refuses_uncommitted_changes`, `the_tree_and_origin_panels_close_each_other`, and the refresh event in `a_window_gets_its_own_events_and_the_shared_ones` (all failed first). The panel has no unit test (Review has no GPUI test harness); manual check #114 covers it.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -100,8 +100,12 @@ pub enum ProjectsEvent {
     ProjectClosed(WindowKey, ProjectId),
     DiscoveryChanged,
     FsChanged(Arc<FsChange>),
-    /// Manual or focus refresh of the window: re-read disk and Git state.
-    RefreshRequested(WindowKey),
+    /// Manual or focus refresh of the window: re-read disk and Git state. `manual`: the owner
+    /// asked for it (⌘R, a Refresh button), so Review also fetches origin's branches.
+    RefreshRequested {
+        key: WindowKey,
+        manual: bool,
+    },
     /// The base branch of this worktree changed (Review in every window compares again).
     BaseChanged(PathBuf),
     /// A problem the user should see now (for example a failed save).
@@ -736,11 +740,11 @@ impl Projects {
     }
 
     /// Re-reads Git state of the window's open projects and asks its views to refresh.
-    pub fn request_refresh(&mut self, key: WindowKey, cx: &mut Context<Self>) {
+    pub fn request_refresh(&mut self, key: WindowKey, manual: bool, cx: &mut Context<Self>) {
         for id in self.open(key).to_vec() {
             self.discover(id, cx);
         }
-        cx.emit(ProjectsEvent::RefreshRequested(key));
+        cx.emit(ProjectsEvent::RefreshRequested { key, manual });
     }
 
     /// Schedules a debounced save.

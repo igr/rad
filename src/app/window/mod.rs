@@ -246,7 +246,8 @@ impl RadWindow {
             cx.observe_window_activation(window, |this, window, cx| {
                 // Refresh on focus recovers from missed or coalesced file events.
                 if window.is_window_active() {
-                    this.session.update(cx, |s, cx| s.request_refresh(cx));
+                    this.session
+                        .update(cx, |s, cx| s.request_refresh(false, cx));
                     this.reload_config(window, cx);
                 }
             }),
@@ -836,7 +837,7 @@ impl RadWindow {
                         .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
                         .tooltip("Refresh (⌘R)")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.session.update(cx, |s, cx| s.request_refresh(cx))
+                            this.session.update(cx, |s, cx| s.request_refresh(true, cx))
                         })),
                 ),
         )
@@ -947,7 +948,7 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                this.session.update(cx, |s, cx| s.request_refresh(cx))
+                this.session.update(cx, |s, cx| s.request_refresh(true, cx))
             }))
             .on_action(cx.listener(|this, _: &NewShell, window, cx| {
                 this.apply_view(ViewKind::Terminal, window, cx);

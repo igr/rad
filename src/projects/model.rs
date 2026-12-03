@@ -111,6 +111,9 @@ pub struct UiState {
     /// Review's Tree panel is open.
     #[serde(default)]
     pub review_tree: bool,
+    /// Review's Origin panel is open, in the Tree's place.
+    #[serde(default)]
+    pub review_origin: bool,
     #[serde(default = "default_review_tree_width")]
     pub review_tree_width: f32,
 }
@@ -158,8 +161,22 @@ impl UiState {
         review_split: false,
         review_mode: ReviewMode::Uncommitted,
         review_tree: false,
+        review_origin: false,
         review_tree_width: 360.,
     };
+
+    /// Opens or closes Review's Tree. The Tree and Origin share one panel: opening one closes
+    /// the other.
+    pub fn toggle_review_tree(&mut self) {
+        self.review_tree = !self.review_tree;
+        self.review_origin &= !self.review_tree;
+    }
+
+    /// Opens or closes Review's Origin panel, in the Tree's place.
+    pub fn toggle_review_origin(&mut self) {
+        self.review_origin = !self.review_origin;
+        self.review_tree &= !self.review_origin;
+    }
 }
 
 impl Default for UiState {
@@ -667,6 +684,22 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_and_origin_panels_close_each_other() {
+        let mut ui: UiState =
+            serde_json::from_str(r#"{"active_view":"review","review_tree":true}"#).unwrap();
+        assert!(!ui.review_origin);
+        ui.toggle_review_origin();
+        assert!(ui.review_origin && !ui.review_tree);
+        ui.toggle_review_tree();
+        assert!(ui.review_tree && !ui.review_origin);
+        ui.toggle_review_tree();
+        assert!(!ui.review_tree && !ui.review_origin);
+        ui.toggle_review_origin();
+        let back: UiState = serde_json::from_str(&serde_json::to_string(&ui).unwrap()).unwrap();
+        assert!(back.review_origin);
+    }
+
+    #[test]
     fn review_mode_defaults_and_round_trips() {
         let mut ui: UiState = serde_json::from_str(r#"{"active_view":"review"}"#).unwrap();
         assert_eq!(ui.review_mode, ReviewMode::Uncommitted);
@@ -1038,6 +1071,7 @@ mod tests {
             review_split: true,
             review_mode: ReviewMode::BranchCommits,
             review_tree: true,
+            review_origin: false,
             review_tree_width: 420.,
         };
         let w = WindowState::new(Some(&layout), vec![a]);

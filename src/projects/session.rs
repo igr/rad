@@ -20,8 +20,10 @@ pub enum SessionEvent {
     ProjectClosed(ProjectId),
     DiscoveryChanged,
     FsChanged(Arc<FsChange>),
-    /// Manual or focus refresh: re-read disk and Git state.
-    RefreshRequested,
+    /// Manual or focus refresh: re-read disk and Git state. `manual`: the owner asked for it.
+    RefreshRequested {
+        manual: bool,
+    },
     /// The base branch of this worktree changed.
     BaseChanged(PathBuf),
 }
@@ -35,11 +37,13 @@ fn event_for(key: WindowKey, ev: &ProjectsEvent) -> Option<SessionEvent> {
         ProjectsEvent::ProjectClosed(k, id) if *k == key => SessionEvent::ProjectClosed(*id),
         ProjectsEvent::DiscoveryChanged => SessionEvent::DiscoveryChanged,
         ProjectsEvent::FsChanged(change) => SessionEvent::FsChanged(change.clone()),
-        ProjectsEvent::RefreshRequested(k) if *k == key => SessionEvent::RefreshRequested,
+        ProjectsEvent::RefreshRequested { key: k, manual } if *k == key => {
+            SessionEvent::RefreshRequested { manual: *manual }
+        }
         ProjectsEvent::BaseChanged(worktree) => SessionEvent::BaseChanged(worktree.clone()),
         ProjectsEvent::SelectionChanged(_)
         | ProjectsEvent::ProjectClosed(..)
-        | ProjectsEvent::RefreshRequested(_)
+        | ProjectsEvent::RefreshRequested { .. }
         | ProjectsEvent::Notice(_) => return None,
     })
 }
@@ -172,9 +176,10 @@ impl Session {
         });
     }
 
-    pub fn request_refresh(&mut self, cx: &mut Context<Self>) {
+    pub fn request_refresh(&mut self, manual: bool, cx: &mut Context<Self>) {
         let key = self.key;
-        self.projects.update(cx, |p, cx| p.request_refresh(key, cx));
+        self.projects
+            .update(cx, |p, cx| p.request_refresh(key, manual, cx));
     }
 
     // ---- changes that all windows share
@@ -264,11 +269,16 @@ mod tests {
             Some(format!("ProjectClosed({id:?})"))
         );
         assert_eq!(got(ProjectsEvent::ProjectClosed(other, id)), None);
-        assert_eq!(
-            got(ProjectsEvent::RefreshRequested(mine)).as_deref(),
-            Some("RefreshRequested")
-        );
-        assert_eq!(got(ProjectsEvent::RefreshRequested(other)), None);
+        for manual in [true, false] {
+            assert_eq!(
+                got(ProjectsEvent::RefreshRequested { key: mine, manual }),
+                Some(format!("RefreshRequested {{ manual: {manual} }}"))
+            );
+            assert_eq!(
+                got(ProjectsEvent::RefreshRequested { key: other, manual }),
+                None
+            );
+        }
         for shared in [
             ProjectsEvent::ProjectsChanged,
             ProjectsEvent::DiscoveryChanged,

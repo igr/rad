@@ -34,7 +34,7 @@ use super::history::{
 };
 use super::message;
 use super::model::{Change, ChangeKind, changes};
-use super::push;
+use super::push::{self, OriginBranch};
 use super::status::{BranchInfo, GitPath};
 use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::{REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
@@ -103,6 +103,25 @@ struct UseAsBase {
 #[action(namespace = review, no_json)]
 struct CopyCommitId {
     id: String,
+}
+
+/// Review's Origin panel: the branches of the shown worktree's origin.
+struct OriginState {
+    worktree: PathBuf,
+    branches: Load<Arc<[OriginBranch]>>,
+    /// A `git fetch` runs.
+    fetching: bool,
+    /// Why the last fetch failed.
+    fetch_error: Option<String>,
+    _read: Option<Task<()>>,
+    _fetch: Option<Task<()>>,
+}
+
+/// Origin menu: checks out origin's branch `name`.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct CheckoutBranch {
+    name: String,
 }
 
 struct WorktreeReview {
@@ -497,33 +516,38 @@ enum Preview {
     Failed(String),
 }
 
-/// Review's actions on the remote, in its bottom row. One runs at a time.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Review's actions on the remote: the bottom row's, and Checkout of the Origin panel. One runs
+/// at a time.
+#[derive(Clone, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
     /// Brings the base branch up to date and rebases the branch onto it.
     Update,
     Push,
     ForcePush,
+    /// Checks out origin's branch of this name.
+    Checkout(String),
 }
 
 impl RemoteAction {
-    fn label(self) -> &'static str {
+    fn label(&self) -> &'static str {
         match self {
             Self::Pull => "Pull",
             Self::Update => "Update",
             Self::Push => "Push",
             Self::ForcePush => "Force Push",
+            Self::Checkout(_) => "Checkout",
         }
     }
 
-    /// The button's label while the action runs.
-    fn running(self) -> &'static str {
+    /// The button's label (Checkout: the branch's age) while the action runs.
+    fn running(&self) -> &'static str {
         match self {
             Self::Pull => "Pulling…",
             Self::Update => "Updating…",
             Self::Push => "Pushing…",
             Self::ForcePush => "Force Pushing…",
+            Self::Checkout(_) => "Checking out…",
         }
     }
 }
@@ -565,7 +589,9 @@ pub struct ReviewView {
     tree_list: ListState,
     /// The commit the list shows instead of the mode's rows.
     shown_commit: Option<ShownCommit>,
-    /// The Pull, Push or Force Push that runs, and its worktree.
+    /// The Origin panel, while it is open.
+    origin: Option<OriginState>,
+    /// The Pull, Push, Force Push or Checkout that runs, and its worktree.
     remote_action: Option<(RemoteAction, PathBuf)>,
     _remote_task: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -628,6 +654,7 @@ impl ReviewView {
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
+            origin: None,
             remote_action: None,
             _remote_task: None,
             _subscriptions: subs,
@@ -658,22 +685,36 @@ impl ReviewView {
                     })
                     .map(|w| w.info.root.clone())
                     .collect();
-                // A commit, a checkout or a fetch changes the Git folders: read the tree again.
-                let tree_changed = self.tree.as_ref().is_some_and(|t| {
+                // A commit, a checkout or a fetch changes the Git folders: read the Tree or
+                // origin's branches again.
+                let git_changed = |worktree: &PathBuf| {
                     self.worktrees.iter().any(|w| {
-                        w.info.root == t.worktree
+                        w.info.root == *worktree
                             && (change.touches(&w.info.git_dir)
                                 || change.touches(&w.info.common_dir))
                     })
-                });
+                };
+                let tree_changed = self.tree.as_ref().is_some_and(|t| git_changed(&t.worktree));
+                let origin_changed = self
+                    .origin
+                    .as_ref()
+                    .is_some_and(|o| git_changed(&o.worktree));
                 for root in touched {
                     self.refresh(&root, cx);
                 }
                 if tree_changed {
                     self.load_tree(cx);
                 }
+                if origin_changed {
+                    self.load_origin(cx);
+                }
             }
-            SessionEvent::RefreshRequested => self.refresh_all(cx),
+            SessionEvent::RefreshRequested { manual } => {
+                self.refresh_all(cx);
+                if *manual {
+                    self.fetch_origin(cx);
+                }
+            }
             SessionEvent::SelectionChanged => {
                 let selected = self.session.read(cx).selected_project(cx);
                 if let Some(sel) = &self.selection
@@ -685,6 +726,7 @@ impl ReviewView {
                     self.clear_selection(cx);
                 }
                 self.sync_tree(cx);
+                self.sync_origin(cx);
                 cx.notify();
             }
             SessionEvent::BaseChanged(worktree) => self.base_changed(worktree, cx),
@@ -741,6 +783,7 @@ impl ReviewView {
             self.refresh(&root, cx);
         }
         self.sync_tree(cx);
+        self.sync_origin(cx);
         cx.notify();
     }
 
@@ -751,6 +794,9 @@ impl ReviewView {
         }
         if self.tree.is_some() {
             self.load_tree(cx);
+        }
+        if self.origin.is_some() {
+            self.load_origin(cx);
         }
     }
 
@@ -1107,17 +1153,105 @@ impl ReviewView {
             .map(|w| w.info.root.clone())
     }
 
-    /// Opens or closes the Tree.
+    /// Opens or closes the Tree; opening it closes the Origin panel.
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
-        self.session.update(cx, |s, cx| {
-            s.update_ui(cx, |ui| ui.review_tree = !ui.review_tree)
-        });
-        // Closing the Tree goes back to the mode's list.
+        self.session
+            .update(cx, |s, cx| s.update_ui(cx, |ui| ui.toggle_review_tree()));
+        self.panel_toggled(cx);
+    }
+
+    /// Opens or closes the Origin panel; opening it closes the Tree.
+    fn toggle_origin(&mut self, cx: &mut Context<Self>) {
+        self.session
+            .update(cx, |s, cx| s.update_ui(cx, |ui| ui.toggle_review_origin()));
+        self.panel_toggled(cx);
+    }
+
+    /// Shows the right panel that is now open. Closing the Tree goes back to the mode's list;
+    /// opening the Origin panel fetches.
+    fn panel_toggled(&mut self, cx: &mut Context<Self>) {
         if !self.session.read(cx).ui(cx).review_tree {
             self.leave_commit(cx);
         }
         self.load_tree(cx);
+        self.load_origin(cx);
+        self.fetch_origin(cx);
         cx.notify();
+    }
+
+    /// Reads origin's branches of the shown worktree, as the last fetch saw them, while the
+    /// Origin panel is open. The old list of the same worktree stays on screen meanwhile.
+    fn load_origin(&mut self, cx: &mut Context<Self>) {
+        let open = self.session.read(cx).ui(cx).review_origin;
+        let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
+            self.origin = None;
+            return;
+        };
+        let mut origin = match self.origin.take() {
+            Some(o) if o.worktree == root => o,
+            _ => OriginState {
+                worktree: root.clone(),
+                branches: Load::Loading,
+                fetching: false,
+                fetch_error: None,
+                _read: None,
+                _fetch: None,
+            },
+        };
+        let r = root.clone();
+        origin._read = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let read = cx
+                    .background_spawn(async move { push::origin_branches(&r) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(o) = this.origin.as_mut().filter(|o| o.worktree == root) {
+                        o.branches = Load::from_result(read.map(Arc::from));
+                        cx.notify();
+                    }
+                });
+            }),
+        );
+        self.origin = Some(origin);
+        cx.notify();
+    }
+
+    /// Fetches origin's branches for the Origin panel in the background, then reads them again.
+    /// A failed fetch keeps the list and says why.
+    fn fetch_origin(&mut self, cx: &mut Context<Self>) {
+        let Some(origin) = self.origin.as_mut().filter(|o| !o.fetching) else {
+            return;
+        };
+        origin.fetching = true;
+        let root = origin.worktree.clone();
+        let r = root.clone();
+        origin._fetch = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let fetched = cx
+                    .background_spawn(async move { push::fetch_origin(&r) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(o) = this.origin.as_mut().filter(|o| o.worktree == root) {
+                        o.fetching = false;
+                        o.fetch_error = fetched.err().map(|e| format!("{e:#}"));
+                        this.load_origin(cx);
+                    }
+                });
+            }),
+        );
+        cx.notify();
+    }
+
+    /// The Origin panel follows the shown worktree: another worktree's branches are read and
+    /// fetched.
+    fn sync_origin(&mut self, cx: &mut Context<Self>) {
+        let open = self.session.read(cx).ui(cx).review_origin;
+        let shown = self.shown_worktree(cx);
+        let current = self.origin.as_ref().map(|o| &o.worktree);
+        if (open && current != shown.as_ref()) || (!open && self.origin.is_some()) {
+            self.load_origin(cx);
+            self.fetch_origin(cx);
+        }
     }
 
     /// Reads the history of the shown worktree while the Tree is open. The old tree of the same
@@ -1274,7 +1408,7 @@ impl ReviewView {
         if self.remote_action.is_some() {
             return;
         }
-        self.remote_action = Some((action, root.clone()));
+        self.remote_action = Some((action.clone(), root.clone()));
         // Another project may be selected when it ends: the note and the popup name the folder.
         let name = self
             .worktrees
@@ -1293,13 +1427,15 @@ impl ReviewView {
         self._remote_task = Some(cx.spawn_in(
             window,
             async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let job = action.clone();
                 let result = cx
                     .background_spawn(async move {
-                        match action {
+                        match job {
                             RemoteAction::Pull => push::pull(&root),
                             RemoteAction::Update => push::update(&root, base.as_deref()),
                             RemoteAction::Push => push::push(&root, false),
                             RemoteAction::ForcePush => push::push(&root, true),
+                            RemoteAction::Checkout(name) => push::checkout(&root, &name),
                         }
                     })
                     .await;
@@ -1378,7 +1514,7 @@ impl ReviewView {
             .remote_action
             .as_ref()
             .filter(|(_, root)| shown.as_ref() == Some(root))
-            .map(|(action, _)| *action);
+            .map(|(action, _)| action);
         let off = self.remote_action.is_some() || shown.is_none();
         let button =
             |id: &'static str, action: RemoteAction, icon: IconName, tooltip: &'static str| {
@@ -1386,7 +1522,7 @@ impl ReviewView {
                     .small()
                     .ghost()
                     .icon(Icon::new(icon))
-                    .label(if running == Some(action) {
+                    .label(if running == Some(&action) {
                         action.running()
                     } else {
                         action.label()
@@ -2538,6 +2674,134 @@ impl ReviewView {
         .into_any_element()
     }
 
+    /// The Origin panel: origin's branches from the last fetch, each with its last commit's age
+    /// and subject. The checked-out branch has the branch badge's colors; a right-click offers
+    /// Checkout.
+    fn render_origin(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let colors = crate::config::colors(cx);
+        let note = |text: String, color: Hsla| {
+            div()
+                .p_2()
+                .child(Label::new(text).text_xs().text_color(color))
+        };
+        let Some(origin) = &self.origin else {
+            let text = "The selected project is not in a Git worktree.";
+            return note(text.into(), theme.muted_foreground).into_any_element();
+        };
+        let branches = match &origin.branches {
+            Load::Loading => {
+                return note("Loading…".into(), theme.muted_foreground).into_any_element();
+            }
+            Load::Failed(e) => return note(e.clone(), theme.muted_foreground).into_any_element(),
+            Load::Ready(branches) => branches.clone(),
+        };
+        let status = if origin.fetching {
+            Some(note("Fetching from origin…".into(), theme.muted_foreground))
+        } else {
+            let error = origin.fetch_error.as_ref();
+            error.map(|e| note(format!("Fetch failed: {e}"), theme.warning))
+        };
+        if branches.is_empty() {
+            let empty = (!origin.fetching)
+                .then(|| note("No branches from origin.".into(), theme.muted_foreground));
+            return v_flex().children(status).children(empty).into_any_element();
+        }
+        let current = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == origin.worktree)
+            .and_then(|w| match &w.status {
+                Load::Ready((b, _)) => b.head.clone(),
+                _ => None,
+            });
+        let running = self
+            .remote_action
+            .as_ref()
+            .filter(|(_, root)| *root == origin.worktree)
+            .map(|(action, _)| action.clone());
+        let busy = self.remote_action.is_some();
+        let view = cx.entity().downgrade();
+        let rows = uniform_list("origin-branches", branches.len(), move |range, _, _| {
+            range
+                .map(|ix| {
+                    let branch = &branches[ix];
+                    let checked_out = current.as_deref() == Some(branch.name.as_str());
+                    let when = match &running {
+                        Some(a @ RemoteAction::Checkout(name)) if *name == branch.name => {
+                            a.running().to_string()
+                        }
+                        _ => branch.when.clone(),
+                    };
+                    let (view, name) = (view.clone(), branch.name.clone());
+                    h_flex()
+                        .id(("origin-row", ix))
+                        .w_full()
+                        .h(px(44.))
+                        .px_2()
+                        .rounded(theme.radius)
+                        .hover(|r| r.bg(theme.accent.opacity(0.6)))
+                        .child(
+                            v_flex()
+                                .size_full()
+                                .min_w_0()
+                                .justify_center()
+                                .border_b_1()
+                                .border_color(theme.border.opacity(0.6))
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .child(
+                                            Label::new(branch.name.clone())
+                                                .text_sm()
+                                                .min_w_0()
+                                                .truncate()
+                                                .when(checked_out, |l| {
+                                                    l.px_1()
+                                                        .rounded(theme.radius)
+                                                        .bg(colors.branch_badge)
+                                                        .text_color(colors.branch_badge_foreground)
+                                                }),
+                                        )
+                                        .child(div().flex_1())
+                                        .child(
+                                            Label::new(when)
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .flex_none(),
+                                        ),
+                                )
+                                .child(
+                                    Label::new(branch.subject.clone())
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .truncate(),
+                                ),
+                        )
+                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                            cx.stop_propagation();
+                            // The menu's actions go to the focused element: focus Review first.
+                            let _ = view.update(cx, |this, cx| this.focus.focus(window, cx));
+                            NativeMenu::new()
+                                .menu_with_disabled(
+                                    "Checkout",
+                                    busy || checked_out,
+                                    Box::new(CheckoutBranch { name: name.clone() }),
+                                )
+                                .show(ev.position, window, cx);
+                        })
+                        .into_any_element()
+                })
+                .collect::<Vec<_>>()
+        })
+        .size_full();
+        v_flex()
+            .size_full()
+            .children(status)
+            .child(div().flex_1().min_h_0().child(rows))
+            .into_any_element()
+    }
+
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let (Some(sel), change) = (self.selection.as_ref(), self.selected_change.as_ref()) else {
             return v_flex()
@@ -2634,12 +2898,13 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_box = self.render_commit_box(window, cx);
-        let (mode, list_width, tree_open, tree_width, available) = {
+        let (mode, list_width, tree_open, origin_open, tree_width, available) = {
             let ui = self.session.read(cx).ui(cx);
             (
                 ui.review_mode,
                 ui.review_list_width,
                 ui.review_tree,
+                ui.review_origin,
                 ui.review_tree_width,
                 view_width(
                     f32::from(window.viewport_size().width),
@@ -2648,9 +2913,10 @@ impl Render for ReviewView {
                 ),
             )
         };
-        // In a narrow window the list and the Tree give up width, so the diff keeps room.
+        // In a narrow window the list and the right panel (the Tree or Origin) give up width, so
+        // the diff keeps room.
         let mut sides = vec![(list_width, SIDE_MIN)];
-        if tree_open {
+        if tree_open || origin_open {
             sides.push((tree_width, SIDE_MIN));
         }
         let fits = fit_sides(available, &sides);
@@ -2792,7 +3058,11 @@ impl Render for ReviewView {
                             .bg(crate::config::colors(cx).panel_background)
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().min_h_0().child(self.render_tree(cx))),
+                            .child(div().flex_1().min_h_0().child(if origin_open {
+                                self.render_origin(cx)
+                            } else {
+                                self.render_tree(cx)
+                            })),
                     ),
             );
         }
@@ -2807,6 +3077,9 @@ impl Render for ReviewView {
             }))
             .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
+            }))
+            .on_action(cx.listener(|this, a: &CheckoutBranch, window, cx| {
+                this.run_remote(RemoteAction::Checkout(a.name.clone()), window, cx)
             }))
             .child(
                 h_flex()
@@ -2825,7 +3098,20 @@ impl Render for ReviewView {
                             .ghost()
                             .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
                             .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_all(cx);
+                                this.fetch_origin(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("review-origin")
+                            .xsmall()
+                            .icon(Icon::new(gpui_kit::assets::IconName::Cloud))
+                            .label("Origin")
+                            .when(origin_open, |b| b.primary())
+                            .when(!origin_open, |b| b.ghost())
+                            .tooltip("Show origin's branches; right-click one to check it out")
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_origin(cx))),
                     )
                     .child(
                         Button::new("review-tree")

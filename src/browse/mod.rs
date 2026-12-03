@@ -270,7 +270,7 @@ impl BrowseView {
                     self.refresh_git(id, cx);
                 }
             }
-            SessionEvent::RefreshRequested => {
+            SessionEvent::RefreshRequested { .. } => {
                 for p in self.projects.values_mut() {
                     p.tree.invalidate(&[], true);
                 }

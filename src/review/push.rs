@@ -1,4 +1,5 @@
-//! Review's Pull, Push and Force Push of the checked-out branch.
+//! Review's Pull, Update, Push and Force Push of the checked-out branch, and origin's branches
+//! for the Origin panel.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -45,8 +46,7 @@ pub fn push(worktree: &Path, force: bool) -> Result<String> {
     let (remote, target, new_upstream) = match upstream {
         (Some(remote), Some(merge)) if remote != "." => (remote, merge, false),
         _ => {
-            let remotes = git::run(worktree, &[os("remote")], 64 * 1024)?.ok()?.text();
-            if !remotes.lines().any(|r| r == "origin") {
+            if !has_origin(worktree)? {
                 bail!(
                     "{branch} has no upstream and there is no remote named origin. Push it from \
                      the Terminal."
@@ -67,7 +67,10 @@ pub fn push(worktree: &Path, force: bool) -> Result<String> {
     let out = git::run(worktree, &args, 1024 * 1024)?;
     if out.code != Some(0) {
         // Git passes a pre-push hook's stdout on to its own stdout; it comes before Git's error.
-        bail!("{}", format!("{}\n{}", out.text(), out.stderr.trim()).trim());
+        bail!(
+            "{}",
+            format!("{}\n{}", out.text(), out.stderr.trim()).trim()
+        );
     }
     let name = format!(
         "{remote}/{}",
@@ -78,6 +81,83 @@ pub fn push(worktree: &Path, force: bool) -> Result<String> {
     }
     let done = if force { "Force pushed" } else { "Pushed" };
     Ok(format!("{done} {branch} to {name}."))
+}
+
+fn has_origin(worktree: &Path) -> Result<bool> {
+    let remotes = git::run(worktree, &[os("remote")], 64 * 1024)?.ok()?.text();
+    Ok(remotes.lines().any(|r| r == "origin"))
+}
+
+/// A branch of origin, as the last fetch saw it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OriginBranch {
+    /// The name without `origin/`.
+    pub name: String,
+    pub subject: String,
+    /// The last commit's age, such as "2 hours ago".
+    pub when: String,
+}
+
+/// Fetches origin's branches and drops the ones origin no longer has (`--prune`).
+pub fn fetch_origin(worktree: &Path) -> Result<()> {
+    if !has_origin(worktree)? {
+        bail!("There is no remote named origin.");
+    }
+    let fetch = [os("fetch"), os("--quiet"), os("--prune"), os("origin")];
+    git::run(worktree, &fetch, 1024 * 1024)?.ok()?;
+    Ok(())
+}
+
+/// Origin's branches from the last fetch, in name order, without `origin/HEAD`.
+pub fn origin_branches(worktree: &Path) -> Result<Vec<OriginBranch>> {
+    if !has_origin(worktree)? {
+        bail!("There is no remote named origin.");
+    }
+    let format =
+        "--format=%(refname:lstrip=3)%1f%(symref)%1f%(subject)%1f%(committerdate:relative)";
+    let args = [os("for-each-ref"), os(format), os("refs/remotes/origin/")];
+    let out = git::run(worktree, &args, 4 * 1024 * 1024)?.ok()?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| match line.split('\x1f').collect::<Vec<_>>()[..] {
+            [name, "", subject, when] => Some(OriginBranch {
+                name: name.to_string(),
+                subject: subject.to_string(),
+                when: when.to_string(),
+            }),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Checks out origin's branch `name`: switches to the local branch of that name, or creates it
+/// tracking `origin/<name>`. Refuses uncommitted changes and a rebase in progress, as Pull does.
+/// Returns the text to show.
+pub fn checkout(worktree: &Path, name: &str) -> Result<String> {
+    if rebase_in_progress(worktree)? {
+        bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
+    }
+    let current = checked_out_branch(worktree)?;
+    if current.as_deref() == Some(name) {
+        return Ok(format!("{name} is already checked out."));
+    }
+    if has_changes(worktree)? {
+        let what = current.as_deref().unwrap_or("HEAD");
+        bail!("{what} has uncommitted changes. Commit or stash them, then check out {name}.");
+    }
+    let local = resolve(worktree, &format!("refs/heads/{name}"))?.is_some();
+    let tracking = format!("origin/{name}");
+    let args = if local {
+        vec![os("switch"), os("--quiet"), OsStr::new(name)]
+    } else {
+        vec![os("switch"), os("--quiet"), os("--track"), os(&tracking)]
+    };
+    git::run(worktree, &args, 1024 * 1024)?.ok()?;
+    Ok(if local {
+        format!("Switched to {name}.")
+    } else {
+        format!("Checked out {name}, tracking {tracking}.")
+    })
 }
 
 /// Rebases the checked-out branch onto its upstream (`git pull --rebase`). Refuses a detached
@@ -449,8 +529,105 @@ mod tests {
         for force in [false, true] {
             let err = format!("{:#}", push(&root, force).unwrap_err());
             assert!(err.starts_with("line 1\nline 2\non stderr\n"), "{err}");
-            assert!(err.lines().last().unwrap().contains("failed to push"), "{err}");
+            assert!(
+                err.lines().last().unwrap().contains("failed to push"),
+                "{err}"
+            );
         }
+    }
+
+    /// Publishes `root` to a new `origin`; then a second clone pushes the branch `feature/x`
+    /// with the commit "x subject".
+    fn origin_with_feature(dir: &Path, root: &Path) {
+        let remote = add_origin(root);
+        push(root, false).unwrap();
+        let other = other_clone(dir, &remote);
+        git_ok(&other, &["switch", "-qc", "feature/x"]);
+        std::fs::write(other.join("x.txt"), "x\n").unwrap();
+        git_ok(&other, &["add", "x.txt"]);
+        git_ok(&other, &["commit", "-qm", "x subject"]);
+        git_ok(&other, &["push", "-q", "origin", "feature/x"]);
+    }
+
+    fn origin_names(root: &Path) -> Vec<String> {
+        origin_branches(root)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    }
+
+    #[test]
+    fn origin_branches_are_the_fetched_ones_in_name_order_without_head() {
+        let (dir, root) = repo();
+        let b = branch(&root);
+        origin_with_feature(dir.path(), &root);
+        assert_eq!(origin_names(&root), std::slice::from_ref(&b));
+        fetch_origin(&root).unwrap();
+        git_ok(&root, &["remote", "set-head", "origin", &b]);
+        let mut expected = vec!["feature/x".to_string(), b];
+        expected.sort();
+        assert_eq!(origin_names(&root), expected);
+        let branches = origin_branches(&root).unwrap();
+        let x = branches.iter().find(|b| b.name == "feature/x").unwrap();
+        assert_eq!(x.subject, "x subject");
+        assert!(x.when.ends_with(" ago"), "{}", x.when);
+    }
+
+    #[test]
+    fn a_fetch_drops_branches_deleted_on_origin() {
+        let (dir, root) = repo();
+        origin_with_feature(dir.path(), &root);
+        fetch_origin(&root).unwrap();
+        assert!(origin_names(&root).contains(&"feature/x".to_string()));
+        let other = dir.path().join("other");
+        git_ok(&other, &["push", "-q", "origin", "--delete", "feature/x"]);
+        fetch_origin(&root).unwrap();
+        assert_eq!(origin_names(&root), [branch(&root)]);
+    }
+
+    #[test]
+    fn without_origin_there_is_nothing_to_fetch_or_list() {
+        let (_dir, root) = repo();
+        for err in [
+            fetch_origin(&root).unwrap_err(),
+            origin_branches(&root).unwrap_err(),
+        ] {
+            assert!(err.to_string().contains("no remote named origin"), "{err}");
+        }
+    }
+
+    #[test]
+    fn checkout_creates_a_tracking_branch_or_switches_to_the_local_one() {
+        let (dir, root) = repo();
+        let b = branch(&root);
+        origin_with_feature(dir.path(), &root);
+        fetch_origin(&root).unwrap();
+        assert_eq!(
+            checkout(&root, "feature/x").unwrap(),
+            "Checked out feature/x, tracking origin/feature/x."
+        );
+        assert_eq!(branch(&root), "feature/x");
+        let upstream = git_ok(&root, &["rev-parse", "--abbrev-ref", "@{u}"]);
+        assert_eq!(upstream.trim(), "origin/feature/x");
+        assert_eq!(checkout(&root, &b).unwrap(), format!("Switched to {b}."));
+        assert_eq!(branch(&root), b);
+        assert_eq!(
+            checkout(&root, &b).unwrap(),
+            format!("{b} is already checked out.")
+        );
+    }
+
+    #[test]
+    fn checkout_refuses_uncommitted_changes() {
+        let (dir, root) = repo();
+        let b = branch(&root);
+        origin_with_feature(dir.path(), &root);
+        fetch_origin(&root).unwrap();
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        let err = checkout(&root, "feature/x").unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
+        assert_eq!(branch(&root), b);
     }
 
     #[test]

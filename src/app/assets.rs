@@ -49,7 +49,8 @@ gpui_kit::assets::icon_assets!(
         ArrowBigUpDash,
         Package,
         Sparkles,
-        RotateCcwClock
+        RotateCcwClock,
+        Cloud
     ]
 );
 
