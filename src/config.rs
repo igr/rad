@@ -184,6 +184,17 @@ impl Default for CodeFont {
     }
 }
 
+impl gpui_kit::Global for CodeFont {}
+
+/// The code font sizes that config.json and ⌘= ⌘- can give, in pixels.
+const FONT_SIZES: std::ops::RangeInclusive<f32> = 6.0..=72.0;
+
+/// ⌘= ⌘-: pixels added to the code font's size until RAD quits. ⌘0 sets it back to 0.
+#[derive(Clone, Copy, Default)]
+pub struct FontSizeChange(pub f32);
+
+impl gpui_kit::Global for FontSizeChange {}
+
 pub fn config_path(dir: &Path) -> PathBuf {
     dir.join("config.json")
 }
@@ -510,7 +521,7 @@ fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
     match f.get("size") {
         None | Some(Value::Null) => {}
         Some(v) => match v.as_f64().map(|s| s as f32) {
-            Some(size) if (6.0..=72.0).contains(&size) => font.size = size,
+            Some(size) if FONT_SIZES.contains(&size) => font.size = size,
             _ => notes.push(format!(
                 "config.json code_font.size: {v} is not a size from 6 to 72; using {}.",
                 font.size
@@ -521,16 +532,18 @@ fn code_font_from(f: &Map<String, Value>, notes: &mut Vec<String>) -> CodeFont {
 }
 
 /// Gives the code font to the kit's monospace font, which the Browse editor and the Review diff
-/// use. GPUI cannot lay out text in a font that is not installed: such a family uses Menlo and
-/// gives a note.
+/// use, with the size change of ⌘= ⌘-. GPUI cannot lay out text in a font that is not installed:
+/// such a family uses Menlo and gives a note.
 pub fn apply_code_font(font: &CodeFont, cx: &mut gpui_kit::App) -> Option<String> {
     use gpui_kit::component::{ActiveTheme as _, Theme};
+    cx.set_global(font.clone());
     let (family, note) = if font.family == DEFAULT_CODE_FONT {
         (font.family.clone(), None)
     } else {
         family_to_use(&font.family, installed_fonts(cx))
     };
-    let size = gpui_kit::px(font.size);
+    let change = cx.try_global::<FontSizeChange>().map_or(0., |c| c.0);
+    let size = gpui_kit::px((font.size + change).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()));
     let theme = cx.theme();
     if theme.mono_font_family.as_ref() != family || theme.mono_font_size != size {
         Theme::update(cx, |t| {
@@ -539,6 +552,26 @@ pub fn apply_code_font(font: &CodeFont, cx: &mut gpui_kit::App) -> Option<String
         });
     }
     note
+}
+
+/// ⌘= and ⌘- (`by` 1 or -1) make the code font bigger or smaller; ⌘0 (`None`) gives it the size
+/// from config.json again.
+pub fn change_font_size(by: Option<f32>, cx: &mut gpui_kit::App) {
+    let font = cx.try_global::<CodeFont>().cloned().unwrap_or_default();
+    let change = match by {
+        Some(by) => {
+            let change = cx.try_global::<FontSizeChange>().map_or(0., |c| c.0);
+            step_font_change(font.size, change, by)
+        }
+        None => 0.,
+    };
+    cx.set_global(FontSizeChange(change));
+    apply_code_font(&font, cx);
+}
+
+/// The size change after a step `by`, kept so that `size` with the change stays from 6 to 72.
+fn step_font_change(size: f32, change: f32, by: f32) -> f32 {
+    (size + change + by).clamp(*FONT_SIZES.start(), *FONT_SIZES.end()) - size
 }
 
 /// The font families of this Mac, listed once: listing takes about 100 ms.
@@ -914,6 +947,17 @@ mod tests {
     fn write_theme(dir: &Path, name: &str, text: &str) {
         fs::create_dir_all(themes_dir(dir)).unwrap();
         fs::write(themes_dir(dir).join(format!("{name}.json")), text).unwrap();
+    }
+
+    #[test]
+    fn a_font_size_step_stays_from_6_to_72() {
+        assert_eq!(step_font_change(13., 0., 1.), 1.);
+        assert_eq!(step_font_change(13., 2., -1.), 1.);
+        // The size stops at the limits, and the first step back makes it smaller again.
+        assert_eq!(step_font_change(13., 59., 1.), 59.);
+        assert_eq!(step_font_change(13., 59., -1.), 58.);
+        assert_eq!(step_font_change(7., -1., -1.), -1.);
+        assert_eq!(step_font_change(7., -1., 1.), 0.);
     }
 
     fn built_in_colors(name: &str) -> Colors {

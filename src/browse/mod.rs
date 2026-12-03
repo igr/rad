@@ -32,8 +32,8 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    NextTab, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile,
-    SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, step_index,
+    GoToLine, NextTab, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
+    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -43,7 +43,7 @@ use crate::projects::session::{Session, SessionEvent};
 use document::{Content, DocUri};
 use history::{History, NavEntry};
 use outline::{OutlineItem, OutlineRow};
-use quick_open::QuickOpen;
+use quick_open::{LinePicker, QuickOpen};
 use search::TextMatch;
 use tree::FileTree;
 
@@ -1061,6 +1061,25 @@ impl BrowseView {
             dialog.title("Go to File").w(px(640.)).child(qo.clone())
         });
         field.update(cx, |q, cx| q.focus(window, cx));
+    }
+
+    /// ⌃G: asks for a line, or a line and column, of the active tab and shows it.
+    fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected(cx) else {
+            return;
+        };
+        let Some(tab) = self.active_tab(cx) else {
+            return;
+        };
+        let uri = tab.uri.clone();
+        let text: Arc<str> = Arc::from(tab.editor.read(cx).value().as_ref());
+        let view = cx.entity().downgrade();
+        let picker = cx.new(|cx| LinePicker::new(project, uri, text, view, window, cx));
+        let field = picker.clone();
+        window.open_dialog(cx, move |dialog, _, _| {
+            dialog.title("Go to Line").w(px(360.)).child(picker.clone())
+        });
+        field.update(cx, |p, cx| p.focus(window, cx));
     }
 
     pub fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2955,6 +2974,7 @@ impl Render for BrowseView {
                 cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)),
             )
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.go_to_line(window, cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
                     .update(cx, |l, cx| l.restart_for_project(id, cx));

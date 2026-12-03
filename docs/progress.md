@@ -1011,6 +1011,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Both go round at the ends: after the last tab or session comes the first (`app::step_index`). The sessions follow the order of the Sessions list (`neighbor`, next to `numbered`). The tabs use `activate_tab`, as a click and ⌥1–⌥9 do, so a file in edit mode is saved when its tab is left.
 - Tests: `a_step_goes_to_the_next_or_previous_item_and_round_at_the_ends`, `up_and_down_go_through_the_list_and_round_at_its_ends`, and `each_shortcut_reaches_its_action` checks the keys in the editor, a search field, the rest of Browse, the terminal and Review (all failed first). ⌥[ and ⌥] passed the keymap test and still did nothing in the app (#111), so manual check #116 checks these keys in the app.
 
+## More keys after a comparison with Zed and VS Code (2026-12-03)
+
+- The owner's list: the sessions use ⌘⌥← ⌘⌥→ like the tabs, and ⌘↑ ⌘↓ go to the terminal program again; ⇧⌘[ ⇧⌘] also go to the tab or session before and after; ⌘Enter in the commit message; ⌘K in the Terminal view; ⌃G for Go to Line; ⌘= ⌘- ⌘0 for the font size. ⌘P, ⌥1–⌥9 and ⌘O stay as they are.
+- ⇧⌘[ ⇧⌘] are bound as `cmd-{` and `cmd-}`, as in Zed's keymap: for a shifted key that is not a letter, GPUI gives the shifted character without ⇧.
+- ⌃G (`GoToLine`, in Browse only, so a terminal program still gets ⌃G) opens `LinePicker`, next to Quick Open. `line_and_column` reads `12` or `12:5`; `offset_of` finds the place and stays within the text. It opens through `open_location`, so ⌘[ goes back.
+- ⌘= ⌘- ⌘0 (`IncreaseFontSize`, `DecreaseFontSize`, `ResetFontSize`, app-wide) set `config::FontSizeChange`. `apply_code_font` adds it to `code_font.size` and keeps the sum from 6 to 72, so a reload of config.json keeps the change. It lasts until RAD quits.
+- In a focused terminal, ⌘K and ⌘= ⌘- ⌘0 are Ghostty's own keys: its macOS defaults (in the Ghostty source that RAD builds) clear the screen and change the font size of that session. RAD binds ⌘= ⌘- ⌘0 to `NoAction` in the terminal's key context, so they reach it, and binds nothing to ⌘K there.
+- ⌘Enter: the message field sends `PressEnter { secondary: true }`, and `commit_from_message` commits when `commit::can_commit` allows it, the same rule as the Commit button.
+- Tests: `each_shortcut_reaches_its_action` (the new keys in each context), `the_field_takes_a_line_or_a_line_and_column_from_1`, `a_line_and_column_give_an_offset_in_the_text`, `a_font_size_step_stays_from_6_to_72` and `commit_needs_checked_files_a_message_and_no_running_write`; all failed first. Manual check #117.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

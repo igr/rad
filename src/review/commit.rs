@@ -17,6 +17,12 @@ pub fn is_blank(message: &str) -> bool {
     message.trim().is_empty()
 }
 
+/// The Commit button and ⌘Enter commit only when files are checked, the message is not blank and
+/// no Stage or Commit runs (`busy`).
+pub fn can_commit(busy: bool, some_checked: bool, blank: bool) -> bool {
+    !busy && some_checked && !blank
+}
+
 /// `git add --all` of `add`: each file as it is on disk, new and deleted files too.
 pub fn stage(worktree: &Path, add: &[GitPath]) -> Result<()> {
     if add.is_empty() {
@@ -142,6 +148,14 @@ pub(crate) mod tests {
     use crate::review::git::{self, Category};
     use crate::review::model::changes;
     use crate::review::status::GitPath;
+
+    #[test]
+    fn commit_needs_checked_files_a_message_and_no_running_write() {
+        assert!(can_commit(false, true, false));
+        assert!(!can_commit(true, true, false), "a commit or a stage runs");
+        assert!(!can_commit(false, false, false), "no file is checked");
+        assert!(!can_commit(false, true, true), "the message is blank");
+    }
 
     /// Setup Git calls: no user or system config.
     fn setup(dir: &Path, args: &[&str]) -> Output {

@@ -50,6 +50,10 @@ actions!(
         NextTab,
         PreviousSession,
         NextSession,
+        GoToLine,
+        IncreaseFontSize,
+        DecreaseFontSize,
+        ResetFontSize,
         ToggleCompactFolders,
         ToggleClaude,
         ToggleCodex,
@@ -96,8 +100,8 @@ pub struct SelectTab {
 }
 
 /// The item after (`forward`) or before `current` among `count` items, going round at the ends
-/// (the editor tabs with ⌘⌥← ⌘⌥→, the sessions with ⌘↑ ⌘↓). Without a current item: the first
-/// going forward, the last going back.
+/// (the editor tabs and the sessions with ⌘⌥← ⌘⌥→ and ⇧⌘[ ⇧⌘]). Without a current item: the
+/// first going forward, the last going back.
 pub fn step_index(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
     let last = count.checked_sub(1)?;
     Some(match current.filter(|c| *c <= last) {
@@ -188,10 +192,26 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // The editor tab before and after, as in Zed. The editor keeps ⌘← ⌘→ (line start and end).
         KeyBinding::new("alt-cmd-left", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("alt-cmd-right", NextTab, Some(BROWSE_CONTEXT)),
-        // The session above and below in the Sessions list, also while a terminal has focus.
-        KeyBinding::new("cmd-up", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
-        KeyBinding::new("cmd-down", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
+        // The same keys for the session before and after in the Sessions list, also while a
+        // terminal has focus.
+        KeyBinding::new("alt-cmd-left", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("alt-cmd-right", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-g", GoToLine, Some(BROWSE_CONTEXT)),
+        // The code font, from every view.
+        KeyBinding::new("cmd-=", IncreaseFontSize, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-+", IncreaseFontSize, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd--", DecreaseFontSize, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-0", ResetFontSize, Some(WINDOW_CONTEXT)),
     ]);
+    // A focused terminal gets them: Ghostty makes its own font bigger or smaller.
+    bindings.extend(
+        ["cmd-=", "cmd-+", "cmd--", "cmd-0"]
+            .map(|k| KeyBinding::new(k, NoAction, Some(TERMINAL_CONTEXT))),
+    );
     let numbers = [
         "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
     ];
@@ -221,6 +241,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &NewWindow, cx| windows::open_new(Vec::new(), cx));
     cx.on_action(|_: &Quit, cx| windows::quit(cx));
     cx.on_action(|_: &NextWindow, cx| windows::next(cx));
+    cx.on_action(|_: &IncreaseFontSize, cx| crate::config::change_font_size(Some(1.), cx));
+    cx.on_action(|_: &DecreaseFontSize, cx| crate::config::change_font_size(Some(-1.), cx));
+    cx.on_action(|_: &ResetFontSize, cx| crate::config::change_font_size(None, cx));
     // A note about the project list (for example a failed save) shows once, in the front window.
     let projects = cx.global::<AppProjects>().0.clone();
     cx.subscribe(&projects, |_, ev: &ProjectsEvent, cx| {
@@ -295,10 +318,15 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Toggle Tree", ToggleTree),
             MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),
+            MenuItem::action("Increase Font Size", IncreaseFontSize),
+            MenuItem::action("Decrease Font Size", DecreaseFontSize),
+            MenuItem::action("Reset Font Size", ResetFontSize),
+            MenuItem::separator(),
             MenuItem::action("Refresh", Refresh),
         ]),
         Menu::new("Navigate").items([
             MenuItem::action("Go to File…", QuickOpen),
+            MenuItem::action("Go to Line…", GoToLine),
             MenuItem::action("Go to Definition", GoToDefinition),
             MenuItem::action("Find References", FindReferences),
             MenuItem::separator(),
@@ -580,21 +608,64 @@ mod tests {
         }
         assert!(found("alt-0", &terminal).is_none());
         assert!(found("alt-0", &editor).is_none());
-        // Zed's keys for the tab before and after; ⌘↑ ⌘↓ for the session above and below.
+        // Zed's keys for the tab before and after, and the same keys for the session before and
+        // after.
         for names in [&editor[..], &browse_view[..], &search_field[..]] {
             assert!(does("alt-cmd-left", names, &PreviousTab), "in {names:?}");
             assert!(does("alt-cmd-right", names, &NextTab), "in {names:?}");
+            assert!(does("cmd-{", names, &PreviousTab), "in {names:?}");
+            assert!(does("cmd-}", names, &NextTab), "in {names:?}");
             // The editor keeps ⌘↑ ⌘↓ (the start and the end of the file).
             assert!(found("cmd-up", names).is_none(), "in {names:?}");
             assert!(found("cmd-down", names).is_none(), "in {names:?}");
         }
         for names in [&terminal[..], &terminal_view[..]] {
-            assert!(does("cmd-up", names, &PreviousSession), "in {names:?}");
-            assert!(does("cmd-down", names, &NextSession), "in {names:?}");
-            assert!(found("alt-cmd-left", names).is_none(), "in {names:?}");
+            assert!(
+                does("alt-cmd-left", names, &PreviousSession),
+                "in {names:?}"
+            );
+            assert!(does("alt-cmd-right", names, &NextSession), "in {names:?}");
+            assert!(does("cmd-{", names, &PreviousSession), "in {names:?}");
+            assert!(does("cmd-}", names, &NextSession), "in {names:?}");
+            // ⌘↑ ⌘↓ go to the terminal program.
+            assert!(found("cmd-up", names).is_none(), "in {names:?}");
+            assert!(found("cmd-down", names).is_none(), "in {names:?}");
         }
-        assert!(found("alt-cmd-left", &review).is_none());
-        assert!(found("cmd-up", &review).is_none());
+        for key in ["alt-cmd-left", "cmd-{", "cmd-up"] {
+            assert!(found(key, &review).is_none(), "{key} in Review");
+        }
+        // ⌃G: Go to Line in Browse. The terminal program gets it.
+        assert!(does("ctrl-g", &editor, &GoToLine));
+        assert!(does("ctrl-g", &browse_view, &GoToLine));
+        assert!(found("ctrl-g", &terminal).is_none());
+        assert!(found("ctrl-g", &review).is_none());
+        // ⌘= ⌘- ⌘0: the code font, from every view. A focused terminal gets them, and changes
+        // its own font (Ghostty's keys).
+        let font: [(&'static str, &dyn Action); 4] = [
+            ("cmd-=", &IncreaseFontSize),
+            ("cmd-+", &IncreaseFontSize),
+            ("cmd--", &DecreaseFontSize),
+            ("cmd-0", &ResetFontSize),
+        ];
+        for (key, action) in font {
+            for names in [
+                &editor[..],
+                &browse_view[..],
+                &review[..],
+                &terminal_view[..],
+            ] {
+                assert!(does(key, names, action), "{key} in {names:?}");
+            }
+            assert!(
+                found(key, &terminal).is_none(),
+                "{key} reaches the terminal"
+            );
+        }
+        // ⌘K in a focused terminal clears it (Ghostty's key).
+        assert!(found("cmd-k", &terminal_view).is_none());
+        // ⌘Enter in the commit message goes to the message field, which commits.
+        let message = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, "Input"];
+        assert!(found("cmd-enter", &message).is_none());
         let browse: [(&'static str, &dyn Action); 10] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-e", &ToggleEditMode),

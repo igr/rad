@@ -1872,6 +1872,21 @@ impl ReviewView {
         }
     }
 
+    /// ⌘Enter in the commit message: commits, as the Commit button does when it is enabled.
+    fn commit_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((root, list)) = self.shown_list(cx) else {
+            return;
+        };
+        let (some_checked, _) = self.checks.any_picked(&root, list);
+        let blank = self
+            .messages
+            .get(&root)
+            .is_none_or(|(m, _)| commit::is_blank(&m.read(cx).value()));
+        if commit::can_commit(self.writing.is_some(), some_checked, blank) {
+            self.write(true, window, cx);
+        }
+    }
+
     /// The message box with Stage and Commit, under the list. Only in Uncommitted mode, for the
     /// shown worktree once its status is read.
     fn render_commit_box(
@@ -1886,24 +1901,29 @@ impl ReviewView {
         }
         let (root, list) = self.shown_list(cx)?;
         let (some_checked, some_to_add) = self.checks.any_picked(&root, list);
-        let message = self
-            .messages
-            .entry(root.clone())
-            .or_insert_with(|| {
-                let state = cx.new(|cx| {
-                    TextareaState::new(window, cx)
-                        .placeholder("Commit message")
-                        .auto_grow(2, 6)
-                });
-                let sub = cx.subscribe(&state, |_, _, ev: &InputEvent, cx| {
-                    if matches!(ev, InputEvent::Change) {
-                        cx.notify();
-                    }
-                });
-                (state, sub)
-            })
-            .0
-            .clone();
+        let message =
+            self.messages
+                .entry(root.clone())
+                .or_insert_with(|| {
+                    let state = cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .placeholder("Commit message")
+                            .auto_grow(2, 6)
+                    });
+                    let sub =
+                        cx.subscribe_in(&state, window, |this, _, ev: &InputEvent, window, cx| {
+                            match ev {
+                                InputEvent::Change => cx.notify(),
+                                InputEvent::PressEnter {
+                                    secondary: true, ..
+                                } => this.commit_from_message(window, cx),
+                                _ => {}
+                            }
+                        });
+                    (state, sub)
+                })
+                .0
+                .clone();
         let blank = commit::is_blank(&message.read(cx).value());
         let busy = self.writing.is_some();
         let busy_here = self
@@ -1989,7 +2009,7 @@ impl ReviewView {
                                 .ghost()
                                 .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
                                 .label(label("Commit", "Committing…"))
-                                .disabled(busy || !some_checked || blank)
+                                .disabled(!commit::can_commit(busy, some_checked, blank))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.write(true, window, cx)),
                                 ),

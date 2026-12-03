@@ -369,7 +369,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 116 | In Browse, open three files; press ⌘⌥→ three times, then ⌘⌥← once, with the editor focused; click the file tree and press ⌘⌥→; put the caret in a line and press ⌘← and ⌘→. Open Find in Project and press ⌘⌥← in its field. In the Terminal view, start three sessions; with a terminal focused press ⌘↓ three times and ⌘↑ once; click the Sessions list and press ⌘↓. Put a file in edit mode, change it, and press ⌘⌥→ | ⌘⌥→ shows the next tab and goes from the last to the first; ⌘⌥← the tab before; the keys work from the file tree and the search field too. ⌘← and ⌘→ still go to the start and the end of the line. ⌘↓ and ⌘↑ select the session below and above, from the last to the first, with the terminal or the list focused, and nothing reaches the shell. The changed file is saved when its tab is left (the dot goes) | Not run yet |
+| 116 | In Browse, open three files; press ⌘⌥→ three times, then ⌘⌥← once, with the editor focused; click the file tree and press ⌘⌥→; put the caret in a line and press ⌘← and ⌘→. Open Find in Project and press ⌘⌥← in its field. In the Terminal view, start three sessions; with a terminal focused press ⌘⌥→ three times and ⌘⌥← once; click the Sessions list and press ⌘⌥→. Put a file in edit mode, change it, and press ⌘⌥→ | ⌘⌥→ shows the next tab and goes from the last to the first; ⌘⌥← the tab before; the keys work from the file tree and the search field too. ⌘← and ⌘→ still go to the start and the end of the line. ⌘⌥→ and ⌘⌥← select the session below and above, from the last to the first, with the terminal or the list focused, and nothing reaches the shell. The changed file is saved when its tab is left (the dot goes) | Not run yet |
+
+## More keys (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 117 | With three tabs in Browse and three sessions in the Terminal view, press ⇧⌘] three times and ⇧⌘[ once in each. In Browse press ⌃G, type `12:5` and Enter, then ⌘[; press ⌃G in a shell. In Review, check a file, type a message and press ⌘Enter; then press ⌘Enter with a blank message. In a terminal with output, press ⌘K. In Browse press ⌘= twice, look at Review, switch to another app and back, then press ⌘0. In a terminal press ⌘= and ⌘0 | ⇧⌘] and ⇧⌘[ show the next and the previous tab or session, round at the ends. ⌃G opens Go to Line; Enter puts the caret on line 12, column 5, and ⌘[ goes back; in the shell ⌃G opens nothing. ⌘Enter commits as the Commit button does; with a blank message nothing happens. ⌘K clears the terminal. ⌘= makes the code font bigger in Browse and Review, and it stays so after the switch; ⌘0 gives back its size. In a terminal, ⌘= and ⌘0 change only that session's font | Not run yet |
 
 ## End-to-end walkthrough (M6)
 

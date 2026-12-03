@@ -1,4 +1,4 @@
-//! "Go to File" picker.
+//! "Go to File" and "Go to Line" pickers.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -14,7 +14,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::search::{self, FileList};
-use super::{BrowseView, document::DocUri};
+use super::{BrowseView, Reveal, document::DocUri};
+use crate::language::position::LineIndex;
 use crate::projects::model::ProjectId;
 
 pub struct QuickOpen {
@@ -167,6 +168,99 @@ impl Render for QuickOpen {
     }
 }
 
+/// "Go to Line" (⌃G): a line, or a line and column, of the active tab.
+pub struct LinePicker {
+    project: ProjectId,
+    uri: DocUri,
+    /// The tab's text when the picker opened.
+    text: Arc<str>,
+    browse: WeakEntity<BrowseView>,
+    input: Entity<InputState>,
+    _sub: Subscription,
+}
+
+impl LinePicker {
+    pub fn new(
+        project: ProjectId,
+        uri: DocUri,
+        text: Arc<str>,
+        browse: WeakEntity<BrowseView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let lines = text.split('\n').count();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(format!("Line from 1 to {lines}, or line:column"))
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = ev {
+                this.go(window, cx);
+            }
+        });
+        Self {
+            project,
+            uri,
+            text,
+            browse,
+            input,
+            _sub: sub,
+        }
+    }
+
+    /// Opening a dialog moves focus to the dialog, so focus the field after it opens.
+    pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.input.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    fn go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((line, column)) = line_and_column(&self.input.read(cx).value()) else {
+            return;
+        };
+        let offset = offset_of(&self.text, line, column);
+        let (project, uri) = (self.project, self.uri.clone());
+        window.close_dialog(cx);
+        let _ = self.browse.update(cx, |b, cx| {
+            b.open_location(
+                project,
+                uri,
+                Some(Reveal::Bytes(offset..offset)),
+                window,
+                cx,
+            )
+        });
+    }
+}
+
+impl Render for LinePicker {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Input::new(&self.input)
+    }
+}
+
+/// "12" or "12:5" (counted from 1) as a zero-based line and column; `None` for other text.
+fn line_and_column(text: &str) -> Option<(usize, usize)> {
+    let (line, column) = match text.trim().split_once(':') {
+        Some((line, column)) => (line, Some(column)),
+        None => (text.trim(), None),
+    };
+    let from_1 = |s: &str| -> Option<usize> { s.trim().parse::<usize>().ok()?.checked_sub(1) };
+    Some((from_1(line)?, column.map_or(Some(0), from_1)?))
+}
+
+/// The byte offset of zero-based `line` and `column` (in characters) in `text`. A line after the
+/// last one is the last line; a column after the end of its line is the line's end.
+fn offset_of(text: &str, line: usize, column: usize) -> usize {
+    let start = LineIndex::new(text).line_start(line);
+    let rest = &text[start..];
+    let end = rest.find('\n').unwrap_or(rest.len());
+    start
+        + rest[..end]
+            .char_indices()
+            .nth(column)
+            .map_or(end, |(i, _)| i)
+}
+
 /// `selected` moved by `delta`, kept within `len` rows.
 fn moved_selection(selected: usize, delta: isize, len: usize) -> usize {
     selected
@@ -176,7 +270,29 @@ fn moved_selection(selected: usize, delta: isize, len: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::moved_selection;
+    use super::{line_and_column, moved_selection, offset_of};
+
+    #[test]
+    fn the_field_takes_a_line_or_a_line_and_column_from_1() {
+        assert_eq!(line_and_column("12"), Some((11, 0)));
+        assert_eq!(line_and_column(" 12:5 "), Some((11, 4)));
+        assert_eq!(line_and_column("1"), Some((0, 0)));
+        for other in ["", "0", "3:0", "a", "3:", ":4", "-2", "3:4:5"] {
+            assert_eq!(line_and_column(other), None, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn a_line_and_column_give_an_offset_in_the_text() {
+        let text = "ab\nčd\nef";
+        assert_eq!(offset_of(text, 1, 0), 3);
+        // The column counts characters; č has two bytes.
+        assert_eq!(offset_of(text, 1, 1), 5);
+        // After the end of the line: its end. After the last line: the last line.
+        assert_eq!(offset_of(text, 0, 9), 2);
+        assert_eq!(offset_of(text, 9, 0), 7);
+        assert_eq!(offset_of("", 4, 2), 0);
+    }
 
     #[test]
     fn arrow_keys_move_the_selection_and_stop_at_both_ends() {

@@ -347,7 +347,8 @@ impl TerminalPanel {
         }
     }
 
-    /// ⌘↑ ⌘↓: selects the session above or below the active one in the Sessions list.
+    /// ⌘⌥← ⌘⌥→ and ⇧⌘[ ⇧⌘]: selects the session above or below the active one in the Sessions
+    /// list.
     fn step_session(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.session.read(cx);
         let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
