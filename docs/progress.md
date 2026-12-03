@@ -1071,6 +1071,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The picture is still: output that comes while the overlay is open shows when the terminal comes back. `set_hidden_rendering` could keep it live; not done.
 - Test: `a_picture_stands_in_for_the_active_terminal_only_under_an_overlay`; it failed first. The snapshot itself needs a terminal on screen: manual check #125.
 
+## No flicker when the picture takes the terminal's place (2026-12-03)
+
+- The owner saw a flicker when the picture took the terminal's place. Cause: `sync_visibility` hid the terminal at once, but the GPUI frame with the picture reached the screen at least one frame later. gpui-fast presents its frames in the Core Animation transaction only while the window holds its own native views (`present_for_native_views`). The Ghostty view is not one of them, so AppKit hid it before GPUI's frame arrived, and for that frame the terminal's area was empty.
+- Now the first frame draws the picture under the terminal, which still shows, and the next frame hides the terminal (`Snapshot::drawn`, `hides`, `request_animation_frame`). The part of a menu or dialog over the terminal can show one frame after the rest. Without a picture, the terminal hides at once, as before.
+- Test: `the_terminal_hides_only_once_its_picture_is_on_screen`; it failed first, on the frame of the flicker. Manual check #125.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

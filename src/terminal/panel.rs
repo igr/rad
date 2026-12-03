@@ -69,15 +69,26 @@ impl TerminalSession {
     }
 }
 
+/// A picture of the active terminal that stands in for it while a menu, a dialog or a note hides
+/// it.
+struct Snapshot {
+    session: TerminalSessionId,
+    /// The terminal's last frame; `None` when Ghostty had no frame to give.
+    picture: Option<Arc<RenderImage>>,
+    /// A frame with the picture was drawn. The terminal hides only on a later frame: GPUI's
+    /// frames reach the screen later than AppKit hides a view, so its area would be empty for a
+    /// frame.
+    drawn: bool,
+}
+
 pub struct TerminalPanel {
     session: Entity<Session>,
     sessions: Vec<TerminalSession>,
     active: Option<TerminalSessionId>,
     shown: bool,
     menu_open: bool,
-    /// While a menu, a dialog or a note hides the active terminal: that session, and a picture of
-    /// its last frame (`None` when Ghostty had no frame to give).
-    snapshot: Option<(TerminalSessionId, Option<Arc<RenderImage>>)>,
+    /// While a menu, a dialog or a note is open over the active terminal: its picture.
+    snapshot: Option<Snapshot>,
     error: Option<String>,
     next_id: u64,
     focus: FocusHandle,
@@ -326,18 +337,27 @@ impl TerminalPanel {
             || window.has_active_sheet(cx)
             || !window.notifications(cx).is_empty();
         let pictured = pictured(self.shown, overlay, self.active);
-        if self.snapshot.as_ref().map(|(id, _)| *id) != pictured {
-            if let Some((_, Some(picture))) = self.snapshot.take() {
+        if self.snapshot.as_ref().map(|s| s.session) != pictured {
+            if let Some(picture) = self.snapshot.take().and_then(|s| s.picture) {
                 let _ = window.drop_image(picture);
             }
-            self.snapshot = pictured.map(|id| {
-                let session = self.sessions.iter().find(|s| s.id == id);
-                let picture = session.and_then(|s| s.terminal.update(cx, |t, _| t.snapshot()).ok());
-                (id, picture)
+            self.snapshot = pictured.map(|session| {
+                let terminal = self.sessions.iter().find(|s| s.id == session);
+                let picture =
+                    terminal.and_then(|s| s.terminal.update(cx, |t, _| t.snapshot()).ok());
+                Snapshot {
+                    session,
+                    picture,
+                    drawn: false,
+                }
             });
         }
+        let hidden = self
+            .snapshot
+            .as_ref()
+            .map_or(overlay, |s| hides(overlay, s.picture.is_some(), s.drawn));
         for s in &self.sessions {
-            let visible = self.shown && !overlay && Some(s.id) == self.active;
+            let visible = self.shown && !hidden && Some(s.id) == self.active;
             s.terminal.update(cx, |t, _| t.set_visible(visible));
         }
     }
@@ -963,6 +983,12 @@ fn pictured(
     active.filter(|_| shown && overlay)
 }
 
+/// Whether the active terminal hides while a menu, a dialog or a note is open over it. With a
+/// `picture`, only once a frame with it was `drawn`.
+fn hides(overlay: bool, picture: bool, drawn: bool) -> bool {
+    overlay && (!picture || drawn)
+}
+
 /// The color of a session's state, in the session list and the header: while it runs, the
 /// green of the Projects bar's open mark; once it exited, red.
 fn state_color(state: &SessionState, cx: &App) -> Hsla {
@@ -976,6 +1002,15 @@ impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         super::scale::sync_layer_scale(window);
         self.sync_visibility(window, cx);
+        // This frame draws the picture under the terminal; the next one hides the terminal.
+        if let Some(s) = self
+            .snapshot
+            .as_mut()
+            .filter(|s| s.picture.is_some() && !s.drawn)
+        {
+            s.drawn = true;
+            window.request_animation_frame();
+        }
         let dark = cx.theme().mode.is_dark();
         let active = self
             .active
@@ -1076,8 +1111,8 @@ impl Render for TerminalPanel {
                 let picture = self
                     .snapshot
                     .as_ref()
-                    .filter(|(id, _)| *id == s.id)
-                    .and_then(|(_, picture)| picture.clone());
+                    .filter(|snapshot| snapshot.session == s.id)
+                    .and_then(|snapshot| snapshot.picture.clone());
                 v_flex()
                     .size_full()
                     .child(header)
@@ -1204,7 +1239,7 @@ impl Render for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{TerminalSessionId, by_open_project, neighbor, numbered, pictured};
+    use super::{TerminalSessionId, by_open_project, hides, neighbor, numbered, pictured};
     use crate::projects::model::ProjectId;
 
     #[test]
@@ -1214,6 +1249,16 @@ mod tests {
         assert_eq!(pictured(true, false, active), None);
         assert_eq!(pictured(false, true, active), None);
         assert_eq!(pictured(true, true, None), None);
+    }
+
+    #[test]
+    fn the_terminal_hides_only_once_its_picture_is_on_screen() {
+        assert!(!hides(false, true, true));
+        // The picture is drawn under the terminal first; it hides on the next frame.
+        assert!(!hides(true, true, false));
+        assert!(hides(true, true, true));
+        // No picture to wait for.
+        assert!(hides(true, false, false));
     }
 
     #[test]
