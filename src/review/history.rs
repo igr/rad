@@ -293,7 +293,7 @@ pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::review::git::tests::make_fixture;
 
@@ -522,7 +522,7 @@ mod tests {
     }
 
     /// Runs git in `dir` without the user's or the system's config, so commits never sign.
-    fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) {
+    pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) {
         let out = std::process::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")

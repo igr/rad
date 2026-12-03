@@ -1097,6 +1097,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The right-click menu of a session in the Sessions list is RAD's menu again. It was a macOS menu since `81c7326`, for the same reason.
 - No new tests: RAD has no tests that open a window. The owner checked it in `dist/RAD.app`: manual check #128.
 
+## Origin's branches newest first (2026-12-03)
+
+- Review's Origin panel lists origin's branches newest first, by the date of each branch's last commit (`git for-each-ref --sort=-committerdate`). That is the date whose age each row shows. Branches with the same date stay in name order.
+- Test: `origin_branches_are_newest_first` (it failed first, in name order). The test of the fetched branches no longer depends on their order. The owner checked it in `dist/RAD.app`: manual check #129.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

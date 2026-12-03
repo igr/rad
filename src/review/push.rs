@@ -108,14 +108,20 @@ pub fn fetch_origin(worktree: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Origin's branches from the last fetch, in name order, without `origin/HEAD`.
+/// Origin's branches from the last fetch, newest first (by the date of the last commit),
+/// without `origin/HEAD`.
 pub fn origin_branches(worktree: &Path) -> Result<Vec<OriginBranch>> {
     if !has_origin(worktree)? {
         bail!("There is no remote named origin.");
     }
     let format =
         "--format=%(refname:lstrip=3)%1f%(symref)%1f%(subject)%1f%(committerdate:relative)";
-    let args = [os("for-each-ref"), os(format), os("refs/remotes/origin/")];
+    let args = [
+        os("for-each-ref"),
+        os("--sort=-committerdate"),
+        os(format),
+        os("refs/remotes/origin/"),
+    ];
     let out = git::run(worktree, &args, 4 * 1024 * 1024)?.ok()?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -442,6 +448,7 @@ mod tests {
 
     use super::*;
     use crate::review::commit::tests::{git_fails, git_ok, repo};
+    use crate::review::history::tests::git_env;
 
     /// A bare repository next to `root`, added as `origin`.
     fn add_origin(root: &Path) -> PathBuf {
@@ -557,17 +564,41 @@ mod tests {
             .collect()
     }
 
+    /// The second clone pushes a new branch `name` whose last commit has the date `date`.
+    fn push_dated(other: &Path, name: &str, date: &str) {
+        git_ok(other, &["switch", "-qc", name]);
+        git_env(
+            other,
+            &["commit", "-q", "--allow-empty", "-m", name],
+            &[("GIT_COMMITTER_DATE", date)],
+        );
+        git_ok(other, &["push", "-q", "origin", name]);
+    }
+
     #[test]
-    fn origin_branches_are_the_fetched_ones_in_name_order_without_head() {
+    fn origin_branches_are_newest_first() {
+        let (dir, root) = repo();
+        origin_with_feature(dir.path(), &root);
+        let other = dir.path().join("other");
+        push_dated(&other, "a-2019", "2019-01-01T12:00:00+00:00");
+        push_dated(&other, "z-2020", "2020-01-01T12:00:00+00:00");
+        fetch_origin(&root).unwrap();
+        assert_eq!(origin_names(&root)[2..], ["z-2020", "a-2019"]);
+    }
+
+    #[test]
+    fn origin_branches_are_the_fetched_ones_without_head() {
         let (dir, root) = repo();
         let b = branch(&root);
         origin_with_feature(dir.path(), &root);
         assert_eq!(origin_names(&root), std::slice::from_ref(&b));
         fetch_origin(&root).unwrap();
         git_ok(&root, &["remote", "set-head", "origin", &b]);
+        let mut names = origin_names(&root);
+        names.sort();
         let mut expected = vec!["feature/x".to_string(), b];
         expected.sort();
-        assert_eq!(origin_names(&root), expected);
+        assert_eq!(names, expected);
         let branches = origin_branches(&root).unwrap();
         let x = branches.iter().find(|b| b.name == "feature/x").unwrap();
         assert_eq!(x.subject, "x subject");

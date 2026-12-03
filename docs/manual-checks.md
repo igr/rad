@@ -428,6 +428,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 128 | In the Terminal view run `sleep 100` in a session. Click Terminate in the header, then Cancel. Press ⌘W, then click Terminate. Right-click a session in the Sessions list and choose Rename | Terminate and ⌘W ask in RAD's dialog, not in a macOS alert, and the terminal stays visible under it. Cancel keeps the session; Terminate stops it and shows another session. The right-click menu is RAD's menu, and Rename turns the name in the header into a text field | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
 
+## Origin's branches newest first (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 129 | In Review click Origin in a project whose origin has several branches | The branch with the newest last commit is on top; the ages grow down the list | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
