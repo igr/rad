@@ -1102,6 +1102,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Review's Origin panel lists origin's branches newest first, by the date of each branch's last commit (`git for-each-ref --sort=-committerdate`). That is the date whose age each row shows. Branches with the same date stay in name order.
 - Test: `origin_branches_are_newest_first` (it failed first, in name order). The test of the fetched branches no longer depends on their order. The owner checked it in `dist/RAD.app`: manual check #129.
 
+## No branch name in Review's sidebar (2026-12-03)
+
+- Review's left sidebar no longer shows the checked-out branch after the folder name. The branch chip in Review's top row still shows it.
+- No new tests: RAD has no tests that open a window. The owner checked it in `dist/RAD.app`: manual check #130.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

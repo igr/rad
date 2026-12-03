@@ -434,6 +434,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 129 | In Review click Origin in a project whose origin has several branches | The branch with the newest last commit is on top; the ages grow down the list | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
 
+## No branch name in Review's sidebar (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 130 | Open Review for a project, and for a project with a linked worktree | The folder rows in the left sidebar show the folder icon, the name and, for a linked worktree, "linked worktree", but no branch name. The branch chip in the top row still shows the checked-out branch | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

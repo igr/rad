@@ -416,7 +416,6 @@ enum Row {
     Worktree {
         name: String,
         linked: bool,
-        branch: String,
         refreshing: bool,
     },
     Note {
@@ -1795,11 +1794,9 @@ impl ReviewView {
             });
         }
         for w in visible {
-            let branch = branch_text(w);
             rows.push(Row::Worktree {
                 name: w.info.name(),
                 linked: w.info.is_linked(),
-                branch,
                 refreshing: w.refreshing,
             });
             if let Some(c) = self
@@ -2210,7 +2207,6 @@ impl ReviewView {
                         Row::Worktree {
                             name,
                             linked,
-                            branch,
                             refreshing,
                         } => base
                             .pt_1()
@@ -2224,12 +2220,6 @@ impl ReviewView {
                                         .truncate(),
                                 )
                             })
-                            .child(
-                                Label::new(branch)
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .truncate(),
-                            )
                             .when(refreshing, |h| {
                                 h.child(
                                     Label::new("refreshing…")
