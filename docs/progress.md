@@ -1029,12 +1029,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Recent files, ⌘B on a declaration and ⌘↓ in Review (2026-12-03)
 
-- The owner picked three of four easy additions from the comparison with IntelliJ and Zed. Not taken: Go to File for `path:line`.
+- The owner picked three of four easy additions from the comparison with IntelliJ and Zed. The fourth, Go to File for `path:line`, came next (see the next section).
 - Go to File (⌘K) with an empty field lists the recent files, as IntelliJ and Zed do. Before, it listed the first 50 paths in A–Z order. `ProjectBrowse::recent` keeps the files shown in a tab, newest first, as paths from the project folder, at most `RECENT_FILES` (50). `touch_recent` runs when a tab opens or becomes active. The list is in memory only. `search::go_to_file_list` leaves out files that are gone and the file of the active tab, so ⌘K and Enter show the file before. With a query, or without such files, the list is as before.
 - ⌘B (and ⌘-click) on a declaration lists its references, as in IntelliJ. When Go to Definition finds one target in the same document and the target holds the caret (`caret_on_target`), RAD asks for the references and does not open the target.
 - ⌘↓ (`OpenInBrowse`, in Review's key context; Navigate → Open in Browse) does what the Open in Browse button does, as IntelliJ's Jump to Source. A text field keeps its own ⌘↓, because the UI kit binds it in the deeper "Input" context.
 - Two doc comments still named ⌃G for Go to Line; they now name ⌘L.
 - Tests: `an_empty_field_lists_the_recent_files_that_still_exist`, `a_shown_file_goes_to_the_front_of_the_recent_files`, `a_definition_at_the_caret_means_the_caret_is_on_the_declaration`, and `each_shortcut_reaches_its_action` (⌘↓ in Review); all failed first. Manual check #118.
+
+## Go to File takes file:line (2026-12-03)
+
+- The owner asked for the fourth addition too. Go to File (⌘K) takes a line after the file: `file:12`, `file:12:5`, `file:12:5:` (compiler output) or `file:23-34` (Copy Reference's lines; the first one is shown). A path in the project folder may start with the folder (javac and Gradle print absolute paths). IntelliJ and Zed do the same.
+- `file_and_place` splits the field at the first `:` and reads the place with Go to Line's `line_and_column`. The file part ranks the files as before. Enter or a click opens the file through `open_location` with `Reveal::Lsp` in UTF-32 (the column counts characters), so ⌘[ goes back. While only `file:` is typed, the list stays as for `file`. The field's placeholder says "File name, or file:line".
+- Test: `the_file_field_takes_a_line_after_the_file`; it failed first. Manual check #119.
 
 ## Next
 

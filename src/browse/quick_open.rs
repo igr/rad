@@ -1,6 +1,6 @@
 //! "Go to File" and "Go to Line" pickers.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -15,7 +15,7 @@ use gpui_kit::*;
 
 use super::search::{self, FileList};
 use super::{BrowseView, Reveal, document::DocUri};
-use crate::language::position::LineIndex;
+use crate::language::position::{LineIndex, PositionEncoding};
 use crate::projects::model::ProjectId;
 
 pub struct QuickOpen {
@@ -46,7 +46,7 @@ impl QuickOpen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("File name"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("File name, or file:line"));
         let sub = cx.subscribe_in(
             &input,
             window,
@@ -90,7 +90,7 @@ impl QuickOpen {
     }
 
     fn rank(&mut self, cx: &mut Context<Self>) {
-        let query = self.input.read(cx).value().to_string();
+        let (query, _) = file_and_place(&self.input.read(cx).value(), &self.root);
         let Some(files) = self.files.clone() else {
             cx.notify();
             return;
@@ -128,9 +128,15 @@ impl QuickOpen {
     fn open(&mut self, rel: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let path = self.root.join(rel);
         let project = self.project;
+        let (_, place) = file_and_place(&self.input.read(cx).value(), &self.root);
+        let reveal = place.map(|(line, column)| {
+            let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+            let at = lsp_types::Position::new(n(line), n(column));
+            Reveal::Lsp(lsp_types::Range::new(at, at), PositionEncoding::Utf32)
+        });
         window.close_dialog(cx);
         let _ = self.browse.update(cx, |b, cx| {
-            b.open_location(project, DocUri::File(path), None, window, cx)
+            b.open_location(project, DocUri::File(path), reveal, window, cx)
         });
     }
 
@@ -256,6 +262,29 @@ impl Render for LinePicker {
 }
 
 /// "12" or "12:5" (counted from 1) as a zero-based line and column; `None` for other text.
+/// Go to File's field: a file, maybe with `:line`, `:line:column` or `:line-line` after it, as Copy
+/// Reference, compilers and stack traces write it. A path in the project folder `root` counts from
+/// that folder. The place counts from 0, as `line_and_column` gives it.
+fn file_and_place(query: &str, root: &Path) -> (String, Option<(usize, usize)>) {
+    let query = query.trim();
+    let (file, place) = match query.split_once(':') {
+        Some((file, rest)) => {
+            let rest = rest.trim_end_matches(':');
+            let first = rest.split_once('-').map_or(rest, |(first, _)| first);
+            match line_and_column(first) {
+                Some(place) => (file, Some(place)),
+                None if rest.is_empty() => (file, None),
+                None => (query, None),
+            }
+        }
+        None => (query, None),
+    };
+    let file = Path::new(file)
+        .strip_prefix(root)
+        .map_or_else(|_| file.to_string(), |rel| rel.display().to_string());
+    (file, place)
+}
+
 fn line_and_column(text: &str) -> Option<(usize, usize)> {
     let (line, column) = match text.trim().split_once(':') {
         Some((line, column)) => (line, Some(column)),
@@ -287,7 +316,36 @@ fn moved_selection(selected: usize, delta: isize, len: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{line_and_column, moved_selection, offset_of};
+    use super::{file_and_place, line_and_column, moved_selection, offset_of};
+    use std::path::Path;
+
+    #[test]
+    fn the_file_field_takes_a_line_after_the_file() {
+        let root = Path::new("/p");
+        let place = |q: &str| file_and_place(q, root);
+        assert_eq!(place("Foo.java"), ("Foo.java".into(), None));
+        assert_eq!(
+            place("src/Foo.java:12"),
+            ("src/Foo.java".into(), Some((11, 0)))
+        );
+        assert_eq!(
+            place(" src/main.rs:12:5: "),
+            ("src/main.rs".into(), Some((11, 4)))
+        );
+        // Copy Reference's lines: the first one.
+        assert_eq!(
+            place("docs/Foo.md:23-34"),
+            ("docs/Foo.md".into(), Some((22, 0)))
+        );
+        // A path in the project folder counts from that folder.
+        assert_eq!(
+            place("/p/src/Foo.java:3"),
+            ("src/Foo.java".into(), Some((2, 0)))
+        );
+        // While the line is typed, and with text that is not a line.
+        assert_eq!(place("Foo.java:"), ("Foo.java".into(), None));
+        assert_eq!(place("a:b"), ("a:b".into(), None));
+    }
 
     #[test]
     fn the_field_takes_a_line_or_a_line_and_column_from_1() {
