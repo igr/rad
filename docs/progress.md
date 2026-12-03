@@ -1050,6 +1050,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `ProjectBrowse::new` builds a project's state for `ensure_project` and the tests.
 - Tests: `each_shortcut_reaches_its_action` (Esc in Find in Project, in its field after the field's own Escape, and not elsewhere in Browse) and `a_second_click_on_definition_or_references_closes_its_panel`; both failed first. Manual checks #120 and #121.
 
+## Resizable list in the Terminal view (2026-12-03)
+
+- The owner asked that the Terminal view's list of sessions take a drag of its edge, as the side panels of Browse and Review do. It was 230 px wide. It is now a `fixed` panel of `h_resizable` with `FittedLayout` and `fit_sides`, as Review's list: 160 to 600 px, and in a narrow window it gives up width so the terminal keeps `CENTER_MIN`. `UiState::terminal_list_width` keeps the width (default 230, the old width); a new window takes it from the current layout.
+- The terminal is a native view above the window, so the half of the resize handle over the terminal does not get the mouse; the half over the list (4 px and the line) does. The drag should go on over the terminal, because AppKit sends a drag to the view that got the mouse-down. Not verified in the app yet (#122).
+- Test: `the_terminal_list_width_is_saved`; it failed first. `a_new_window_takes_the_layout_but_shows_browse_and_the_projects_bar` now includes the new width. Manual check #122.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

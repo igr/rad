@@ -14,6 +14,7 @@ use gpui_kit::component::{
     label::Label,
     menu::PopupMenu,
     native_menu::NativeMenu,
+    resizable::{h_resizable, resizable_panel},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,6 +26,7 @@ use gpui_libghostty::{
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
+use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::{
     NextSession, PreviousSession, RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT, step_index,
 };
@@ -85,6 +87,8 @@ pub struct TerminalPanel {
     past: HashMap<(Agent, PathBuf), Option<Vec<PastSession>>>,
     /// The user's home folder, where `.claude` and `.codex` are.
     home: PathBuf,
+    /// The list of sessions and the terminal.
+    panels: FittedLayout,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -169,6 +173,7 @@ impl TerminalPanel {
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
+            panels: FittedLayout::default(),
             _poll: poll,
             _subscriptions: vec![sub],
         }
@@ -863,8 +868,7 @@ impl TerminalPanel {
         // Open folders and many sessions can be taller than the window.
         v_flex()
             .id("session-list")
-            .w(px(230.))
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
             .bg(crate::config::colors(cx).panel_background)
             .border_r_1()
@@ -1072,6 +1076,66 @@ impl Render for TerminalPanel {
                 .into_any_element(),
         };
         let error = self.error.clone();
+        let right = v_flex()
+            .size_full()
+            .min_w_0()
+            .when_some(error, |d, e| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .bg(cx.theme().danger.opacity(0.12))
+                        .child(Icon::new(gpui_kit::assets::IconName::CircleAlert).small())
+                        .child(Label::new(e).text_sm().flex_1())
+                        .child(
+                            Button::new("dismiss-error")
+                                .xsmall()
+                                .ghost()
+                                .label("Dismiss")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.error = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(main);
+        // In a narrow window the list gives up width, so the terminal keeps room.
+        let (list_width, available) = {
+            let ui = self.session.read(cx).ui(cx);
+            (
+                ui.terminal_list_width,
+                view_width(
+                    f32::from(window.viewport_size().width),
+                    ui.sidebar_visible,
+                    ui.sidebar_width,
+                ),
+            )
+        };
+        let fits = fit_sides(available, &[(list_width, SIDE_MIN)]);
+        let state = self.panels.state(&fits, cx);
+        let session = self.session.clone();
+        let layout = h_resizable("terminal-layout")
+            .with_state(&state)
+            .on_resize(move |state, _, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                session.update(cx, |s, cx| {
+                    s.update_ui(cx, |ui| {
+                        if let Some(w) = sizes.first() {
+                            ui.terminal_list_width = f32::from(*w);
+                        }
+                    })
+                });
+            })
+            .child(
+                resizable_panel()
+                    .size(px(list_width))
+                    .size_range(fits[0].range(160.0..600.0))
+                    .fixed()
+                    .child(self.render_session_list(cx)),
+            )
+            .child(resizable_panel().child(right));
         h_flex()
             .size_full()
             .key_context(TERMINAL_VIEW_CONTEXT)
@@ -1087,35 +1151,7 @@ impl Render for TerminalPanel {
                     this.step_session(true, window, cx)
                 }),
             )
-            .child(self.render_session_list(cx))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .when_some(error, |d, e| {
-                        d.child(
-                            h_flex()
-                                .gap_2()
-                                .px_3()
-                                .py_2()
-                                .bg(cx.theme().danger.opacity(0.12))
-                                .child(Icon::new(gpui_kit::assets::IconName::CircleAlert).small())
-                                .child(Label::new(e).text_sm().flex_1())
-                                .child(
-                                    Button::new("dismiss-error")
-                                        .xsmall()
-                                        .ghost()
-                                        .label("Dismiss")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.error = None;
-                                            cx.notify();
-                                        })),
-                                ),
-                        )
-                    })
-                    .child(main),
-            )
+            .child(layout)
     }
 }
 
