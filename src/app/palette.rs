@@ -24,8 +24,9 @@ use objc2::{class, msg_send};
 const WATCHED_EVENTS: u64 = (1 << 1) | (1 << 3) | (1 << 25) | (1 << 10) | (1 << 12);
 const FLAGS_CHANGED: usize = 12;
 
-/// Opens the palette on Shift tapped twice. It watches the events of the whole app, because the
-/// keys a terminal takes never reach GPUI.
+/// Opens the palette on Shift tapped twice. It watches the app's events instead of using a GPUI
+/// "shift shift" binding, which would also count Shift-clicks, allow a second between taps and
+/// replay a lone Shift to the focused view as a key press.
 pub fn watch_double_shift(cx: &mut App) {
     let (tapped, mut taps_done) = futures::channel::mpsc::unbounded();
     let taps = RefCell::new(ShiftTaps::default());
@@ -76,11 +77,11 @@ fn held(flags: usize) -> Held {
 /// Opens the palette in the active RAD window, unless a dialog is open there. It lists the menu
 /// commands that the menu bar enables for the focused view, with their keys in that view.
 fn open(cx: &mut App) {
-    let Some(front) = super::windows::active(cx) else {
+    let Some(handle) = cx.active_window() else {
         return;
     };
     let groups = commands(super::menus(cx), |action| cx.is_action_available(action));
-    let _ = front.handle.update(cx, |_, window, cx| {
+    let _ = handle.update(cx, |_, window, cx| {
         if window.has_active_dialog(cx) {
             return;
         }
@@ -108,16 +109,11 @@ fn open(cx: &mut App) {
                     }))
             })
             .collect();
-        let actions: Rc<Vec<Vec<Box<dyn Action>>>> = Rc::new(
-            groups
-                .into_iter()
-                .map(|(_, commands)| commands.into_iter().map(|c| c.action).collect())
-                .collect(),
-        );
+        let groups = Rc::new(groups);
         let state = cx.new(|cx| CommandState::new(window, cx));
         let palette = state.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            let actions = actions.clone();
+            let groups = groups.clone();
             let command = entries
                 .iter()
                 .cloned()
@@ -126,10 +122,11 @@ fn open(cx: &mut App) {
                 .placeholder("Type a command")
                 .max_h(px(420.))
                 .on_confirm(move |ix, window, cx| {
-                    let Some(action) = actions.get(ix.section).and_then(|a| a.get(ix.row)) else {
+                    let Some(command) = groups.get(ix.section).and_then(|(_, c)| c.get(ix.row))
+                    else {
                         return;
                     };
-                    let action = action.boxed_clone();
+                    let action = command.action.boxed_clone();
                     // Closing gives focus back to the view, which then takes the command.
                     window.close_dialog(cx);
                     window.dispatch_action(action, cx);

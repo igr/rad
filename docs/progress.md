@@ -1107,6 +1107,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Review's left sidebar no longer shows the checked-out branch after the folder name. The branch chip in Review's top row still shows it.
 - No new tests: RAD has no tests that open a window. The owner checked it in `dist/RAD.app`: manual check #130.
 
+## Cleanup after a review of the unpushed commits (2026-12-03)
+
+- Scale fix: each terminal gives the layer of its own view the window's scale when it paints (`scale::sync_layer_scale(holder, scale)` in `update_frame`). RAD no longer searches the window's views, which now go through gpui-fast's containers.
+- `terminal::ghostty` uses `TERMINAL_CONTEXT`, `request_animation_frame`, and the new names `ScrollEvent` and `on_scroll`, so it needs no `#![allow(deprecated)]`. The `.relative()` left from the terminal's picture is gone.
+- The palette keeps the commands it shows for `on_confirm` instead of a second list of actions, and finds its window with `cx.active_window()` (`windows::active` is gone).
+- Comments and `docs/compatibility.md` no longer say that dialogs hide the terminal. The palette's comment gives the real reason it watches NSEvents.
+- Not changed: a GPUI `"shift shift"` binding (it would count Shift-clicks, allow a second between taps and replay a lone Shift to the terminal as a key press); `objc2-core-foundation`'s `CGRect` for `Rect` (one more dependency); a palette without its open animation; `cx.get_menus()`; fewer `sync_visibility` calls (the reviews disagreed, and a new terminal starts visible); Rename in a dialog again (the owner checked the inline field in #128); Review's macOS right-click menus (not in these commits).
+- Tests: 342 pass; the test of the search through nested views is gone. The owner checked it in `dist/RAD.app`: manual check #131.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

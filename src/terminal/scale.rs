@@ -1,9 +1,7 @@
 //! Terminals keep their size when a window moves to a display with another scale.
 
-use gpui_kit::Window;
 use objc2::msg_send;
 use objc2::runtime::{AnyClass, AnyObject};
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {
@@ -14,31 +12,18 @@ unsafe extern "C" {
 /// Ghostty's Metal layer keeps the content scale of the display where its terminal started:
 /// `gpui-libghostty` sets the new scale for the text but not for the layer. On a display with
 /// another scale (Retina and 1x), the terminal then draws at half or double size. This gives
-/// the layer of each terminal in `window` the window's scale. Call it before the terminals paint.
-pub fn sync_layer_scale(window: &Window) {
+/// the layer of the terminal view in `holder` the scale `scale`. Call it before the terminal
+/// paints.
+pub fn sync_layer_scale(holder: &AnyObject, scale: f64) {
     // The terminal view class of `gpui-libghostty`'s macOS shim.
     let Some(class) = AnyClass::get(c"GpuiGhosttyView") else {
         return;
     };
-    let Ok(handle) = HasWindowHandle::window_handle(window) else {
-        return;
-    };
-    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-        return;
-    };
-    let scale = f64::from(window.scale_factor());
-    // SAFETY: `ns_view` is the window's view, valid while `window` is, and GPUI renders on the
-    // main thread. The terminals are in gpui-fast's views for native views, beside it.
-    unsafe {
-        let content: *mut AnyObject =
-            msg_send![handle.ns_view.cast::<AnyObject>().as_ref(), superview];
-        if let Some(content) = content.as_ref() {
-            set_layer_scale(content, class, scale)
-        }
-    }
+    // SAFETY: `holder` is an NSView, and GPUI paints on the main thread.
+    unsafe { set_layer_scale(holder, class, scale) }
 }
 
-/// Gives the layer of each view under `view` that is a `class` the content scale `scale`.
+/// Gives the layer of each subview of `view` that is a `class` the content scale `scale`.
 ///
 /// # Safety
 /// `view` is an `NSView`. Call it on the main thread.
@@ -53,11 +38,7 @@ unsafe fn set_layer_scale(view: &AnyObject, class: &AnyClass, scale: f64) {
             let subview: *mut AnyObject = msg_send![subviews, objectAtIndex: i];
             let of_class: bool = msg_send![subview, isKindOfClass: class];
             let layer: *mut AnyObject = msg_send![subview, layer];
-            if !of_class {
-                set_layer_scale(&*subview, class, scale);
-                continue;
-            }
-            if layer.is_null() {
+            if !of_class || layer.is_null() {
                 continue;
             }
             let current: f64 = msg_send![layer, contentsScale];
@@ -138,28 +119,6 @@ mod tests {
             assert_eq!(layer_scale(&other), 2.0);
             assert!(layer_stretches(&terminal));
             assert!(!layer_stretches(&other));
-        }
-    }
-
-    #[test]
-    fn a_terminal_view_inside_other_views_takes_the_new_scale() {
-        // gpui-fast puts a native view in a container of its own, and the terminal's view is in
-        // RAD's view inside it.
-        let terminal_class = class(c"NSButton");
-        unsafe {
-            let content = view(class(c"NSView"), 2.0);
-            let container = view(class(c"NSView"), 2.0);
-            let holder = view(class(c"NSView"), 2.0);
-            let terminal = view(terminal_class, 2.0);
-            let _: () = msg_send![&*content, addSubview: &*container];
-            let _: () = msg_send![&*container, addSubview: &*holder];
-            let _: () = msg_send![&*holder, addSubview: &*terminal];
-
-            set_layer_scale(&content, terminal_class, 1.0);
-
-            assert_eq!(layer_scale(&terminal), 1.0);
-            assert!(layer_stretches(&terminal));
-            assert_eq!(layer_scale(&holder), 2.0);
         }
     }
 }

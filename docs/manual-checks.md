@@ -440,6 +440,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 130 | Open Review for a project, and for a project with a linked worktree | The folder rows in the left sidebar show the folder icon, the name and, for a linked worktree, "linked worktree", but no branch name. The branch chip in the top row still shows the checked-out branch | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
 
+## Cleanup after the review (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 131 | In the Terminal view scroll a long output, resize the window and switch sessions. Tap Shift twice and run a command from the palette. With a Retina and a 1x display, move the window between them | Scrolling, resizing and switching work as before. The palette runs the command in the view that had focus. The terminal keeps its size on both displays | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

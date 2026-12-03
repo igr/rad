@@ -465,9 +465,8 @@ impl TerminalPanel {
         }
     }
 
-    /// Rename: shows session `id` and turns its name in the header into a text field. No dialog,
-    /// so the terminal stays visible. Enter or a click elsewhere keeps the new name; Escape keeps
-    /// the old one.
+    /// Rename: shows session `id` and turns its name in the header into a text field. Enter or a
+    /// click elsewhere keeps the new name; Escape keeps the old one.
     pub fn start_rename(
         &mut self,
         id: TerminalSessionId,
@@ -896,7 +895,6 @@ fn state_color(state: &SessionState, cx: &App) -> Hsla {
 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        super::scale::sync_layer_scale(window);
         self.sync_visibility(cx);
         let dark = cx.theme().mode.is_dark();
         let active = self
@@ -998,13 +996,7 @@ impl Render for TerminalPanel {
                 v_flex()
                     .size_full()
                     .child(header)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .relative()
-                            .child(s.terminal.clone()),
-                    )
+                    .child(div().flex_1().min_h_0().child(s.terminal.clone()))
                     .into_any_element()
             }
             None => v_flex()

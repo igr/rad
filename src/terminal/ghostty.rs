@@ -5,9 +5,6 @@
 //! gpui-fast shows under GPUI's drawing, so menus and dialogs cover the live terminal. The rest
 //! follows that adapter (gpui-libghostty, MIT; see `THIRD_PARTY_NOTICES.md`).
 
-// The adapter uses GPUI names that this GPUI version marks deprecated.
-#![allow(deprecated)]
-
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
@@ -15,7 +12,7 @@ use gpui_kit as gpui;
 use gpui_kit::{
     App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NativeView, ParentElement as _, Pixels, Render, ScrollDelta, ScrollWheelEvent,
+    MouseUpEvent, NativeView, ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent,
     Styled as _, Subscription, Task, Window, canvas, div,
 };
 use gpui_libghostty::__private::{
@@ -173,6 +170,7 @@ impl Terminal {
     /// Gives the surface the holder's size, once gpui-fast has given the holder `bounds`.
     /// Returns whether it had.
     fn update_frame(&mut self, bounds: Bounds<Pixels>, scale_factor: f64) -> bool {
+        super::scale::sync_layer_scale(&self.holder, scale_factor);
         self.bounds = bounds;
         // SAFETY: `holder` is a live NSView; GPUI paints on the main thread.
         let size: Rect = unsafe { msg_send![&*self.holder, bounds] };
@@ -236,7 +234,7 @@ impl Terminal {
         );
     }
 
-    fn scroll(&mut self, event: &ScrollWheelEvent) {
+    fn scroll(&mut self, event: &ScrollEvent) {
         self.mouse_position(event.position, event.modifiers);
         let (x, y, precision) = match event.delta {
             ScrollDelta::Pixels(delta) => (
@@ -281,11 +279,10 @@ impl Render for Terminal {
                 );
         }
         div()
-            .key_context("Terminal")
+            .key_context(crate::app::TERMINAL_CONTEXT)
             .track_focus(&self.focus)
             .size_full()
             .min_h_0()
-            .relative()
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -296,10 +293,7 @@ impl Render for Terminal {
                             })
                             .unwrap_or(true);
                         if !caught_up {
-                            let terminal = terminal.clone();
-                            window.on_next_frame(move |_, cx| {
-                                let _ = terminal.update(cx, |_, cx| cx.notify());
-                            });
+                            window.request_animation_frame();
                         }
                     },
                     |_, _, _, _| {},
@@ -308,9 +302,7 @@ impl Render for Terminal {
                 .inset_0(),
             )
             .child(self.view.clone())
-            .child(
-                input.on_scroll_wheel(cx.listener(|terminal, event, _, _| terminal.scroll(event))),
-            )
+            .child(input.on_scroll(cx.listener(|terminal, event, _, _| terminal.scroll(event))))
             .on_key_down(cx.listener(|terminal, event, _, _| terminal.key_down(event)))
             .on_key_up(cx.listener(|terminal, event, _, _| terminal.key_up(event)))
     }
