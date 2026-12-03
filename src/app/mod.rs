@@ -44,6 +44,8 @@ actions!(
         CopyReference,
         NewShell,
         ToggleOutline,
+        ToggleEditMode,
+        SaveFile,
         ToggleCompactFolders,
         ToggleClaude,
         ToggleCodex,
@@ -148,6 +150,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-u", FindReferences, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-o", ToggleOutline, Some(BROWSE_CONTEXT)),
         KeyBinding::new("alt-cmd-c", CopyReference, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-e", ToggleEditMode, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-s", SaveFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
         KeyBinding::new("cmd-[", GoBack, browse_input),
         KeyBinding::new("cmd-]", GoForward, browse_input),
@@ -222,6 +226,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Close Project", CloseProject),
             MenuItem::action("Remove Selected Project…", RemoveProject),
             MenuItem::separator(),
+            MenuItem::action("Save", SaveFile),
+            MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
@@ -237,6 +243,8 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Find in File", FindInFile),
             MenuItem::action("Find in Project…", FindInProject),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Edit Mode", ToggleEditMode),
         ]),
         Menu::new("View").items([
             MenuItem::action("Browse", ShowBrowse),
@@ -486,8 +494,10 @@ mod tests {
         }
         assert!(found("alt-0", &terminal).is_none());
         assert!(found("alt-0", &editor).is_none());
-        let browse: [(&'static str, &dyn Action); 8] = [
+        let browse: [(&'static str, &dyn Action); 10] = [
             ("alt-cmd-c", &CopyReference),
+            ("cmd-e", &ToggleEditMode),
+            ("cmd-s", &SaveFile),
             ("cmd-k", &QuickOpen),
             ("cmd-shift-f", &FindInProject),
             ("cmd-[", &GoBack),

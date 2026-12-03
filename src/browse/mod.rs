@@ -32,8 +32,8 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    ReimportProject, RestartLanguageServer, RunInTerminal, SelectTab, ShowLanguageLog,
-    ToggleOutline,
+    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog,
+    ToggleEditMode, ToggleOutline,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -71,6 +71,11 @@ struct Tab {
     pending_scroll: Option<f64>,
     /// An SVG shows its source text instead of the picture.
     source: bool,
+    /// Edit mode (⌘E): the user can change the text. It is saved (⌘S, or when the editor loses
+    /// focus).
+    editing: bool,
+    /// The text is not the file's text: it has unsaved changes. Only in edit mode.
+    dirty: bool,
     /// The recipes of a justfile, for its ▶ strip; empty for other files.
     recipes: Vec<justfile::Recipe>,
     run_marks: RunMarks,
@@ -209,6 +214,7 @@ impl BrowseView {
     fn on_session_event(&mut self, ev: &SessionEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             SessionEvent::ProjectClosed(id) => {
+                self.save_all(Some(&[*id]), window, cx);
                 // Release the project's documents, so a reopen reads them from disk again.
                 if let Some(closed) = self.projects.remove(id) {
                     let closed: Vec<DocUri> = closed.tabs.iter().map(|t| t.uri.clone()).collect();
@@ -576,7 +582,18 @@ impl BrowseView {
                         .soft_wrap(false)
                 });
                 editor.update(cx, |e, cx| e.set_readonly(true, cx));
-                let sub = cx.subscribe(&editor, |_, _, _: &InputEvent, cx| cx.notify());
+                let sub = cx.subscribe_in(&editor, window, |this, editor, ev, window, cx| {
+                    match ev {
+                        InputEvent::Change => this.text_changed(editor, cx),
+                        // Unsaved text lasts only while the editor has focus. It loses focus also
+                        // when another tab, view or app comes to the front.
+                        InputEvent::Blur => {
+                            this.save_tab(editor, window, cx);
+                        }
+                        _ => {}
+                    }
+                    cx.notify()
+                });
                 let observe = matches!(&uri, DocUri::File(path) if justfile::is_justfile(path))
                     .then(|| cx.observe(&editor, |_, _, cx| cx.notify()));
                 p.tabs.push(Tab {
@@ -586,6 +603,8 @@ impl BrowseView {
                     pending: None,
                     pending_scroll: None,
                     source: false,
+                    editing: false,
+                    dirty: false,
                     recipes: Vec::new(),
                     run_marks: Rc::default(),
                     _sub: sub,
@@ -722,30 +741,16 @@ impl BrowseView {
         for (id, p) in self.projects.iter_mut() {
             let active = p.active.filter(|_| selected == Some(*id));
             for (ix, tab) in p.tabs.iter_mut().enumerate().filter(|(_, t)| &t.uri == uri) {
-                if tab.shown_revision != revision {
-                    let editor = tab.editor.clone();
-                    let new_text = text.clone().unwrap_or_else(|| Arc::from(""));
-                    editor.update(cx, |e, cx| {
-                        let selection = e.selected_range();
-                        let scroll = e.scroll_offset();
-                        e.set_value(SharedString::from(new_text.to_string()), window, cx);
-                        if tab.shown_revision != 0 {
-                            e.set_selected_range(selection, cx);
-                            e.set_scroll_offset(scroll, cx);
-                        }
-                    });
-                    let is_just =
-                        matches!(&tab.uri, DocUri::File(path) if justfile::is_justfile(path));
-                    tab.recipes = if is_just {
-                        justfile::recipes(&tab.editor.read(cx).value())
-                    } else {
-                        Vec::new()
-                    };
-                    tab.shown_revision = revision;
+                // A change on disk does not replace unsaved changes.
+                if tab.shown_revision != revision && !tab.dirty {
+                    // Without text (the file is gone, for example) there is nothing to edit.
+                    tab.editing &= text.is_some();
+                    show_text(tab, text.as_deref().unwrap_or(""), revision, window, cx);
                 }
                 if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
                     tab.pending = None;
-                    apply_reveal(&tab.editor, text, &reveal, cx);
+                    let shown = shown_text(tab, text, cx);
+                    apply_reveal(&tab.editor, &shown, &reveal, cx);
                     if let Some(y) = tab.pending_scroll.take() {
                         tab.editor.update(cx, |e, cx| e.set_scroll_y_f64(y, cx));
                     }
@@ -786,11 +791,162 @@ impl BrowseView {
         }
     }
 
-    /// Closes the active editor tab of the selected project.
-    pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
+    /// The user changed the text of `editor`: is it still the file's text?
+    fn text_changed(&mut self, editor: &Entity<EditorState>, cx: &mut Context<Self>) {
+        let Some(tab) = tab_of(&mut self.projects, editor) else {
+            return;
+        };
+        let state = editor.read(cx);
+        let saved = self.docs.get(&tab.uri).and_then(|d| d.content.text());
+        tab.dirty = tab.editing && !saved.is_some_and(|t| *state.text() == **t);
+        // A justfile's ▶ follow its recipes while they change.
+        let is_just = matches!(&tab.uri, DocUri::File(path) if justfile::is_justfile(path));
+        if tab.editing && is_just {
+            tab.recipes = justfile::recipes(&state.value());
+        }
+    }
+
+    /// ⌘E: the active tab's file becomes editable, or read-only again after its changes are
+    /// saved.
+    fn toggle_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab(cx) else {
+            return;
+        };
+        let editor = tab.editor.clone();
+        if tab.editing {
+            if self.save_tab(&editor, window, cx)
+                && let Some(tab) = tab_of(&mut self.projects, &editor)
+            {
+                tab.editing = false;
+            }
+            cx.notify();
+            return;
+        }
+        let refusal = match self.docs.get(&tab.uri) {
+            Some(entry) => document::edit_refusal(&tab.uri, &entry.content),
+            None => Some("The file is still loading."),
+        };
+        if let Some(reason) = refusal {
+            window.push_notification(reason, cx);
+            return;
+        }
+        if let Some(tab) = tab_of(&mut self.projects, &editor) {
+            tab.editing = true;
+            // An SVG shows its text.
+            tab.source = true;
+        }
+        editor.update(cx, |e, cx| e.focus(window, cx));
+        cx.notify();
+    }
+
+    /// ⌘S: writes the text of the active tab into its file, when it has unsaved changes.
+    fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.active_tab(cx).map(|t| t.editor.clone()) {
+            self.save_tab(&editor, window, cx);
+        }
+    }
+
+    /// Writes the unsaved changes of the tab of `editor` into its file. False when the file could
+    /// not be written; a note says why.
+    fn save_tab(
+        &mut self,
+        editor: &Entity<EditorState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(tab) = tab_of(&mut self.projects, editor) else {
+            return true;
+        };
+        let DocUri::File(path) = &tab.uri else {
+            return true;
+        };
+        if !tab.dirty {
+            return true;
+        }
+        let text: Arc<str> = Arc::from(editor.read(cx).value().as_ref());
+        if let Err(e) = document::save_file(path, &text) {
+            let note = format!("Could not save {}: {e}", tab.uri.file_name());
+            window.push_notification(note, cx);
+            return false;
+        }
+        let uri = tab.uri.clone();
+        // The saved text is the document's text now, and other tabs of the file show it. This tab
+        // still has unsaved changes here, so the update passes it by and it keeps its undo
+        // history. The file watcher reads the same text later and changes nothing.
+        self.set_doc_content(uri.clone(), Content::Text(text), window, cx);
+        let revision = self.docs.get(&uri).map_or(0, |d| d.revision);
+        if let Some(tab) = tab_of(&mut self.projects, editor) {
+            tab.shown_revision = revision;
+        }
+        self.text_changed(editor, cx);
+        cx.notify();
+        true
+    }
+
+    /// Saves every tab with unsaved changes: of `projects`, or of all. False when a file could not
+    /// be written; a note says which.
+    pub fn save_all(
+        &mut self,
+        projects: Option<&[ProjectId]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let editors: Vec<_> = self
+            .projects
+            .iter()
+            .filter(|(id, _)| projects.is_none_or(|ids| ids.contains(id)))
+            .flat_map(|(_, p)| &p.tabs)
+            .filter(|t| t.dirty)
+            .map(|t| t.editor.clone())
+            .collect();
+        let mut saved = true;
+        for editor in editors {
+            saved &= self.save_tab(&editor, window, cx);
+        }
+        saved
+    }
+
+    /// Jumps (Definition, References, Back, Forward, the Outline) do not run while the active tab
+    /// has unsaved changes; a note says so.
+    fn jump_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(name) = self
+            .active_tab(cx)
+            .filter(|t| t.dirty)
+            .map(|t| t.uri.file_name())
+        else {
+            return false;
+        };
+        let note = format!("Save “{name}” first (⌘S): RAD does not jump in unsaved text.");
+        window.push_notification(note, cx);
+        true
+    }
+
+    /// ⌘W: closes the active editor tab of the selected project.
+    pub fn close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
         if let Some(ix) = self.projects.get(&id).and_then(|p| p.active) {
-            self.close_tab(id, ix, cx);
+            self.request_close_tab(id, ix, window, cx);
+        }
+    }
+
+    /// Closes tab `ix` of `project` after its unsaved changes are saved.
+    fn request_close_tab(
+        &mut self,
+        project: ProjectId,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(editor) = self
+            .projects
+            .get(&project)
+            .and_then(|p| p.tabs.get(ix))
+            .map(|t| t.editor.clone())
+        else {
+            return;
+        };
+        if self.save_tab(&editor, window, cx) {
+            self.close_tab(project, ix, cx);
         }
     }
 
@@ -835,6 +991,9 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.jump_blocked(window, cx) {
+            return;
+        }
         let Some(id) = self.selected(cx) else { return };
         let current = self.current_entry(id, cx);
         let target = self
@@ -1006,7 +1165,7 @@ impl BrowseView {
         let p = self.projects.get(&id)?;
         let tab = p.tabs.get(p.active?)?;
         let entry = self.docs.get(&tab.uri)?;
-        let text = entry.content.text()?.clone();
+        let text = shown_text(tab, entry.content.text()?, cx);
         let offset = tab.editor.read(cx).cursor();
         Some((id, tab.uri.clone(), text, offset, p.nav_generation))
     }
@@ -1023,6 +1182,9 @@ impl BrowseView {
     }
 
     fn request_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
+        if self.jump_blocked(window, cx) {
+            return;
+        }
         let Some((project, uri, text, offset, generation)) = self.cursor_request(cx) else {
             return;
         };
@@ -1142,6 +1304,9 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.jump_blocked(window, cx) {
+            return;
+        }
         let Some(id) = self.selected(cx) else { return };
         if let Some(current) = self.current_entry(id, cx)
             && let Some(p) = self.projects.get_mut(&id)
@@ -1209,7 +1374,7 @@ pub fn nav_reply_action(
 /// The ▶ strip before a justfile's line numbers: a button on each recipe line that is laid out.
 /// It comes after the editor, so its canvas reads the editor's layout of this frame; when the
 /// lines moved (a scroll, a resize, new text), it keeps their places and asks for one more frame.
-fn run_strip(tab: &Tab, root: &Path, path: &Path, cx: &App) -> Div {
+fn run_strip(tab: &Tab, root: &Path, path: &Path, browse: WeakEntity<BrowseView>, cx: &App) -> Div {
     let marks = tab.run_marks.borrow().clone();
     let muted = cx.theme().muted_foreground;
     let hover = cx.theme().accent.opacity(0.6);
@@ -1217,6 +1382,7 @@ fn run_strip(tab: &Tab, root: &Path, path: &Path, cx: &App) -> Div {
         let (top, height) = marks.get(i).copied().flatten()?;
         let command = justfile::run_command(root, path, &recipe.name)?;
         let tip = SharedString::from(format!("Run just {}", recipe.name));
+        let (browse, editor) = (browse.clone(), tab.editor.clone());
         Some(
             div()
                 .id(("run-recipe", i))
@@ -1236,8 +1402,14 @@ fn run_strip(tab: &Tab, root: &Path, path: &Path, cx: &App) -> Div {
                 })
                 .child(Icon::new(IconName::Play).xsmall().text_color(muted))
                 .on_click(move |_, window, cx| {
-                    let command = command.clone();
-                    window.dispatch_action(Box::new(RunInTerminal { command }), cx)
+                    // just reads the file on disk, so unsaved changes are saved first.
+                    let saved = browse
+                        .update(cx, |b, cx| b.save_tab(&editor, window, cx))
+                        .unwrap_or(true);
+                    if saved {
+                        let command = command.clone();
+                        window.dispatch_action(Box::new(RunInTerminal { command }), cx)
+                    }
                 }),
         )
     });
@@ -1275,6 +1447,51 @@ fn run_strip(tab: &Tab, root: &Path, path: &Path, cx: &App) -> Div {
             .absolute()
             .size_full(),
         )
+}
+
+/// Shows `text`, revision `revision` of the tab's document, in `tab`. Once the tab showed text,
+/// its selection and scroll position stay.
+fn show_text(tab: &mut Tab, text: &str, revision: u64, window: &mut Window, cx: &mut App) {
+    let keep_place = tab.shown_revision != 0;
+    tab.editor.update(cx, |e, cx| {
+        let selection = e.selected_range();
+        let scroll = e.scroll_offset();
+        e.set_value(SharedString::from(text.to_string()), window, cx);
+        if keep_place {
+            e.set_selected_range(selection, cx);
+            e.set_scroll_offset(scroll, cx);
+        }
+    });
+    tab.recipes = recipes_of(&tab.uri, text);
+    tab.shown_revision = revision;
+}
+
+/// The tab whose editor is `editor`.
+fn tab_of<'a>(
+    projects: &'a mut HashMap<ProjectId, ProjectBrowse>,
+    editor: &Entity<EditorState>,
+) -> Option<&'a mut Tab> {
+    projects
+        .values_mut()
+        .flat_map(|p| p.tabs.iter_mut())
+        .find(|t| &t.editor == editor)
+}
+
+/// The text `tab` shows: the document's `text`, or the editor's own while it has unsaved changes.
+fn shown_text(tab: &Tab, text: &Arc<str>, cx: &App) -> Arc<str> {
+    if tab.dirty {
+        Arc::from(tab.editor.read(cx).value().as_ref())
+    } else {
+        text.clone()
+    }
+}
+
+/// The recipes of a justfile, for its ▶ strip; none for other files.
+fn recipes_of(uri: &DocUri, text: &str) -> Vec<justfile::Recipe> {
+    match uri {
+        DocUri::File(path) if justfile::is_justfile(path) => justfile::recipes(text),
+        _ => Vec::new(),
+    }
 }
 
 /// Selects `reveal` in the editor, converting line and protocol positions with the snapshot text.
@@ -1752,8 +1969,17 @@ impl BrowseView {
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().tab_bar);
+        // A tab in edit mode has the green of a branch badge; paler while another tab shows.
+        let colors = crate::config::colors(cx);
         for (ix, tab) in p.tabs.iter().enumerate() {
             let active = p.active == Some(ix);
+            let editing = tab.editing;
+            let green = if active {
+                colors.branch_badge
+            } else {
+                colors.branch_badge.opacity(0.6)
+            };
+            let on_green = colors.branch_badge_foreground;
             let missing = matches!(
                 self.docs.get(&tab.uri).map(|d| &d.content),
                 Some(Content::Missing)
@@ -1776,6 +2002,7 @@ impl BrowseView {
                     .border_r_1()
                     .border_color(cx.theme().border)
                     .when(active, |d| d.bg(cx.theme().tab_active))
+                    .when(editing, |d| d.bg(green))
                     .cursor_pointer()
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
@@ -1788,18 +2015,24 @@ impl BrowseView {
                         Label::new(title)
                             .text_sm()
                             .when(missing, |l| l.line_through())
-                            .when(!active, |l| l.text_color(cx.theme().muted_foreground)),
+                            .when(!active, |l| l.text_color(cx.theme().muted_foreground))
+                            .when(editing, |l| l.text_color(on_green)),
                     )
+                    // Unsaved changes.
+                    .when(tab.dirty, |d| {
+                        d.child(Label::new("●").text_xs().text_color(on_green))
+                    })
                     .child(
                         Button::new(("close-tab", ix))
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .when(editing, |b| b.text_color(on_green))
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 // The tab under the button must not take the click too: it
                                 // would select the closed tab's place.
                                 cx.stop_propagation();
-                                this.close_tab(id, ix, cx)
+                                this.request_close_tab(id, ix, window, cx)
                             })),
                     ),
             );
@@ -1828,7 +2061,8 @@ impl BrowseView {
             return Some(copy_reference(path, root, "", 0..0));
         }
         let selection = tab.editor.read(cx).selected_range();
-        Some(copy_reference(path, root, content.text()?, selection))
+        let text = shown_text(tab, content.text()?, cx);
+        Some(copy_reference(path, root, &text, selection))
     }
 
     /// Edit → Copy Reference (⌥⌘C): copies the reference of the active tab.
@@ -1866,7 +2100,11 @@ impl BrowseView {
                 .into_any_element();
         };
         let entry = self.docs.get(&tab.uri);
-        let message = entry.and_then(|e| e.content.describe());
+        // Unsaved changes stay in view, also when the file is gone.
+        let message = entry
+            .and_then(|e| e.content.describe())
+            .filter(|_| !tab.dirty);
+        let disk_changed = tab.dirty && entry.is_some_and(|e| e.revision != tab.shown_revision);
         // A picture or a message stands in for the editor, so it takes the editor's focus: Browse's
         // keys keep working, and ⌥1–⌥9 can leave the tab.
         let focus = tab.editor.read(cx).focus_handle(cx);
@@ -1962,6 +2200,13 @@ impl BrowseView {
                             .text_color(cx.theme().warning),
                     )
                 })
+                .when(disk_changed, |h| {
+                    h.child(
+                        Label::new("The file on disk changed. Saving replaces it.")
+                            .text_xs()
+                            .text_color(cx.theme().warning),
+                    )
+                })
                 .when_some(picture_info, |h, info| {
                     h.child(
                         Label::new(info)
@@ -2042,14 +2287,26 @@ impl BrowseView {
                     .child(Label::new(m).text_color(cx.theme().muted_foreground)),
             ),
             None => {
+                let editing = tab.editing;
                 let editor = Editor::new(&tab.editor)
-                    .readonly(true)
+                    .readonly(!editing)
                     .bordered(false)
                     .context_menu({
                         let editor = tab.editor.clone();
                         let can_reference = reference.is_some();
                         move |menu, _, cx| {
                             let nothing_selected = editor.read(cx).selected_range().is_empty();
+                            let menu = if editing {
+                                menu.menu_with_disabled(
+                                    "Cut",
+                                    nothing_selected,
+                                    Box::new(gpui_kit::component::input::Cut),
+                                )
+                                .menu("Paste", Box::new(gpui_kit::component::input::Paste))
+                                .separator()
+                            } else {
+                                menu
+                            };
                             menu.menu_with_disabled(
                                 "Copy Reference",
                                 !can_reference,
@@ -2089,7 +2346,7 @@ impl BrowseView {
                         .relative()
                         .pl(RUN_STRIP)
                         .child(editor)
-                        .child(run_strip(tab, &root, &path, cx)),
+                        .child(run_strip(tab, &root, &path, cx.entity().downgrade(), cx)),
                     None => container.child(editor),
                 })
             }
@@ -2675,6 +2932,10 @@ impl Render for BrowseView {
                 this.request_nav(NavKind::References, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
+            .on_action(
+                cx.listener(|this, _: &ToggleEditMode, window, cx| this.toggle_edit(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.save_active(window, cx)))
             .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
                 this.select_numbered_tab(a.number, window, cx)
             }))

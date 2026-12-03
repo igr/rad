@@ -351,6 +351,26 @@ pub fn read_file(path: &Path) -> Content {
     }
 }
 
+/// Why the user cannot edit a document, or `None` when they can.
+pub fn edit_refusal(uri: &DocUri, content: &Content) -> Option<&'static str> {
+    match (uri, content) {
+        (DocUri::Git { .. }, _) => Some("A Git snapshot is read-only."),
+        (DocUri::Virtual(_), _) => Some("A library source is read-only."),
+        (DocUri::File(_), Content::Text(_)) => None,
+        (DocUri::File(_), Content::LossyText { .. }) => {
+            Some("This file is not valid UTF-8, so RAD cannot save it.")
+        }
+        (DocUri::File(_), Content::Loading) => Some("The file is still loading."),
+        (DocUri::File(_), _) => Some("Only a text file can be edited."),
+    }
+}
+
+/// Writes `text` into the file at `path`. The file itself is written, not replaced, so its mode
+/// and a link to it stay as they are.
+pub fn save_file(path: &Path, text: &str) -> std::io::Result<()> {
+    std::fs::write(path, text)
+}
+
 /// Reads a Git blob of `worktree` on a background thread.
 pub fn read_blob(worktree: &Path, blob: &str) -> Content {
     match crate::review::git::show_blob(worktree, blob.as_bytes(), MAX_TEXT_BYTES) {
@@ -427,6 +447,74 @@ mod tests {
         }
         assert!(is_svg(Path::new("/p/icon.SVG")));
         assert!(!is_svg(Path::new("/p/icon.png")));
+    }
+
+    #[test]
+    fn only_a_text_file_on_disk_can_be_edited() {
+        let file = DocUri::file("/p/a.rs");
+        let text = Content::Text(Arc::from("fn main() {}\n"));
+        assert_eq!(edit_refusal(&file, &text), None);
+        let snapshot = DocUri::Git {
+            worktree: PathBuf::from("/w"),
+            rev: GitRev::Head,
+            path: GitPath(b"a.rs".to_vec()),
+            blob: "abc".into(),
+        };
+        assert_eq!(
+            edit_refusal(&snapshot, &text),
+            Some("A Git snapshot is read-only.")
+        );
+        let library = DocUri::Virtual("jdt://contents/rt.jar/java.lang/String.class".into());
+        assert_eq!(
+            edit_refusal(&library, &text),
+            Some("A library source is read-only.")
+        );
+        let lossy = Content::LossyText {
+            text: Arc::from("a\u{FFFD}"),
+        };
+        assert_eq!(
+            edit_refusal(&file, &lossy),
+            Some("This file is not valid UTF-8, so RAD cannot save it.")
+        );
+        assert_eq!(
+            edit_refusal(&file, &Content::Loading),
+            Some("The file is still loading.")
+        );
+        for content in [
+            Content::Missing,
+            Content::Binary { size: 3 },
+            Content::TooLarge { size: 9 },
+            Content::Image {
+                size: 3,
+                modified: None,
+            },
+        ] {
+            assert_eq!(
+                edit_refusal(&file, &content),
+                Some("Only a text file can be edited.")
+            );
+        }
+    }
+
+    #[test]
+    fn saving_writes_into_the_file_and_keeps_its_mode_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("run.sh");
+        std::fs::write(&script, "echo old\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("link.sh");
+        std::os::unix::fs::symlink(&script, &link).unwrap();
+        save_file(&link, "echo new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&script).unwrap(), "echo new\n");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755);
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     #[test]

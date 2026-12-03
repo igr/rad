@@ -319,6 +319,10 @@ impl RadWindow {
         if self.closing_confirmed {
             return true;
         }
+        // A file that cannot be saved keeps the window open; a note says why.
+        if !self.save_files(None, window, cx) {
+            return false;
+        }
         let running = self.terminal.read(cx).running_count();
         if running == 0 {
             self.finish_close(window, cx);
@@ -344,12 +348,14 @@ impl RadWindow {
         super::windows::unregister(key, cx);
     }
 
-    /// Saves the window's place and Browse state and stops its terminal sessions. Runs once.
+    /// Saves the window's place, Browse's unsaved changes and Browse state, and stops its
+    /// terminal sessions. Runs once.
     pub fn shutdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shut_down {
             return;
         }
         self.shut_down = true;
+        self.save_files(None, window, cx);
         let bounds = saved_bounds(window, cx);
         self.session.update(cx, |s, cx| s.set_bounds(bounds, cx));
         self.browse.update(cx, |b, cx| b.save_ui(cx));
@@ -359,6 +365,18 @@ impl RadWindow {
 
     pub fn running_sessions(&self, cx: &App) -> usize {
         self.terminal.read(cx).running_count()
+    }
+
+    /// Writes Browse's unsaved changes into their files: of `projects`, or of all. False when a
+    /// file could not be written; a note says which.
+    pub fn save_files(
+        &mut self,
+        projects: Option<&[ProjectId]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.browse
+            .update(cx, |b, cx| b.save_all(projects, window, cx))
     }
 
     pub fn running_for_project(&self, id: ProjectId, cx: &App) -> usize {
@@ -421,7 +439,9 @@ impl RadWindow {
     /// when it runs). It never closes the window.
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.session.read(cx).ui(cx).active_view {
-            ViewKind::Browse => self.browse.update(cx, |b, cx| b.close_active_tab(cx)),
+            ViewKind::Browse => self
+                .browse
+                .update(cx, |b, cx| b.close_active_tab(window, cx)),
             ViewKind::Terminal => self.terminal.update(cx, |t, cx| t.close_active(window, cx)),
             ViewKind::Review => {}
         }
@@ -463,6 +483,11 @@ impl RadWindow {
         else {
             return;
         };
+        // A file that cannot be saved keeps the project; a note says why. Another window that
+        // has the project saves its files when the project closes there.
+        if self.other_owner(id, cx).is_none() && !self.save_files(Some(&[id]), window, cx) {
+            return;
+        }
         let running = match self.other_owner(id, cx) {
             Some(view) => view.read(cx).running_for_project(id, cx),
             None => self.terminal.read(cx).running_for_project(id),
@@ -547,6 +572,9 @@ impl RadWindow {
             ),
             _ => format!("Close {} projects?", ids.len()),
         };
+        if !self.save_files(Some(&ids), window, cx) {
+            return;
+        }
         let terminal = self.terminal.read(cx);
         let running: usize = ids.iter().map(|id| terminal.running_for_project(*id)).sum();
         if running == 0 {

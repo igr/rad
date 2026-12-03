@@ -225,13 +225,30 @@ pub fn show(key: WindowKey, project: Option<ProjectId>, cx: &mut App) {
     }
 }
 
-/// ⌘Q: asks once, in the front window, when terminal sessions run in any window; then quits.
+/// ⌘Q: saves Browse's unsaved changes, asks once, in the front window, when terminal sessions
+/// run in any window, then quits.
 /// Deferred for the same reason as `open_new`.
 pub fn quit(cx: &mut App) {
     cx.defer(quit_now);
 }
 
 fn quit_now(cx: &mut App) {
+    // A file that cannot be saved stops the quit; its window comes to the front with a note.
+    for w in all(cx) {
+        let Some(view) = w.view.upgrade() else {
+            continue;
+        };
+        let saved = w.handle.update(cx, |_, window, cx| {
+            let saved = view.update(cx, |v, cx| v.save_files(None, window, cx));
+            if !saved {
+                window.activate_window();
+            }
+            saved
+        });
+        if matches!(saved, Ok(false)) {
+            return;
+        }
+    }
     let running: usize = all(cx)
         .iter()
         .filter_map(|w| w.view.upgrade())
