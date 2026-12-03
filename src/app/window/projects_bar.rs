@@ -360,7 +360,6 @@ impl RadWindow {
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         type Handler = fn(&mut RadWindow, GroupId, &mut Window, &mut Context<RadWindow>);
         let weak = cx.entity().downgrade();
-        let terminal = self.terminal.downgrade();
         let members = ws.store(cx).projects_in(Some(id));
         let any_open = members.iter().any(|p| ws.is_open(p.id, cx));
         // The members that no window has open, in the group's order.
@@ -369,8 +368,7 @@ impl RadWindow {
             .filter(|p| ws.window_of(p.id, cx).is_none())
             .map(|p| p.id)
             .collect();
-        move |menu, window, cx| {
-            TerminalPanel::hide_under_menu(&terminal, window, cx);
+        move |menu, _, _| {
             let item = |label: &'static str, f: Handler| {
                 let weak = weak.clone();
                 PopupMenuItem::new(label).on_click(move |_, window, cx| {
@@ -412,7 +410,6 @@ impl RadWindow {
         cx: &Context<Self>,
     ) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let weak = cx.entity().downgrade();
-        let terminal = self.terminal.downgrade();
         let here = ws.is_open(id, cx);
         let elsewhere = ws.window_of(id, cx).filter(|key| *key != ws.key);
         let current = ws.store(cx).project(id).and_then(|p| p.group);
@@ -423,7 +420,6 @@ impl RadWindow {
             .map(|g| (g.id, g.name.clone().into()))
             .collect();
         move |menu, window, cx| {
-            TerminalPanel::hide_under_menu(&terminal, window, cx);
             // Closed: Open, Open in New Window; open here: Close; open in another window: Show
             // Window.
             let first: Vec<PopupMenuItem> = match (here, elsewhere) {

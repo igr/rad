@@ -9,12 +9,11 @@ pub mod windows;
 use gpui_kit::component::{
     Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::{Dialog, DialogAction, DialogClose, DialogFooter},
+    dialog::{DialogAction, DialogClose, DialogFooter},
 };
 use gpui_kit::*;
 
 use crate::projects::shared::{AppProjects, ProjectsEvent};
-use crate::terminal::panel::TerminalPanel;
 pub use window::RadWindow;
 
 actions!(
@@ -389,7 +388,6 @@ fn terminal_menu(agents: crate::config::ShowAgents) -> Menu {
 
 /// An alert with Cancel and `ok`; `on_ok` runs on the entity of `cx`.
 pub fn confirm<T: 'static>(
-    terminal: &Entity<TerminalPanel>,
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
     ok: &'static str,
@@ -412,26 +410,6 @@ pub fn confirm<T: 'static>(
                 let _ = this.update(cx, |this, cx| on_ok(this, window, cx));
                 true
             })
-    });
-    hide_terminal(terminal, window, cx);
-}
-
-pub fn open_dialog(
-    terminal: &Entity<TerminalPanel>,
-    build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    window.open_dialog(cx, build);
-    hide_terminal(terminal, window, cx);
-}
-
-/// The terminal surfaces sit above GPUI content: hides them under the dialog that just opened.
-/// Deferred, so the terminal panel can open dialogs too.
-fn hide_terminal(terminal: &Entity<TerminalPanel>, window: &mut Window, cx: &mut App) {
-    let terminal = terminal.downgrade();
-    window.defer(cx, move |window, cx| {
-        let _ = terminal.update(cx, |t, cx| t.sync_visibility(window, cx));
     });
 }
 

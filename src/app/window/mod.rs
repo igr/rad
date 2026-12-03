@@ -409,7 +409,6 @@ impl RadWindow {
             if running == 1 { "is" } else { "are" }
         );
         confirm(
-            &self.terminal,
             title,
             text,
             ok,
@@ -500,7 +499,6 @@ impl RadWindow {
             (kept.to_string(), "Remove")
         };
         confirm(
-            &self.terminal,
             format!("Remove “{name}” from RAD?"),
             text,
             ok,
@@ -582,7 +580,6 @@ impl RadWindow {
         }
         let text = format!("{} will be stopped.", plural(running, "terminal session"));
         confirm(
-            &self.terminal,
             title,
             text,
             "Terminate and Close",
@@ -607,26 +604,21 @@ impl RadWindow {
     /// A dialog with one name field; `on_ok` gets the name as typed.
     /// About RAD: the app icon, what the name stands for, and the version.
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        open_dialog(
-            &self.terminal,
-            |dialog, _, cx| {
-                dialog.w(px(300.)).child(
-                    v_flex()
-                        .items_center()
-                        .gap_3()
-                        .py_4()
-                        .child(img(super::assets::APP_ICON).size(px(96.)))
-                        .child(Label::new("Read · Ask · Decide").text_lg())
-                        .child(
-                            Label::new(super::version_label(env!("CARGO_PKG_VERSION")))
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                )
-            },
-            window,
-            cx,
-        );
+        window.open_dialog(cx, |dialog, _, cx| {
+            dialog.w(px(300.)).child(
+                v_flex()
+                    .items_center()
+                    .gap_3()
+                    .py_4()
+                    .child(img(super::assets::APP_ICON).size(px(96.)))
+                    .child(Label::new("Read · Ask · Decide").text_lg())
+                    .child(
+                        Label::new(super::version_label(env!("CARGO_PKG_VERSION")))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            )
+        });
     }
 
     fn open_name_dialog(
@@ -642,36 +634,31 @@ impl RadWindow {
         let weak = cx.entity().downgrade();
         let field = input.clone();
         let on_ok = std::rc::Rc::new(on_ok);
-        open_dialog(
-            &self.terminal,
-            move |dialog, _, cx| {
-                let weak = weak.clone();
-                let input2 = input.clone();
-                let on_ok = on_ok.clone();
-                // A blank name (empty or only white space) cannot be confirmed.
-                let blank = group_name(&input.read(cx).value()).is_none();
-                dialog
-                    .title(title)
-                    .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
-                        d.child(
-                            Label::new("The name cannot be empty.")
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                    }))
-                    .footer(ok_cancel_footer(ok, blank))
-                    .on_ok(move |_, _, cx| {
-                        let text = input2.read(cx).value().to_string();
-                        let Some(name) = group_name(&text).map(str::to_string) else {
-                            return false;
-                        };
-                        let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
-                        true
-                    })
-            },
-            window,
-            cx,
-        );
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let weak = weak.clone();
+            let input2 = input.clone();
+            let on_ok = on_ok.clone();
+            // A blank name (empty or only white space) cannot be confirmed.
+            let blank = group_name(&input.read(cx).value()).is_none();
+            dialog
+                .title(title)
+                .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
+                    d.child(
+                        Label::new("The name cannot be empty.")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                }))
+                .footer(ok_cancel_footer(ok, blank))
+                .on_ok(move |_, _, cx| {
+                    let text = input2.read(cx).value().to_string();
+                    let Some(name) = group_name(&text).map(str::to_string) else {
+                        return false;
+                    };
+                    let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
+                    true
+                })
+        });
         // Opening a dialog moves focus to the dialog; focus the field afterwards.
         field.update(cx, |i, cx| i.focus(window, cx));
     }
@@ -720,20 +707,15 @@ impl RadWindow {
         let language = self.browse.read(cx).language.clone();
         let session = self.session.clone();
         let view = cx.new(|cx| LanguageSettingsView::new(language, session, window, cx));
-        open_dialog(
-            &self.terminal,
-            move |dialog, _, _| {
-                let v = view.clone();
-                dialog
-                    .title("Language Settings")
-                    .w(px(620.))
-                    .child(view.clone())
-                    .footer(ok_cancel_footer("Save and Restart Servers", false))
-                    .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
-            },
-            window,
-            cx,
-        );
+        window.open_dialog(cx, move |dialog, _, _| {
+            let v = view.clone();
+            dialog
+                .title("Language Settings")
+                .w(px(620.))
+                .child(view.clone())
+                .footer(ok_cancel_footer("Save and Restart Servers", false))
+                .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
+        });
     }
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -811,14 +793,10 @@ impl RadWindow {
                                 })
                             })
                             .on_open_change(move |open, window, cx| {
-                                let open = *open;
-                                let _ = this.update(cx, |this, cx| {
-                                    this.terminal
-                                        .update(cx, |t, cx| t.set_menu_open(open, window, cx));
-                                    if !open {
-                                        this.focus_current_view(window, cx);
-                                    }
-                                });
+                                if !*open {
+                                    let _ = this
+                                        .update(cx, |this, cx| this.focus_current_view(window, cx));
+                                }
                             })
                             .into_any_element()
                     }

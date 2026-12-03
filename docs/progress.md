@@ -1082,6 +1082,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked for Review's bottom bar to end at the side panel, as Browse's does. Review's bar spanned the whole view, under the list of changes and the Tree. Now the middle panel holds it, as Browse's editor column holds Browse's bar. So the list, the Tree and Origin reach the window's bottom. The bar's buttons are unchanged.
 - Manual check #126.
 
+## Menus and dialogs over the live terminal (2026-12-03)
+
+- After `c6b798c` the owner still saw a flicker sometimes. They asked whether RAD could put the picture in first and open the menu after it. RAD cannot delay gpui-kit's menus and dialogs. The cause was the design: Ghostty's view was on top of GPUI's view, so RAD had to hide it under every menu, and GPUI's frames reach the screen later than AppKit hides a view. Zed draws its terminal with GPUI itself, so it never has this problem.
+- Now the terminal is a gpui-fast `NativeView`. gpui-fast puts the view under GPUI's view and leaves a hole for it, so everything drawn after the terminal (menus, dialogs, notes) covers it. While native views show, gpui-fast presents GPUI's frames together with Core Animation's changes.
+- `terminal::ghostty` replaces `bind_gpui!`. It is a copy of gpui-libghostty's adapter that makes the surface in a view of RAD's (`spawn_surface` with that view as the parent) and shows that view with `NativeView`. It gives the surface the view's size once gpui-fast has given the view the element's size (`fills`). It takes mouse input in an element over the view. The native view's background is the terminal's, for the moment the view lags behind its element.
+- Removed: the picture (`Snapshot`), `set_menu_open`, `hide_under_menu`, `hide_terminal`, RAD's `open_dialog` (callers use `window.open_dialog`) and the `terminal` argument of `confirm`.
+- `terminal::scale` now looks for Ghostty's views under the window's content view, where gpui-fast's containers are.
+- Tests: `a_terminal_view_inside_other_views_takes_the_new_scale` (it failed first, without the search under other views) and `the_surface_takes_the_holders_size_only_once_the_holder_has_the_elements`. The two tests of the picture are gone. The owner checked it in `dist/RAD.app`: manual check #127.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
