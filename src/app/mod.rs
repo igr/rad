@@ -46,6 +46,10 @@ actions!(
         ToggleOutline,
         ToggleEditMode,
         SaveFile,
+        PreviousTab,
+        NextTab,
+        PreviousSession,
+        NextSession,
         ToggleCompactFolders,
         ToggleClaude,
         ToggleCodex,
@@ -89,6 +93,31 @@ pub struct SelectSession {
 #[action(namespace = rad, no_json)]
 pub struct SelectTab {
     pub number: usize,
+}
+
+/// The item after (`forward`) or before `current` among `count` items, going round at the ends
+/// (the editor tabs with ⌘⌥← ⌘⌥→, the sessions with ⌘↑ ⌘↓). Without a current item: the first
+/// going forward, the last going back.
+pub fn step_index(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    Some(match current.filter(|c| *c <= last) {
+        None if forward => 0,
+        None => last,
+        Some(c) if forward => {
+            if c == last {
+                0
+            } else {
+                c + 1
+            }
+        }
+        Some(c) => {
+            if c == 0 {
+                last
+            } else {
+                c - 1
+            }
+        }
+    })
 }
 
 /// Starts `command` in a new Terminal session of the selected project and shows the Terminal
@@ -156,6 +185,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
         KeyBinding::new("cmd-[", GoBack, browse_input),
         KeyBinding::new("cmd-]", GoForward, browse_input),
+        // The editor tab before and after, as in Zed. The editor keeps ⌘← ⌘→ (line start and end).
+        KeyBinding::new("alt-cmd-left", PreviousTab, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("alt-cmd-right", NextTab, Some(BROWSE_CONTEXT)),
+        // The session above and below in the Sessions list, also while a terminal has focus.
+        KeyBinding::new("cmd-up", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-down", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
     ]);
     let numbers = [
         "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
@@ -545,6 +580,21 @@ mod tests {
         }
         assert!(found("alt-0", &terminal).is_none());
         assert!(found("alt-0", &editor).is_none());
+        // Zed's keys for the tab before and after; ⌘↑ ⌘↓ for the session above and below.
+        for names in [&editor[..], &browse_view[..], &search_field[..]] {
+            assert!(does("alt-cmd-left", names, &PreviousTab), "in {names:?}");
+            assert!(does("alt-cmd-right", names, &NextTab), "in {names:?}");
+            // The editor keeps ⌘↑ ⌘↓ (the start and the end of the file).
+            assert!(found("cmd-up", names).is_none(), "in {names:?}");
+            assert!(found("cmd-down", names).is_none(), "in {names:?}");
+        }
+        for names in [&terminal[..], &terminal_view[..]] {
+            assert!(does("cmd-up", names, &PreviousSession), "in {names:?}");
+            assert!(does("cmd-down", names, &NextSession), "in {names:?}");
+            assert!(found("alt-cmd-left", names).is_none(), "in {names:?}");
+        }
+        assert!(found("alt-cmd-left", &review).is_none());
+        assert!(found("cmd-up", &review).is_none());
         let browse: [(&'static str, &dyn Action); 10] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-e", &ToggleEditMode),
@@ -578,6 +628,20 @@ mod tests {
             assert!(found(old, &editor).is_none(), "{old} is gone");
             assert!(found(old, &review).is_none(), "{old} is gone");
         }
+    }
+
+    #[test]
+    fn a_step_goes_to_the_next_or_previous_item_and_round_at_the_ends() {
+        assert_eq!(step_index(Some(0), 3, true), Some(1));
+        assert_eq!(step_index(Some(2), 3, true), Some(0));
+        assert_eq!(step_index(Some(1), 3, false), Some(0));
+        assert_eq!(step_index(Some(0), 3, false), Some(2));
+        assert_eq!(step_index(Some(0), 1, true), Some(0));
+        // Without a current item: the first going forward, the last going back.
+        assert_eq!(step_index(None, 3, true), Some(0));
+        assert_eq!(step_index(None, 3, false), Some(2));
+        assert_eq!(step_index(None, 0, true), None);
+        assert_eq!(step_index(Some(0), 0, false), None);
     }
 
     #[test]

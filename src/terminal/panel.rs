@@ -25,7 +25,9 @@ use gpui_libghostty::{
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
-use crate::app::{RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT};
+use crate::app::{
+    NextSession, PreviousSession, RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT, step_index,
+};
 use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
 use crate::projects::model::{ProjectId, group_name};
@@ -341,6 +343,23 @@ impl TerminalPanel {
         let ws = self.session.read(cx);
         let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
         if let Some(id) = numbered(&open, &self.sessions, |s| s.project_id, number).map(|s| s.id) {
+            self.select(id, window, cx);
+        }
+    }
+
+    /// ⌘↑ ⌘↓: selects the session above or below the active one in the Sessions list.
+    fn step_session(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.session.read(cx);
+        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
+        let active = self.active;
+        let next = neighbor(
+            &open,
+            &self.sessions,
+            |s| s.project_id,
+            |s| Some(s.id) == active,
+            forward,
+        );
+        if let Some(id) = next.map(|s| s.id) {
             self.select(id, window, cx);
         }
     }
@@ -883,6 +902,23 @@ fn numbered<'a, T>(
         .nth(index)
 }
 
+/// The session after (`forward`) or before the active one in the Sessions list, going round at
+/// its ends.
+fn neighbor<'a, T>(
+    open: &[ProjectId],
+    sessions: &'a [T],
+    project_of: impl Fn(&T) -> ProjectId,
+    is_active: impl Fn(&T) -> bool,
+    forward: bool,
+) -> Option<&'a T> {
+    let list: Vec<&T> = by_open_project(open, sessions, project_of)
+        .into_iter()
+        .flat_map(|(_, mine)| mine)
+        .collect();
+    let current = list.iter().position(|s| is_active(s));
+    step_index(current, list.len(), forward).map(|ix| list[ix])
+}
+
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
 /// `dark`: the theme is dark.
 fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
@@ -1042,6 +1078,14 @@ impl Render for TerminalPanel {
             .on_action(cx.listener(|this, a: &SelectSession, window, cx| {
                 this.select_number(a.number, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
+                this.step_session(false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &NextSession, window, cx| {
+                    this.step_session(true, window, cx)
+                }),
+            )
             .child(self.render_session_list(cx))
             .child(
                 v_flex()
@@ -1076,7 +1120,7 @@ impl Render for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{by_open_project, numbered};
+    use super::{by_open_project, neighbor, numbered};
     use crate::projects::model::ProjectId;
 
     #[test]
@@ -1093,6 +1137,37 @@ mod tests {
         assert_eq!(
             [number(1), number(2), number(3), number(4), number(0)],
             [Some(2), Some(1), Some(4), None, None]
+        );
+    }
+
+    #[test]
+    fn up_and_down_go_through_the_list_and_round_at_its_ends() {
+        let (a, b, closed) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
+        // The list shows 2, then 1 and 4; session 3 belongs to a closed project.
+        let sessions = [(1, b), (2, a), (3, closed), (4, b)];
+        let step = |active: Option<i32>, forward| {
+            neighbor(
+                &[a, b],
+                &sessions,
+                |s| s.1,
+                |s| Some(s.0) == active,
+                forward,
+            )
+            .map(|s| s.0)
+        };
+        assert_eq!(step(Some(2), true), Some(1));
+        assert_eq!(step(Some(1), true), Some(4));
+        assert_eq!(step(Some(4), true), Some(2));
+        assert_eq!(step(Some(2), false), Some(4));
+        assert_eq!(step(Some(1), false), Some(2));
+        assert_eq!(step(None, true), Some(2));
+        assert_eq!(step(None, false), Some(4));
+        // A session that the list does not show counts as none.
+        assert_eq!(step(Some(3), true), Some(2));
+        let none: [(i32, ProjectId); 0] = [];
+        assert_eq!(
+            neighbor(&[a], &none, |s| s.1, |_| true, true).map(|s| s.0),
+            None
         );
     }
 }

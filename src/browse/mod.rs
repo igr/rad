@@ -32,8 +32,8 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog,
-    ToggleEditMode, ToggleOutline,
+    NextTab, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile,
+    SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -786,6 +786,18 @@ impl BrowseView {
             .projects
             .get(&id)
             .and_then(|p| numbered_tab(number, p.tabs.len()))
+        {
+            self.activate_tab(id, ix, window, cx);
+        }
+    }
+
+    /// ⌘⌥← ⌘⌥→: shows the tab before or after the active one.
+    fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(ix) = self
+            .projects
+            .get(&id)
+            .and_then(|p| step_index(p.active, p.tabs.len(), forward))
         {
             self.activate_tab(id, ix, window, cx);
         }
@@ -2939,6 +2951,10 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
                 this.select_numbered_tab(a.number, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
                     .update(cx, |l, cx| l.restart_for_project(id, cx));

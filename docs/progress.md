@@ -1005,6 +1005,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `opencode_is_built_in_without_a_list_of_sessions`, `an_opencode_entry_of_config_is_not_shown_twice`, `show_opencode_is_on_unless_the_file_says_false`, `each_agent_has_its_own_switch_and_key` and `the_terminal_menu_has_the_agents_in_its_agent_submenu`. `rad_icons_are_found_by_name`, `missing_settings_are_added_with_the_values_in_use` and `a_resumed_session_runs_the_agent_with_its_id_and_title` now cover OpenCode too. All failed first. The button has no unit test (the Terminal view has no GPUI test harness); manual check #115 covers it.
 - Found on the way: Cargo does not build RAD again when a new file is put in `assets/icons`. The build embeds the new icon only after a source file changes, for example after `touch src/app/assets.rs`.
 
+## Tab and session keys as in Zed (2026-12-03)
+
+- The owner asked for ⌘← and ⌘→ to switch Browse's editor tabs, and ⌘↑ and ⌘↓ to switch the Terminal view's sessions. In the code editor ⌘← and ⌘→ go to the start and the end of the line, so the owner chose Zed's keys for the tabs: ⌘⌥← and ⌘⌥→ (`PreviousTab`, `NextTab` in Browse's key context). ⌘↑ and ⌘↓ (`PreviousSession`, `NextSession`) are bound to the Terminal view's key context, so they also work while a terminal has the focus; the terminal program does not get them.
+- Both go round at the ends: after the last tab or session comes the first (`app::step_index`). The sessions follow the order of the Sessions list (`neighbor`, next to `numbered`). The tabs use `activate_tab`, as a click and ⌥1–⌥9 do, so a file in edit mode is saved when its tab is left.
+- Tests: `a_step_goes_to_the_next_or_previous_item_and_round_at_the_ends`, `up_and_down_go_through_the_list_and_round_at_its_ends`, and `each_shortcut_reaches_its_action` checks the keys in the editor, a search field, the rest of Browse, the terminal and Review (all failed first). ⌥[ and ⌥] passed the keymap test and still did nothing in the app (#111), so manual check #116 checks these keys in the app.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -365,6 +365,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 115 | Open the Terminal menu, then its Agent submenu. In the Terminal view, look at "New in" in both themes. Click OpenCode. Uncheck Terminal → Agent → OpenCode, then check it again. Put `{"name": "OpenCode", "command": "opencode"}` in `shell_commands` and switch back to RAD | The Terminal menu has New Shell in Selected Project and Agent, and no Claude or Codex item of its own. Agent lists Claude, Codex and OpenCode, each with a check mark. "New in" lists Terminal, Claude, Codex, OpenCode, then the commands of `config.json`, the icons in one column. OpenCode has no arrow. Its icon is a light gray frame with a blue-gray block in its lower half; in the light theme the two colors change places. The click starts a session "OpenCode" that runs `opencode` in the project folder; the session row and the header show the same icon. Unchecking hides the OpenCode button and removes its check mark, and `config.json` has `"show_opencode": false`. Checking shows the button again. No second OpenCode button | Not run yet |
 
+## Tab and session keys (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 116 | In Browse, open three files; press ⌘⌥→ three times, then ⌘⌥← once, with the editor focused; click the file tree and press ⌘⌥→; put the caret in a line and press ⌘← and ⌘→. Open Find in Project and press ⌘⌥← in its field. In the Terminal view, start three sessions; with a terminal focused press ⌘↓ three times and ⌘↑ once; click the Sessions list and press ⌘↓. Put a file in edit mode, change it, and press ⌘⌥→ | ⌘⌥→ shows the next tab and goes from the last to the first; ⌘⌥← the tab before; the keys work from the file tree and the search field too. ⌘← and ⌘→ still go to the start and the end of the line. ⌘↓ and ⌘↑ select the session below and above, from the last to the first, with the terminal or the list focused, and nothing reaches the shell. The changed file is saved when its tab is left (the dot goes) | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
