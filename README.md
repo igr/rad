@@ -10,7 +10,7 @@ Or download a build from [Releases](https://github.com/igr/rad/releases) (see [d
 
 A native macOS app for three jobs on your local projects:
 
-- **Browse** code: file tree, file and text search, read-only editor with Java/Kotlin highlighting, outline, Go to Definition (⌘B or ⌘-click), Find References, Back/Forward, and a ▶ before each recipe of a justfile that runs it in the Terminal.
+- **Browse** code: file tree, file and text search, an editor with Java/Kotlin highlighting (files open read-only; ⌘E makes one editable, ⌘S saves it), pictures, outline, Go to Definition (⌘B or ⌘-click), Find References, Back/Forward, ⌥1–⌥9 for the tabs, and a ▶ before each recipe of a justfile that runs it in the Terminal.
 - **Review**: Git changes in the worktree of the selected project, as a tree of folders, with diffs and navigation into the source: uncommitted changes, or the commits of the branch. In Uncommitted mode, check files and click Stage or Commit (a commit message is required); Generate writes the message with a command you choose, for example Codex, and a clock button puts in the last commit's message. The bottom row has Pull (with rebase), Update (rebases the branch onto its freshly pulled base branch), Push and Force Push.
 - **Terminal**: real interactive terminal sessions (your shell, Claude, Codex or your own commands) per project. Claude and Codex list their 7 newest sessions of the project (…more lists older ones), so one click resumes one. Sessions keep running when you switch views.
 
