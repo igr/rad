@@ -1064,6 +1064,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `menus` now builds the menus for `set_menus` and for the palette. New menu items, so the palette lists them too: Navigate → Previous Tab and Next Tab, Terminal → Previous Session and Next Session, and View → Toggle Origin (a new action, `ToggleOrigin`, with no key). `windows::active` gives the active RAD window. New direct dependency: `block2` 0.6, already in Cargo.lock through GPUI.
 - Tests: `two_quick_shift_taps_open_the_palette`, `slow_shift_taps_do_not_open_it`, `shift_with_a_key_does_not_count`, `shift_with_another_modifier_does_not_count`, `the_modifier_flags_of_macos_tell_what_is_held`, `the_palette_lists_the_menu_commands_the_view_takes`, and `the_terminal_menu_has_the_agents_in_its_agent_submenu` (now with the session items). The tests that expect an opened palette, the flags, the menu list and the session items failed first; the tests that expect no palette passed on the empty first version, as they must. Manual checks #123 and #124.
 
+## A picture of the terminal under menus and dialogs (2026-12-03)
+
+- The owner asked why the Project menu in the title bar hides the terminal, and asked for a picture of the terminal in its place. The terminal is a native view above GPUI's layer, so RAD hides it while a menu, a dialog, a sheet or a note is open; else it would cover them. Before, the terminal's area was then empty.
+- `sync_visibility` now takes a picture of the active terminal before it hides it: `Terminal::snapshot` of `gpui-libghostty`, which copies the last frame of the Ghostty layer (an IOSurface) into a `RenderImage`. Its docs name this use: a modal over the terminal. The panel draws the picture over the terminal's area (`img`, `ObjectFit::Fill`, at the terminal's logical size) and frees it with `window.drop_image` when the overlay closes. `pictured` gives the session that a picture stands in for. When Ghostty has no frame, the area stays empty as before, and RAD does not try again until the next overlay. `set_menu_open` now also redraws the panel, because menus open outside its render.
+- The picture is still: output that comes while the overlay is open shows when the terminal comes back. `set_hidden_rendering` could keep it live; not done.
+- Test: `a_picture_stands_in_for_the_active_terminal_only_under_an_overlay`; it failed first. The snapshot itself needs a terminal on screen: manual check #125.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

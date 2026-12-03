@@ -404,6 +404,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 123 | In Browse with the editor focused, tap Shift twice quickly. Type "tab" and press Enter. Open the palette in Review and in the Terminal view, there also with the terminal focused. In a terminal type `AB` fast with Shift for each letter, then `Hello World`. In the palette type text, press Esc, then Esc again | The palette opens with the Browse commands under their menus (File, Edit, View, Navigate, …), each with its key, for example Go to Line… ⌘L. Compact Folders and the current theme have a check mark. "tab" leaves Close Tab, Previous Tab and Next Tab; Enter runs the selected one in the editor. Review lists Toggle Tree ⌘T and Toggle Origin but not Go to Line…; the Terminal view lists Previous Session and Next Session but not Toggle Tree. The terminal hides while the palette is open, and the chosen command runs after the palette closes. Typing capitals does not open the palette. The first Esc clears the text, the second closes the palette, and the focus goes back to where it was | Not run yet |
 | 124 | In Review use View → Toggle Origin twice. In Browse with two tabs use Navigate → Next Tab and Previous Tab. In the Terminal view with two sessions use Terminal → Next Session and Previous Session. Open these menus in the other views | Toggle Origin opens and closes the Origin panel as the Origin button does, and closes the Tree. The tab and session items select the next and the previous tab or session, as ⌘⌥→ and ⌘⌥← do. The items are dimmed in the views where they do nothing | Not run yet |
 
+## A picture of the terminal under menus and dialogs (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 125 | In the Terminal view run `ls -la` in a session. Open the Project menu in the title bar, then close it with Esc. Right-click a project in the Projects bar. Tap Shift twice (the palette), then close it. Run `sleep 2; echo done`, open the Project menu at once and keep it open 3 s, then close it. Start a new session and open the Project menu before it shows its prompt | While each menu or dialog is open, the terminal's area shows the terminal as it was, at the same size and sharpness, with the menu over it; there is no empty area or flash of another size. After closing, the live terminal is back with the caret. "done" shows only after the menu closes. With no frame yet, the area is empty, as before | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

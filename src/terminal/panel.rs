@@ -75,6 +75,9 @@ pub struct TerminalPanel {
     active: Option<TerminalSessionId>,
     shown: bool,
     menu_open: bool,
+    /// While a menu, a dialog or a note hides the active terminal: that session, and a picture of
+    /// its last frame (`None` when Ghostty had no frame to give).
+    snapshot: Option<(TerminalSessionId, Option<Arc<RenderImage>>)>,
     error: Option<String>,
     next_id: u64,
     focus: FocusHandle,
@@ -164,6 +167,7 @@ impl TerminalPanel {
             active: None,
             shown: false,
             menu_open: false,
+            snapshot: None,
             error: None,
             next_id: 1,
             focus: cx.focus_handle(),
@@ -295,6 +299,7 @@ impl TerminalPanel {
     pub fn set_menu_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.menu_open = open;
         self.sync_visibility(window, cx);
+        cx.notify();
     }
 
     /// Hides the surfaces while a context menu is open. Call it from the menu's builder.
@@ -314,11 +319,23 @@ impl TerminalPanel {
 
     pub fn sync_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Native terminal surfaces sit above GPUI content; hide them under dialogs, sheets, menus
-        // and notes (a note shows for a few seconds, and RAD shows notes rarely).
+        // and notes (a note shows for a few seconds, and RAD shows notes rarely). A picture of the
+        // active terminal, taken before it hides, stands in for it meanwhile.
         let overlay = self.menu_open
             || window.has_active_dialog(cx)
             || window.has_active_sheet(cx)
             || !window.notifications(cx).is_empty();
+        let pictured = pictured(self.shown, overlay, self.active);
+        if self.snapshot.as_ref().map(|(id, _)| *id) != pictured {
+            if let Some((_, Some(picture))) = self.snapshot.take() {
+                let _ = window.drop_image(picture);
+            }
+            self.snapshot = pictured.map(|id| {
+                let session = self.sessions.iter().find(|s| s.id == id);
+                let picture = session.and_then(|s| s.terminal.update(cx, |t, _| t.snapshot()).ok());
+                (id, picture)
+            });
+        }
         for s in &self.sessions {
             let visible = self.shown && !overlay && Some(s.id) == self.active;
             s.terminal.update(cx, |t, _| t.set_visible(visible));
@@ -936,6 +953,16 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
     }
 }
 
+/// The session that a picture stands in for, while its terminal hides under a menu, a dialog or a
+/// note: the active session, while the Terminal view shows.
+fn pictured(
+    shown: bool,
+    overlay: bool,
+    active: Option<TerminalSessionId>,
+) -> Option<TerminalSessionId> {
+    active.filter(|_| shown && overlay)
+}
+
 /// The color of a session's state, in the session list and the header: while it runs, the
 /// green of the Projects bar's open mark; once it exited, red.
 fn state_color(state: &SessionState, cx: &App) -> Hsla {
@@ -1046,10 +1073,30 @@ impl Render for TerminalPanel {
                                 this.request_close(id, window, cx)
                             })),
                     );
+                let picture = self
+                    .snapshot
+                    .as_ref()
+                    .filter(|(id, _)| *id == s.id)
+                    .and_then(|(_, picture)| picture.clone());
                 v_flex()
                     .size_full()
                     .child(header)
-                    .child(div().flex_1().min_h_0().child(s.terminal.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .relative()
+                            .child(s.terminal.clone())
+                            .when_some(picture, |d, picture| {
+                                d.child(
+                                    img(picture)
+                                        .absolute()
+                                        .inset_0()
+                                        .size_full()
+                                        .object_fit(ObjectFit::Fill),
+                                )
+                            }),
+                    )
                     .into_any_element()
             }
             None => v_flex()
@@ -1157,8 +1204,17 @@ impl Render for TerminalPanel {
 
 #[cfg(test)]
 mod tests {
-    use super::{by_open_project, neighbor, numbered};
+    use super::{TerminalSessionId, by_open_project, neighbor, numbered, pictured};
     use crate::projects::model::ProjectId;
+
+    #[test]
+    fn a_picture_stands_in_for_the_active_terminal_only_under_an_overlay() {
+        let active = Some(TerminalSessionId(1));
+        assert_eq!(pictured(true, true, active), active);
+        assert_eq!(pictured(true, false, active), None);
+        assert_eq!(pictured(false, true, active), None);
+        assert_eq!(pictured(true, true, None), None);
+    }
 
     #[test]
     fn the_list_groups_sessions_by_open_project_and_alt_numbers_count_its_rows() {
