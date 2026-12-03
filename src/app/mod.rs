@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod layout;
+mod palette;
 pub mod placement;
 mod settings;
 mod window;
@@ -60,6 +61,7 @@ actions!(
         ToggleCodex,
         ToggleOpenCode,
         ToggleTree,
+        ToggleOrigin,
         ToggleProjects,
         ToggleDiffLayout,
         OpenInBrowse,
@@ -250,6 +252,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &IncreaseFontSize, cx| crate::config::change_font_size(Some(1.), cx));
     cx.on_action(|_: &DecreaseFontSize, cx| crate::config::change_font_size(Some(-1.), cx));
     cx.on_action(|_: &ResetFontSize, cx| crate::config::change_font_size(None, cx));
+    palette::watch_double_shift(cx);
     // A note about the project list (for example a failed save) shows once, in the front window.
     let projects = cx.global::<AppProjects>().0.clone();
     cx.subscribe(&projects, |_, ev: &ProjectsEvent, cx| {
@@ -260,9 +263,13 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+pub fn set_menus(cx: &mut App) {
+    cx.set_menus(menus(cx));
+}
+
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
 /// Folders and Terminal → Agent → Claude, Codex and OpenCode have a check mark while they are on.
-pub fn set_menus(cx: &mut App) {
+fn menus(cx: &App) -> Vec<Menu> {
     let compact = crate::config::compact_folders(cx);
     let agents = crate::config::show_agents(cx);
     let theme = cx.global::<crate::config::UiTheme>();
@@ -274,7 +281,7 @@ pub fn set_menus(cx: &mut App) {
                 .checked(*name == theme.name)
         })
         .collect();
-    cx.set_menus([
+    vec![
         Menu::new("RAD").items([
             MenuItem::action("About RAD", About),
             MenuItem::separator(),
@@ -322,6 +329,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Toggle Outline", ToggleOutline),
             MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
             MenuItem::action("Toggle Tree", ToggleTree),
+            MenuItem::action("Toggle Origin", ToggleOrigin),
             MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),
             MenuItem::action("Increase Font Size", IncreaseFontSize),
@@ -339,6 +347,9 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
+            MenuItem::separator(),
+            MenuItem::action("Previous Tab", PreviousTab),
+            MenuItem::action("Next Tab", NextTab),
         ]),
         terminal_menu(agents),
         Menu::new("Language").items([
@@ -357,13 +368,16 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Next Window", NextWindow),
         ]),
-    ]);
+    ]
 }
 
 /// The Terminal menu. Its Agent submenu shows or hides the built-in agents.
 fn terminal_menu(agents: crate::config::ShowAgents) -> Menu {
     Menu::new("Terminal").items([
         MenuItem::action("New Shell in Selected Project", NewShell),
+        MenuItem::separator(),
+        MenuItem::action("Previous Session", PreviousSession),
+        MenuItem::action("Next Session", NextSession),
         MenuItem::separator(),
         MenuItem::submenu(Menu::new("Agent").items([
             MenuItem::action("Claude", ToggleClaude).checked(agents.claude),
@@ -491,6 +505,9 @@ mod tests {
             items,
             [
                 "New Shell in Selected Project (rad::NewShell)",
+                "-",
+                "Previous Session (rad::PreviousSession)",
+                "Next Session (rad::NextSession)",
                 "-",
                 "Agent [✓ Claude (rad::ToggleClaude), Codex (rad::ToggleCodex), \
                  ✓ OpenCode (rad::ToggleOpenCode)]",

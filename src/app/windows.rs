@@ -48,13 +48,18 @@ pub fn unregister(key: WindowKey, cx: &mut App) {
         .retain(|w| w.key != key);
 }
 
+/// The active window, when it is a RAD window.
+pub fn active(cx: &App) -> Option<OpenWindow> {
+    let handle = cx.active_window()?;
+    all(cx).into_iter().find(|w| w.handle == handle)
+}
+
 /// The window in front: the active RAD window, else the frontmost one on screen, else the one
 /// that opened last.
 pub fn front(cx: &App) -> Option<OpenWindow> {
     let windows = all(cx);
     let of = |handle: AnyWindowHandle| windows.iter().find(|w| w.handle == handle).cloned();
-    cx.active_window()
-        .and_then(of)
+    active(cx)
         .or_else(|| cx.window_stack().into_iter().flatten().find_map(of))
         .or_else(|| windows.last().cloned())
 }

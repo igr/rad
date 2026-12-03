@@ -397,6 +397,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 122 | In the Terminal view with a running session, drag the right edge of the list of sessions to the right, then to the left as far as it goes. Quit RAD and start it again. Make the window narrow. Open a new window (⌘N) | On the list's side of the edge the pointer shows the resize arrows. The list gets wider and narrower (160 to 600 px), and the terminal follows the edge during the drag, also with the pointer over the terminal. The width comes back after the restart. In the narrow window the list gives up width before the terminal gets narrower than 240 px. The new window has the same list width | Not run yet |
 
+## Command palette on Shift twice (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 123 | In Browse with the editor focused, tap Shift twice quickly. Type "tab" and press Enter. Open the palette in Review and in the Terminal view, there also with the terminal focused. In a terminal type `AB` fast with Shift for each letter, then `Hello World`. In the palette type text, press Esc, then Esc again | The palette opens with the Browse commands under their menus (File, Edit, View, Navigate, …), each with its key, for example Go to Line… ⌘L. Compact Folders and the current theme have a check mark. "tab" leaves Close Tab, Previous Tab and Next Tab; Enter runs the selected one in the editor. Review lists Toggle Tree ⌘T and Toggle Origin but not Go to Line…; the Terminal view lists Previous Session and Next Session but not Toggle Tree. The terminal hides while the palette is open, and the chosen command runs after the palette closes. Typing capitals does not open the palette. The first Esc clears the text, the second closes the palette, and the focus goes back to where it was | Not run yet |
+| 124 | In Review use View → Toggle Origin twice. In Browse with two tabs use Navigate → Next Tab and Previous Tab. In the Terminal view with two sessions use Terminal → Next Session and Previous Session. Open these menus in the other views | Toggle Origin opens and closes the Origin panel as the Origin button does, and closes the Tree. The tab and session items select the next and the previous tab or session, as ⌘⌥→ and ⌘⌥← do. The items are dimmed in the views where they do nothing | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
