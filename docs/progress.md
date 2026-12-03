@@ -981,8 +981,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `only_a_text_file_on_disk_can_be_edited`, `saving_writes_into_the_file_and_keeps_its_mode_and_links`, and `each_shortcut_reaches_its_action` checks ⌘E and ⌘S in the editor and nowhere outside Browse (failed first). Saving on focus loss and the blocked jumps have no unit test (Browse has no GPUI test harness); manual check #113 covers them. In the app: #112 passed on 2026-12-03 with the first version (the library source was not tried; a unit test covers it), and #113 passed the same day with saving on focus loss.
 - Not done: a CRLF file gets LF line ends where the user presses Return (the editor inserts `\n`).
 
+## A pre-push hook's output in the Push popup (2026-12-03)
+
+- Found in the run of 2026-12-03 (#90): a pre-push hook that printed 200 lines with `echo` and failed gave a popup with only Git's last line. Git 2.55 passes a pre-push hook's stdout on to its own stdout, and the error text had only stderr. Commit hooks are not affected: Git sends their stdout to stderr.
+- Push and Force Push now fail with stdout, then stderr. The popup's text has its own scroll area, at most half the window high, with a scrollbar; it opens at its end (`ScrollHandle::scroll_to_bottom`), so Git's last line shows.
+- Test: `a_rejecting_pre_push_hook_shows_its_output_before_gits_error` (failed first). The scroll has no unit test (Review has no GPUI test harness); the owner checked it in the app (#90).
+
 ## Next
 
-1. Failed in the run of 2026-12-03 (#90): a pre-push hook's output on stdout is not in the Push failure popup, and the popup opens at its first line, not at Git's last line.
-2. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
-3. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
+2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.

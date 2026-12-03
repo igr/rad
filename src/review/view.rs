@@ -18,6 +18,7 @@ use gpui_kit::component::{
     label::Label,
     native_menu::NativeMenu,
     resizable::{h_resizable, resizable_panel},
+    scroll::ScrollableElement as _,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1309,13 +1310,30 @@ impl ReviewView {
                         Err(e) => {
                             let title = format!("{} failed in {name}", action.label());
                             let (title, text) = (SharedString::from(title), format!("{e:#}"));
-                            // In the body, not the description: only the body scrolls, so a long
-                            // hook output stays readable.
-                            window.open_alert_dialog(cx, move |alert, _, cx| {
+                            // Git's last lines say what failed, so a long hook output opens at
+                            // its end.
+                            let scroll = ScrollHandle::new();
+                            scroll.scroll_to_bottom();
+                            window.open_alert_dialog(cx, move |alert, window, cx| {
+                                // At most half the window high, so only this text scrolls, not
+                                // the dialog's body around it.
+                                let max_h = window.viewport_size().height / 2.;
                                 alert.title(title.clone()).child(
-                                    Label::new(text.clone())
-                                        .text_sm()
-                                        .text_color(cx.theme().muted_foreground),
+                                    div()
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .id("remote-failure")
+                                                .max_h(max_h)
+                                                .overflow_y_scroll()
+                                                .track_scroll(&scroll)
+                                                .child(
+                                                    Label::new(text.clone())
+                                                        .text_sm()
+                                                        .text_color(cx.theme().muted_foreground),
+                                                ),
+                                        )
+                                        .vertical_scrollbar(&scroll),
                                 )
                             });
                         }

@@ -64,7 +64,11 @@ pub fn push(worktree: &Path, force: bool) -> Result<String> {
         args.push(os("--set-upstream"));
     }
     args.extend([OsStr::new(&remote), OsStr::new(&refspec)]);
-    let out = git::run(worktree, &args, 1024 * 1024)?.ok()?;
+    let out = git::run(worktree, &args, 1024 * 1024)?;
+    if out.code != Some(0) {
+        // Git passes a pre-push hook's stdout on to its own stdout; it comes before Git's error.
+        bail!("{}", format!("{}\n{}", out.text(), out.stderr.trim()).trim());
+    }
     let name = format!(
         "{remote}/{}",
         target.strip_prefix("refs/heads/").unwrap_or(&target)
@@ -430,6 +434,23 @@ mod tests {
         assert_eq!(head(&remote, &b), head(&root, "HEAD"));
         let again = push(&root, false).unwrap();
         assert!(again.contains("up to date"), "{again}");
+    }
+
+    #[test]
+    fn a_rejecting_pre_push_hook_shows_its_output_before_gits_error() {
+        let (dir, root) = repo();
+        add_origin(&root);
+        // Git passes a pre-push hook's stdout on to its own stdout, not to stderr.
+        let hook = dir.path().join("hooks/pre-push");
+        let script = "#!/bin/sh\necho 'line 1'\necho 'line 2'\necho 'on stderr' >&2\nexit 1\n";
+        std::fs::write(&hook, script).unwrap();
+        std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        for force in [false, true] {
+            let err = format!("{:#}", push(&root, force).unwrap_err());
+            assert!(err.starts_with("line 1\nline 2\non stderr\n"), "{err}");
+            assert!(err.lines().last().unwrap().contains("failed to push"), "{err}");
+        }
     }
 
     #[test]
