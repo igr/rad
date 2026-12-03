@@ -12,7 +12,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
     label::Label,
-    native_menu::NativeMenu,
+    menu::ContextMenuExt as _,
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
@@ -538,29 +538,18 @@ impl TerminalPanel {
             self.sync_visibility(cx);
             return;
         }
-        // A macOS alert opens above the terminal surface, so the terminal stays visible.
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Terminate “{}”?", s.title),
-            Some(
-                "The running process and its children in this session will be stopped. Its \
-                 output will be lost.",
-            ),
-            &[
-                PromptButton::ok("Terminate"),
-                PromptButton::cancel("Cancel"),
-            ],
+        crate::app::confirm(
+            format!("Terminate “{}”?", s.title),
+            "The running process and its children in this session will be stopped. Its output \
+             will be lost.",
+            "Terminate",
+            move |this, _, cx| {
+                this.remove_session(id, cx);
+                this.sync_visibility(cx);
+            },
+            window,
             cx,
         );
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
-                let _ = this.update(cx, |this, cx| {
-                    this.remove_session(id, cx);
-                    this.sync_visibility(cx);
-                });
-            }
-        })
-        .detach();
     }
 
     /// Stops every session of `project` (used when the project is removed).
@@ -819,13 +808,8 @@ impl TerminalPanel {
                                 .rounded_full()
                                 .bg(state_color(&s.state, cx)),
                         )
-                        // A native menu opens above the terminal surface, so the terminal
-                        // stays visible.
-                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-                            cx.stop_propagation();
-                            NativeMenu::new()
-                                .menu("Rename", Box::new(RenameSession { id }))
-                                .show(ev.position, window, cx);
+                        .context_menu(move |menu, _, _| {
+                            menu.menu("Rename", Box::new(RenameSession { id }))
                         }),
                 );
             }

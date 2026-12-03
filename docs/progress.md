@@ -1091,6 +1091,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `terminal::scale` now looks for Ghostty's views under the window's content view, where gpui-fast's containers are.
 - Tests: `a_terminal_view_inside_other_views_takes_the_new_scale` (it failed first, without the search under other views) and `the_surface_takes_the_holders_size_only_once_the_holder_has_the_elements`. The two tests of the picture are gone. The owner checked it in `dist/RAD.app`: manual check #127.
 
+## Terminate asks in RAD's dialog again (2026-12-03)
+
+- Terminate (and ⌘W on a running session) asks in RAD's own dialog again, as before `388a558`. The macOS alert was there only because the terminal hid under RAD's dialogs; since `7c6a085` they draw over it.
+- The right-click menu of a session in the Sessions list is RAD's menu again. It was a macOS menu since `81c7326`, for the same reason.
+- No new tests: RAD has no tests that open a window. The owner checked it in `dist/RAD.app`: manual check #128.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

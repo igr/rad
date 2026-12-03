@@ -422,6 +422,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 127 | In the Terminal view open the Project menu, right-click a project in the Projects bar and tap Shift twice. Run `sleep 2; echo done` and open a menu at once. In a terminal type, select text with the mouse, scroll, ⌘-click a link and right-click. Resize the window, drag the edge of the session list, switch sessions and views, and start and close sessions. Switch between the light and the dark theme | Each menu and dialog draws over the terminal, with no flicker; "done" shows under the open menu. Typing, selection, scrolling, links and right-click work as before. The terminal follows every resize and switch, without black edges | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
 
+## Terminate in RAD's dialog (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 128 | In the Terminal view run `sleep 100` in a session. Click Terminate in the header, then Cancel. Press ⌘W, then click Terminate. Right-click a session in the Sessions list and choose Rename | Terminate and ⌘W ask in RAD's dialog, not in a macOS alert, and the terminal stays visible under it. Cancel keeps the session; Terminate stops it and shows another session. The right-click menu is RAD's menu, and Rename turns the name in the header into a text field | **Passed** (2026-12-03, `dist/RAD.app`, the owner) |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
