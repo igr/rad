@@ -1027,7 +1027,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Not taken from the same comparison: ⇧⌘O for Go to File, ⌥⇧⌘C for Copy Reference, ⇧⌘K for Push in Review, and ⌘, for Language Settings. The keys that mean other things in IntelliJ (⌘E, ⌘K, ⌘O, ⌘U, ⌘P, ⌘N, ⌥⌘C, ⌘T, ⌥⌘← ⌥⌘→, ⌘= ⌘- ⌘0) stay as they are.
 - Test: `each_shortcut_reaches_its_action` checks ⌘L in Browse and that ⌃G is gone; it failed first. Manual check #117 now uses ⌘L.
 
+## Recent files, ⌘B on a declaration and ⌘↓ in Review (2026-12-03)
+
+- The owner picked three of four easy additions from the comparison with IntelliJ and Zed. Not taken: Go to File for `path:line`.
+- Go to File (⌘K) with an empty field lists the recent files, as IntelliJ and Zed do. Before, it listed the first 50 paths in A–Z order. `ProjectBrowse::recent` keeps the files shown in a tab, newest first, as paths from the project folder, at most `RECENT_FILES` (50). `touch_recent` runs when a tab opens or becomes active. The list is in memory only. `search::go_to_file_list` leaves out files that are gone and the file of the active tab, so ⌘K and Enter show the file before. With a query, or without such files, the list is as before.
+- ⌘B (and ⌘-click) on a declaration lists its references, as in IntelliJ. When Go to Definition finds one target in the same document and the target holds the caret (`caret_on_target`), RAD asks for the references and does not open the target.
+- ⌘↓ (`OpenInBrowse`, in Review's key context; Navigate → Open in Browse) does what the Open in Browse button does, as IntelliJ's Jump to Source. A text field keeps its own ⌘↓, because the UI kit binds it in the deeper "Input" context.
+- Two doc comments still named ⌃G for Go to Line; they now name ⌘L.
+- Tests: `an_empty_field_lists_the_recent_files_that_still_exist`, `a_shown_file_goes_to_the_front_of_the_recent_files`, `a_definition_at_the_caret_means_the_caret_is_on_the_declaration`, and `each_shortcut_reaches_its_action` (⌘↓ in Review); all failed first. Manual check #118.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
-2. Optional: IME support in the terminal component (upstream), a keyboard shortcut for Open in Browse, menu items for the Review switch, scroll-restore check for Back/Forward on long files.
+2. Optional: IME support in the terminal component (upstream), menu items for the Review switch, scroll-restore check for Back/Forward on long files.

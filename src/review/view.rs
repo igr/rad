@@ -37,7 +37,7 @@ use super::model::{Change, ChangeKind, changes};
 use super::push::{self, OriginBranch};
 use super::status::{BranchInfo, GitPath};
 use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
-use crate::app::{REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
+use crate::app::{OpenInBrowse, REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
 use crate::config::CommitMessage;
@@ -3092,6 +3092,9 @@ impl Render for ReviewView {
             .key_context(REVIEW_CONTEXT)
             .on_action(cx.listener(Self::toggle_layout))
             .on_action(cx.listener(|this, _: &ToggleTree, _, cx| this.toggle_tree(cx)))
+            .on_action(
+                cx.listener(|this, _: &OpenInBrowse, window, cx| this.open_in_browse(window, cx)),
+            )
             .on_action(cx.listener(|this, a: &UseAsBase, _, cx| {
                 this.use_as_base(a.worktree.clone(), a.id.clone(), cx)
             }))

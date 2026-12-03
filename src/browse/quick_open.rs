@@ -24,6 +24,10 @@ pub struct QuickOpen {
     browse: WeakEntity<BrowseView>,
     input: Entity<InputState>,
     files: Option<Arc<FileList>>,
+    /// Newest first, as paths from `root`; listed while the field is empty.
+    recent: Vec<PathBuf>,
+    /// The file of the active tab, which the recent files leave out.
+    active: Option<PathBuf>,
     results: Vec<PathBuf>,
     selected: usize,
     scroll: ScrollHandle,
@@ -37,6 +41,8 @@ impl QuickOpen {
         root: PathBuf,
         project: ProjectId,
         browse: WeakEntity<BrowseView>,
+        recent: Vec<PathBuf>,
+        active: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -67,6 +73,8 @@ impl QuickOpen {
             browse,
             input,
             files: None,
+            recent,
+            active,
             results: Vec::new(),
             selected: 0,
             scroll: ScrollHandle::new(),
@@ -87,10 +95,19 @@ impl QuickOpen {
             cx.notify();
             return;
         };
+        let (recent, active) = (self.recent.clone(), self.active.clone());
         self._rank_task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let results = cx
-                    .background_spawn(async move { search::rank_files(&files.files, &query, 50) })
+                    .background_spawn(async move {
+                        search::go_to_file_list(
+                            &files.files,
+                            &recent,
+                            active.as_deref(),
+                            &query,
+                            50,
+                        )
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     this.results = results;
@@ -168,7 +185,7 @@ impl Render for QuickOpen {
     }
 }
 
-/// "Go to Line" (⌃G): a line, or a line and column, of the active tab.
+/// "Go to Line" (⌘L): a line, or a line and column, of the active tab.
 pub struct LinePicker {
     project: ProjectId,
     uri: DocUri,

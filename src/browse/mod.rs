@@ -121,6 +121,8 @@ struct ProjectBrowse {
     tree: FileTree,
     tabs: Vec<Tab>,
     active: Option<usize>,
+    /// Files shown in a tab, newest first, as paths from the project folder (for Go to File).
+    recent: Vec<PathBuf>,
     history: History,
     left: LeftMode,
     search: Option<SearchPanel>,
@@ -391,6 +393,7 @@ impl BrowseView {
             tree,
             tabs: Vec::new(),
             active: None,
+            recent: Vec::new(),
             history: History::default(),
             left: LeftMode::Files,
             search: None,
@@ -614,6 +617,7 @@ impl BrowseView {
             }
         };
         p.active = Some(ix);
+        touch_recent(&mut p.recent, &p.tree.root, &uri);
         if reveal.as_ref().is_some_and(reveals_text) {
             p.tabs[ix].source = true;
         }
@@ -773,6 +777,9 @@ impl BrowseView {
         if let Some(p) = self.projects.get_mut(&project) {
             p.active = Some(ix);
             p.nav_generation += 1;
+            if let Some(t) = p.tabs.get(ix) {
+                touch_recent(&mut p.recent, &p.tree.root, &t.uri);
+            }
         }
         self.save_ui(cx);
         self.focus_main(window, cx);
@@ -1054,8 +1061,21 @@ impl BrowseView {
         else {
             return;
         };
+        let (recent, active) = self
+            .projects
+            .get(&id)
+            .map(|p| {
+                let active = match p.active.and_then(|ix| p.tabs.get(ix)).map(|t| &t.uri) {
+                    Some(DocUri::File(path)) => {
+                        path.strip_prefix(&root).ok().map(Path::to_path_buf)
+                    }
+                    _ => None,
+                };
+                (p.recent.clone(), active)
+            })
+            .unwrap_or_default();
         let view = cx.entity().downgrade();
-        let qo = cx.new(|cx| QuickOpen::new(root, id, view, window, cx));
+        let qo = cx.new(|cx| QuickOpen::new(root, id, view, recent, active, window, cx));
         let field = qo.clone();
         window.open_dialog(cx, move |dialog, _, _| {
             dialog.title("Go to File").w(px(640.)).child(qo.clone())
@@ -1063,7 +1083,7 @@ impl BrowseView {
         field.update(cx, |q, cx| q.focus(window, cx));
     }
 
-    /// ⌃G: asks for a line, or a line and column, of the active tab and shows it.
+    /// ⌘L: asks for a line, or a line and column, of the active tab and shows it.
     fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected(cx) else {
             return;
@@ -1216,25 +1236,27 @@ impl BrowseView {
         if self.jump_blocked(window, cx) {
             return;
         }
-        let Some((project, uri, text, offset, generation)) = self.cursor_request(cx) else {
+        let Some(request) = self.cursor_request(cx) else {
             return;
         };
+        let (project, uri, text, offset, _) = request.clone();
         let task = self.language.update(cx, |l, cx| match kind {
             NavKind::Definitions => l.definition(project, &uri, text, offset, cx),
             NavKind::References => l.references(project, &uri, text, offset, cx),
         });
-        self.handle_nav_task(project, generation, kind, task, window, cx);
+        self.handle_nav_task(kind, task, request, window, cx);
     }
 
+    /// `request`: the project, the document, its text, the caret and the generation of the request.
     fn handle_nav_task(
         &mut self,
-        project: ProjectId,
-        generation: u64,
         kind: NavKind,
         task: Task<NavResult>,
+        request: (ProjectId, DocUri, Arc<str>, usize, u64),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (project, doc, doc_text, caret, generation) = request;
         let title = kind.title();
         if let Some(p) = self.projects.get_mut(&project) {
             p.results = Some(ResultsPanel {
@@ -1285,6 +1307,11 @@ impl BrowseView {
                         {
                             p.results = None;
                             let t = targets.into_iter().next().unwrap();
+                            if caret_on_target(&doc, &doc_text, caret, &t) {
+                                // On a declaration, as in IntelliJ: show its references.
+                                this.request_nav(NavKind::References, window, cx);
+                                return;
+                            }
                             this.open_location(
                                 project,
                                 t.uri.clone(),
@@ -1540,6 +1567,32 @@ fn apply_reveal(editor: &Entity<EditorState>, text: &str, reveal: &Reveal, cx: &
         }
     };
     editor.update(cx, |e, cx| e.set_selected_range(range, cx));
+}
+
+/// ⌘B on a declaration: the definition found is in the document `uri` and holds the caret.
+fn caret_on_target(uri: &DocUri, text: &str, caret: usize, target: &NavTarget) -> bool {
+    if target.uri != *uri {
+        return false;
+    }
+    let index = LineIndex::new(text);
+    let start = index.lsp_offset(text, target.range.start, target.encoding);
+    let end = index.lsp_offset(text, target.range.end, target.encoding);
+    (start..=end).contains(&caret)
+}
+
+/// Go to File lists at most this many recent files.
+const RECENT_FILES: usize = 50;
+
+/// Puts the file that `uri` shows at the front of the recent files (paths from the project folder
+/// `root`). Files outside the folder, and other documents, change nothing.
+fn touch_recent(recent: &mut Vec<PathBuf>, root: &Path, uri: &DocUri) {
+    let DocUri::File(path) = uri else { return };
+    let Ok(rel) = path.strip_prefix(root) else {
+        return;
+    };
+    recent.retain(|r| r != rel);
+    recent.insert(0, rel.to_path_buf());
+    recent.truncate(RECENT_FILES);
 }
 
 /// The reference to a file for a terminal or an AI prompt: its path from the project folder (where
@@ -2998,15 +3051,59 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, Row};
     use super::{
-        DocUri, NavReplyAction, Reveal, RowIcon, checker_squares, copy_reference,
-        is_definition_click, language_label, nav_reply_action, numbered_tab, released_uris,
-        result_row_height, reveals_text, saved_active, tree_row_icons,
+        DocUri, NavReplyAction, RECENT_FILES, Reveal, RowIcon, caret_on_target, checker_squares,
+        copy_reference, is_definition_click, language_label, nav_reply_action, numbered_tab,
+        released_uris, result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
     };
-    use crate::language::LanguageStatus;
     use crate::language::position::PositionEncoding;
+    use crate::language::{LanguageStatus, NavTarget};
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
     use gpui_kit::{Bounds, Modifiers, MouseButton, point, px, size};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_definition_at_the_caret_means_the_caret_is_on_the_declaration() {
+        let text = "class A {\n  void run() {}\n}\n";
+        let here = DocUri::File(PathBuf::from("/p/A.java"));
+        let target = |uri: &DocUri| NavTarget {
+            uri: uri.clone(),
+            range: lsp_types::Range::new(
+                lsp_types::Position::new(1, 7),
+                lsp_types::Position::new(1, 10),
+            ),
+            encoding: PositionEncoding::Utf16,
+            snippet: None,
+            scope: None,
+        };
+        let run = text.find("run").unwrap();
+        assert!(caret_on_target(&here, text, run, &target(&here)));
+        assert!(caret_on_target(&here, text, run + 3, &target(&here)));
+        assert!(!caret_on_target(&here, text, 0, &target(&here)));
+        let other = DocUri::File(PathBuf::from("/p/B.java"));
+        assert!(!caret_on_target(&here, text, run, &target(&other)));
+    }
+
+    #[test]
+    fn a_shown_file_goes_to_the_front_of_the_recent_files() {
+        let root = Path::new("/p");
+        let mut recent = Vec::new();
+        for name in ["a.rs", "b.rs", "a.rs"] {
+            touch_recent(&mut recent, root, &DocUri::File(root.join(name)));
+        }
+        assert_eq!(recent, ["a.rs", "b.rs"].map(PathBuf::from));
+        // Only files in the project folder.
+        touch_recent(&mut recent, root, &DocUri::File(PathBuf::from("/q/c.rs")));
+        assert_eq!(recent, ["a.rs", "b.rs"].map(PathBuf::from));
+        for i in 0..RECENT_FILES + 5 {
+            touch_recent(
+                &mut recent,
+                root,
+                &DocUri::File(root.join(format!("{i}.rs"))),
+            );
+        }
+        assert_eq!(recent.len(), RECENT_FILES);
+        assert_eq!(recent[0], PathBuf::from(format!("{}.rs", RECENT_FILES + 4)));
+    }
 
     #[test]
     fn a_tab_key_picks_the_tab_of_its_number() {

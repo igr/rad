@@ -61,6 +61,7 @@ actions!(
         ToggleTree,
         ToggleProjects,
         ToggleDiffLayout,
+        OpenInBrowse,
         RestartLanguageServer,
         ReimportProject,
         ShowLanguageLog,
@@ -167,6 +168,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
         // In Review ⌘T opens and closes the Tree instead.
         KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
+        KeyBinding::new("cmd-down", OpenInBrowse, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-shift-w", CloseWindow, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-m", Minimize, Some(WINDOW_CONTEXT)),
@@ -329,6 +331,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Go to Line…", GoToLine),
             MenuItem::action("Go to Definition", GoToDefinition),
             MenuItem::action("Find References", FindReferences),
+            MenuItem::action("Open in Browse", OpenInBrowse),
             MenuItem::separator(),
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
@@ -634,6 +637,9 @@ mod tests {
         for key in ["alt-cmd-left", "cmd-{", "cmd-up"] {
             assert!(found(key, &review).is_none(), "{key} in Review");
         }
+        // ⌘↓: Open in Browse from Review, as IntelliJ's Jump to Source. The commit message field
+        // keeps its own ⌘↓, because its "Input" context is deeper.
+        assert!(does("cmd-down", &review, &OpenInBrowse));
         // ⌘L: Go to Line in Browse, as in IntelliJ.
         assert!(does("cmd-l", &editor, &GoToLine));
         assert!(does("cmd-l", &browse_view, &GoToLine));

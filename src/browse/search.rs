@@ -1,5 +1,6 @@
 //! Filename and text search over a project, honoring ignore rules.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -126,6 +127,30 @@ pub fn rank_files(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> 
         .collect()
 }
 
+/// Go to File's list. With an empty field: the recent files (newest first) that still exist,
+/// without the active one. Without such files, or with a query: the files that match, best first.
+pub fn go_to_file_list(
+    files: &[PathBuf],
+    recent: &[PathBuf],
+    active: Option<&Path>,
+    query: &str,
+    limit: usize,
+) -> Vec<PathBuf> {
+    if query.is_empty() {
+        let known: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+        let shown: Vec<PathBuf> = recent
+            .iter()
+            .filter(|r| Some(r.as_path()) != active && known.contains(r.as_path()))
+            .take(limit)
+            .cloned()
+            .collect();
+        if !shown.is_empty() {
+            return shown;
+        }
+    }
+    rank_files(files, query, limit)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextMatch {
     pub path: PathBuf,
@@ -233,6 +258,30 @@ pub fn text_search(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_field_lists_the_recent_files_that_still_exist() {
+        let files = ["b.rs", "a.rs", "c.rs"].map(PathBuf::from);
+        let recent = ["c.rs", "gone.rs", "b.rs", "a.rs"].map(PathBuf::from);
+        // Newest first, without a file that is gone and without the active one.
+        assert_eq!(
+            go_to_file_list(&files, &recent, Some(Path::new("b.rs")), "", 50),
+            ["c.rs", "a.rs"].map(PathBuf::from)
+        );
+        // A query, or no recent file, lists the files that match, best first.
+        assert_eq!(
+            go_to_file_list(&files, &recent, None, "a", 50),
+            rank_files(&files, "a", 50)
+        );
+        assert_eq!(
+            go_to_file_list(&files, &[], None, "", 50),
+            rank_files(&files, "", 50)
+        );
+        assert_eq!(
+            go_to_file_list(&files, &recent[..1], Some(Path::new("c.rs")), "", 50),
+            rank_files(&files, "", 50)
+        );
+    }
 
     #[test]
     fn fuzzy_prefers_file_name_and_word_starts() {

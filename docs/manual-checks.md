@@ -377,6 +377,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 117 | With three tabs in Browse and three sessions in the Terminal view, press ⇧⌘] three times and ⇧⌘[ once in each. In Browse press ⌘L, type `12:5` and Enter, then ⌘[; press ⌘L in a shell. In Review, check a file, type a message and press ⌘Enter; then press ⌘Enter with a blank message. In a terminal with output, press ⌘K. In Browse press ⌘= twice, look at Review, switch to another app and back, then press ⌘0. In a terminal press ⌘= and ⌘0 | ⇧⌘] and ⇧⌘[ show the next and the previous tab or session, round at the ends. ⌘L opens Go to Line; Enter puts the caret on line 12, column 5, and ⌘[ goes back; in the shell ⌘L does not open it. ⌘Enter commits as the Commit button does; with a blank message nothing happens. ⌘K clears the terminal. ⌘= makes the code font bigger in Browse and Review, and it stays so after the switch; ⌘0 gives back its size. In a terminal, ⌘= and ⌘0 change only that session's font | Not run yet |
 
+## Recent files, ⌘B on a declaration, ⌘↓ in Review (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 118 | In Browse show A.java, then B.java, then C.java. Press ⌘K, then Enter. Press ⌘K and type a name. Put the caret on the name of a method declaration and press ⌘B; then ⌘-click the same name. In Review select a changed file, click a line number in the diff and press ⌘↓. Select another file and press ⌘↓ with no picked line. Type in the commit message and press ⌘↓ | ⌘K lists B.java, then A.java, and not C.java; Enter shows B.java. With a name, the list is the usual search. ⌘B and ⌘-click on the declaration list the method's references. ⌘↓ opens the file in Browse at the picked line, then opens the other file. In the commit message, ⌘↓ moves the caret to the end of the text | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
