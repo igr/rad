@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use crate::language::settings::LanguageSettings;
 use crate::platform::tilde;
 use crate::projects::persistence::write_atomic;
+use crate::terminal::history::Agent;
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 
@@ -28,9 +29,10 @@ pub struct AppConfig {
     pub shell_commands: Vec<ShellCommand>,
     /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
     pub compact_folders: bool,
-    /// The Terminal view shows the built-in Claude and Codex buttons and folders.
+    /// The Terminal view shows the built-in Claude, Codex and OpenCode buttons (and folders).
     pub show_claude: bool,
     pub show_codex: bool,
+    pub show_opencode: bool,
 }
 
 impl Default for AppConfig {
@@ -45,6 +47,7 @@ impl Default for AppConfig {
             compact_folders: true,
             show_claude: true,
             show_codex: true,
+            show_opencode: true,
         }
     }
 }
@@ -73,7 +76,8 @@ pub struct ShellCommand {
     pub icon: Option<String>,
 }
 
-/// The commands when `config.json` has no `shell_commands`: none. Claude and Codex are built in.
+/// The commands when `config.json` has no `shell_commands`: none. Claude, Codex and OpenCode are
+/// built in.
 pub fn default_shell_commands() -> Vec<ShellCommand> {
     Vec::new()
 }
@@ -83,27 +87,59 @@ pub struct ShellCommands(pub Vec<ShellCommand>);
 
 impl gpui_kit::Global for ShellCommands {}
 
-/// The `show_claude` and `show_codex` of the current `config.json`.
+/// The `show_claude`, `show_codex` and `show_opencode` of the current `config.json`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShowAgents {
     pub claude: bool,
     pub codex: bool,
+    pub opencode: bool,
 }
 
 impl gpui_kit::Global for ShowAgents {}
 
-/// Which built-in agents the Terminal view shows; both until a config is read.
+impl ShowAgents {
+    /// Whether the Terminal view shows `agent`.
+    pub fn shows(self, agent: Agent) -> bool {
+        match agent {
+            Agent::Claude => self.claude,
+            Agent::Codex => self.codex,
+            Agent::OpenCode => self.opencode,
+        }
+    }
+
+    /// Shows or hides `agent`.
+    pub fn set(&mut self, agent: Agent, on: bool) {
+        match agent {
+            Agent::Claude => self.claude = on,
+            Agent::Codex => self.codex = on,
+            Agent::OpenCode => self.opencode = on,
+        }
+    }
+}
+
+/// Which built-in agents the Terminal view shows; all until a config is read.
 pub fn show_agents(cx: &gpui_kit::App) -> ShowAgents {
     cx.try_global::<ShowAgents>()
         .copied()
         .unwrap_or(ShowAgents {
             claude: true,
             codex: true,
+            opencode: true,
         })
 }
 
 pub const SHOW_CLAUDE: &str = "show_claude";
 pub const SHOW_CODEX: &str = "show_codex";
+pub const SHOW_OPENCODE: &str = "show_opencode";
+
+/// The key of `config.json` that shows or hides `agent`.
+pub fn show_key(agent: Agent) -> &'static str {
+    match agent {
+        Agent::Claude => SHOW_CLAUDE,
+        Agent::Codex => SHOW_CODEX,
+        Agent::OpenCode => SHOW_OPENCODE,
+    }
+}
 
 /// The `compact_folders` of the current `config.json`.
 pub struct CompactFolders(pub bool);
@@ -368,6 +404,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         }
     };
     let (show_claude, show_codex) = (shown(SHOW_CLAUDE), shown(SHOW_CODEX));
+    let show_opencode = shown(SHOW_OPENCODE);
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
@@ -378,6 +415,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         compact_folders,
         show_claude,
         show_codex,
+        show_opencode,
     };
     (config, notes)
 }
@@ -821,8 +859,8 @@ pub fn update_theme(dir: &Path, name: &str) -> io::Result<()> {
     write_atomic(&path, &json)
 }
 
-/// Terminal → Claude or Codex: saves `key` (`SHOW_CLAUDE`, `SHOW_CODEX`) and keeps the rest of
-/// `config.json`.
+/// Terminal → Agent → Claude, Codex or OpenCode: saves `key` (see `show_key`) and keeps the rest
+/// of `config.json`.
 pub fn update_show_agent(dir: &Path, key: &str, on: bool) -> io::Result<()> {
     let path = config_path(dir);
     let mut value = current_value(&path)?;
@@ -975,6 +1013,43 @@ mod tests {
     }
 
     #[test]
+    fn show_opencode_is_on_unless_the_file_says_false() {
+        let (config, notes) = from_value(&serde_json::json!({}));
+        assert!(config.show_opencode);
+        assert_eq!(notes, Notes::default());
+        let (config, _) = from_value(&serde_json::json!({ "show_opencode": false }));
+        assert!(!config.show_opencode && config.show_claude && config.show_codex);
+        let (config, notes) = from_value(&serde_json::json!({ "show_opencode": 1 }));
+        assert!(config.show_opencode);
+        let note = "config.json show_opencode is not true or false; using true.";
+        assert_eq!(notes.show_agents, [note]);
+    }
+
+    #[test]
+    fn each_agent_has_its_own_switch_and_key() {
+        let all = ShowAgents {
+            claude: true,
+            codex: true,
+            opencode: true,
+        };
+        for agent in Agent::ALL {
+            let mut shown = all;
+            shown.set(agent, false);
+            for other in Agent::ALL {
+                assert_eq!(shown.shows(other), other != agent, "{agent:?} {other:?}");
+            }
+        }
+        assert_eq!(
+            Agent::ALL.map(show_key),
+            [SHOW_CLAUDE, SHOW_CODEX, SHOW_OPENCODE]
+        );
+        let dir = tempfile::tempdir().unwrap();
+        update_show_agent(dir.path(), show_key(Agent::OpenCode), false).unwrap();
+        let (config, _) = load(dir.path());
+        assert!(!config.show_opencode && config.show_claude && config.show_codex);
+    }
+
+    #[test]
     fn the_menu_writes_show_claude_and_keeps_the_rest() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(
@@ -1045,7 +1120,8 @@ mod tests {
                 "shell_commands",
                 "compact_folders",
                 "show_claude",
-                "show_codex"
+                "show_codex",
+                "show_opencode"
             ]
         );
         assert_eq!(written["mine"], 1);

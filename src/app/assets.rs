@@ -142,6 +142,14 @@ mod tests {
             icon("codex", false).as_deref(),
             Some("rad/icons/codex_light.png")
         );
+        assert_eq!(
+            icon("opencode", true).as_deref(),
+            Some("rad/icons/opencode.svg")
+        );
+        assert_eq!(
+            icon("opencode", false).as_deref(),
+            Some("rad/icons/opencode_light.svg")
+        );
         for missing in ["nosuch", "../claude", "", "icons/claude"] {
             assert_eq!(icon(missing, true), None, "{missing}");
             assert_eq!(icon(missing, false), None, "{missing}");

@@ -25,6 +25,7 @@ use crate::projects::model::{ProjectId, SavedBounds, ViewKind, group_name};
 use crate::projects::session::{Discovery, Session, SessionEvent};
 use crate::projects::shared::{AppProjects, WindowKey};
 use crate::review::view::ReviewView;
+use crate::terminal::history::Agent;
 use crate::terminal::panel::TerminalPanel;
 use gpui_libghostty::TerminalTheme;
 
@@ -41,7 +42,7 @@ pub struct RadWindow {
     /// Problems in config.json already shown; shown again only when they change.
     config_notes: Vec<String>,
     /// The shared settings that this window's views show: the theme (name, file text, terminal
-    /// colors), Compact Folders, and Claude and Codex.
+    /// colors), Compact Folders, and the shown agents.
     theme_shown: (String, String, Option<TerminalTheme>),
     compact_shown: bool,
     agents_shown: crate::config::ShowAgents,
@@ -86,17 +87,13 @@ impl RadWindow {
         self.use_compact_folders(on, cx);
     }
 
-    /// Terminal → Claude and Codex: shows or hides that built-in button and its folder, and saves
-    /// it in `config.json`.
-    fn toggle_agent(&mut self, claude: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Terminal → Agent → Claude, Codex or OpenCode: shows or hides that built-in button (and its
+    /// folder), and saves it in `config.json`.
+    fn toggle_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
         let mut shown = crate::config::show_agents(cx);
-        let (key, on) = if claude {
-            shown.claude = !shown.claude;
-            (crate::config::SHOW_CLAUDE, shown.claude)
-        } else {
-            shown.codex = !shown.codex;
-            (crate::config::SHOW_CODEX, shown.codex)
-        };
+        let on = !shown.shows(agent);
+        shown.set(agent, on);
+        let key = crate::config::show_key(agent);
         let dir = self.session.read(cx).config_dir.clone();
         if let Err(e) = crate::config::update_show_agent(&dir, key, on) {
             window.push_notification(format!("Could not save {key}: {e}"), cx);
@@ -104,7 +101,7 @@ impl RadWindow {
         self.use_show_agents(shown, cx);
     }
 
-    /// Gives the Claude and Codex setting to every window and to the menu's check marks.
+    /// Gives the shown agents to every window and to the menu's check marks.
     fn use_show_agents(&mut self, shown: crate::config::ShowAgents, cx: &mut Context<Self>) {
         cx.set_global(shown);
         crate::app::set_menus(cx);
@@ -156,7 +153,7 @@ impl RadWindow {
         }
     }
 
-    /// Claude or Codex was shown or hidden (in any window): this window's Terminal view follows.
+    /// An agent was shown or hidden (in any window): this window's Terminal view follows.
     fn agents_changed(&mut self, cx: &mut Context<Self>) {
         let shown = crate::config::show_agents(cx);
         if shown != self.agents_shown {
@@ -181,6 +178,7 @@ impl RadWindow {
         let shown = crate::config::ShowAgents {
             claude: config.show_claude,
             codex: config.show_codex,
+            opencode: config.show_opencode,
         };
         if shown != crate::config::show_agents(cx) {
             self.use_show_agents(shown, cx);
@@ -932,16 +930,15 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::new_group))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_compact_folders))
-            .on_action(
-                cx.listener(|this, _: &ToggleClaude, window, cx| {
-                    this.toggle_agent(true, window, cx)
-                }),
-            )
-            .on_action(
-                cx.listener(|this, _: &ToggleCodex, window, cx| {
-                    this.toggle_agent(false, window, cx)
-                }),
-            )
+            .on_action(cx.listener(|this, _: &ToggleClaude, window, cx| {
+                this.toggle_agent(Agent::Claude, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCodex, window, cx| {
+                this.toggle_agent(Agent::Codex, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleOpenCode, window, cx| {
+                this.toggle_agent(Agent::OpenCode, window, cx)
+            }))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::set_build_root))

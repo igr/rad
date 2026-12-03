@@ -24,11 +24,12 @@ const CLAUDE_FILES_PER_SESSION: usize = 10;
 /// The start of a Codex rollout searched for the first typed message.
 const CODEX_HEAD: u64 = 64 * 1024;
 
-/// The built-in programs of the Terminal view, whose sessions it lists.
+/// The built-in programs of the Terminal view. It lists the sessions of Claude and Codex.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     Claude,
     Codex,
+    OpenCode,
 }
 
 /// A session of an agent that can be resumed.
@@ -40,23 +41,34 @@ pub struct PastSession {
 }
 
 impl Agent {
-    pub const ALL: [Agent; 2] = [Agent::Claude, Agent::Codex];
+    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
 
     fn program(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
         }
+    }
+
+    /// The name of the agent's button and menu item.
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "Claude",
+            Agent::Codex => "Codex",
+            Agent::OpenCode => "OpenCode",
+        }
+    }
+
+    /// Whether RAD lists the agent's past sessions. OpenCode keeps them in its own database.
+    pub fn lists_sessions(self) -> bool {
+        self != Agent::OpenCode
     }
 
     /// The command that starts a new session; the icon has the program's name.
     pub fn command(self) -> ShellCommand {
-        let name = match self {
-            Agent::Claude => "Claude",
-            Agent::Codex => "Codex",
-        };
         ShellCommand {
-            name: name.into(),
+            name: self.name().into(),
             command: self.program().into(),
             icon: Some(self.program().into()),
         }
@@ -68,6 +80,7 @@ impl Agent {
         let command = match self {
             Agent::Claude => format!("claude --resume {id}"),
             Agent::Codex => format!("codex resume {id}"),
+            Agent::OpenCode => format!("opencode --session {id}"),
         };
         ShellCommand {
             name: past.title.clone(),
@@ -81,12 +94,13 @@ impl Agent {
         match self {
             Agent::Claude => claude_sessions(&home.join(".claude"), folder, limit),
             Agent::Codex => codex_sessions(&home.join(".codex"), folder, limit),
+            Agent::OpenCode => Vec::new(),
         }
     }
 }
 
-/// The commands of `config.json` without the ones that only start Claude or Codex: those are
-/// built in.
+/// The commands of `config.json` without the ones that only start Claude, Codex or OpenCode:
+/// those are built in.
 pub fn extra_commands(commands: &[ShellCommand]) -> Vec<ShellCommand> {
     commands
         .iter()
@@ -666,6 +680,42 @@ mod tests {
     }
 
     #[test]
+    fn opencode_is_built_in_without_a_list_of_sessions() {
+        assert_eq!(Agent::ALL, [Agent::Claude, Agent::Codex, Agent::OpenCode]);
+        assert_eq!(
+            Agent::OpenCode.command(),
+            ShellCommand {
+                name: "OpenCode".into(),
+                command: "opencode".into(),
+                icon: Some("opencode".into()),
+            }
+        );
+        assert!(Agent::Claude.lists_sessions() && Agent::Codex.lists_sessions());
+        assert!(!Agent::OpenCode.lists_sessions());
+        let home = tempfile::tempdir().unwrap();
+        let folder = Path::new("/work/rad");
+        assert!(
+            Agent::OpenCode
+                .sessions(home.path(), folder, LISTED)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_opencode_entry_of_config_is_not_shown_twice() {
+        let command = |name: &str, command: &str| ShellCommand {
+            name: name.into(),
+            command: command.into(),
+            icon: None,
+        };
+        let config = [
+            command("OpenCode", " opencode"),
+            command("Ask", "opencode run hello"),
+        ];
+        assert_eq!(extra_commands(&config), [config[1].clone()]);
+    }
+
+    #[test]
     fn ages_read_now_minutes_hours_days() {
         let now = SystemTime::now();
         let ago = |secs| now - Duration::from_secs(secs);
@@ -713,5 +763,9 @@ mod tests {
         };
         assert_eq!(Agent::Codex.resume(&odd).command, "codex resume 'a b'");
         assert_eq!(Agent::Codex.command().command, "codex");
+        assert_eq!(
+            Agent::OpenCode.resume(&odd).command,
+            "opencode --session 'a b'"
+        );
     }
 }

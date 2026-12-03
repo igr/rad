@@ -49,6 +49,7 @@ actions!(
         ToggleCompactFolders,
         ToggleClaude,
         ToggleCodex,
+        ToggleOpenCode,
         ToggleTree,
         ToggleProjects,
         ToggleDiffLayout,
@@ -196,7 +197,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
-/// Folders, Terminal → Claude and Terminal → Codex have a check mark while they are on.
+/// Folders and Terminal → Agent → Claude, Codex and OpenCode have a check mark while they are on.
 pub fn set_menus(cx: &mut App) {
     let compact = crate::config::compact_folders(cx);
     let agents = crate::config::show_agents(cx);
@@ -269,12 +270,7 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Forward", GoForward),
         ]),
-        Menu::new("Terminal").items([
-            MenuItem::action("New Shell in Selected Project", NewShell),
-            MenuItem::separator(),
-            MenuItem::action("Claude", ToggleClaude).checked(agents.claude),
-            MenuItem::action("Codex", ToggleCodex).checked(agents.codex),
-        ]),
+        terminal_menu(agents),
         Menu::new("Language").items([
             MenuItem::action("Language Settings…", OpenLanguageSettings),
             MenuItem::separator(),
@@ -292,6 +288,19 @@ pub fn set_menus(cx: &mut App) {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]);
+}
+
+/// The Terminal menu. Its Agent submenu shows or hides the built-in agents.
+fn terminal_menu(agents: crate::config::ShowAgents) -> Menu {
+    Menu::new("Terminal").items([
+        MenuItem::action("New Shell in Selected Project", NewShell),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new("Agent").items([
+            MenuItem::action("Claude", ToggleClaude).checked(agents.claude),
+            MenuItem::action("Codex", ToggleCodex).checked(agents.codex),
+            MenuItem::action("OpenCode", ToggleOpenCode).checked(agents.opencode),
+        ])),
+    ])
 }
 
 /// An alert with Cancel and `ok`; `on_ok` runs on the entity of `cx`.
@@ -375,6 +384,48 @@ mod tests {
         // Not a release number: shown as it is.
         assert_eq!(version_label("1.2.3"), "Version 1.2.3");
         assert_eq!(version_label(".0.0"), "Version .0.0");
+    }
+
+    /// A menu item as text: `✓` for a check mark, the action's name, a submenu's items in `[]`.
+    fn menu_text(item: &MenuItem) -> String {
+        match item {
+            MenuItem::Separator => "-".into(),
+            MenuItem::Action {
+                name,
+                action,
+                checked,
+                ..
+            } => {
+                let mark = if *checked { "✓ " } else { "" };
+                format!("{mark}{name} ({})", action.name())
+            }
+            MenuItem::Submenu(menu) => {
+                let items: Vec<String> = menu.items.iter().map(menu_text).collect();
+                format!("{} [{}]", menu.name, items.join(", "))
+            }
+            MenuItem::SystemMenu(menu) => menu.name.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_terminal_menu_has_the_agents_in_its_agent_submenu() {
+        let shown = crate::config::ShowAgents {
+            claude: true,
+            codex: false,
+            opencode: true,
+        };
+        let menu = terminal_menu(shown);
+        assert_eq!(menu.name, "Terminal");
+        let items: Vec<String> = menu.items.iter().map(menu_text).collect();
+        assert_eq!(
+            items,
+            [
+                "New Shell in Selected Project (rad::NewShell)",
+                "-",
+                "Agent [✓ Claude (rad::ToggleClaude), Codex (rad::ToggleCodex), \
+                 ✓ OpenCode (rad::ToggleOpenCode)]",
+            ]
+        );
     }
 
     #[test]

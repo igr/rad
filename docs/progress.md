@@ -995,6 +995,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The window's refresh event now says whether the owner asked for it (`RefreshRequested { manual }`). ⌘R and the Refresh buttons fetch; a window that comes to the front does not, because a fetch can ask an SSH agent for approval each time.
 - Tests: `origin_branches_are_the_fetched_ones_in_name_order_without_head`, `a_fetch_drops_branches_deleted_on_origin`, `without_origin_there_is_nothing_to_fetch_or_list`, `checkout_creates_a_tracking_branch_or_switches_to_the_local_one`, `checkout_refuses_uncommitted_changes`, `the_tree_and_origin_panels_close_each_other`, and the refresh event in `a_window_gets_its_own_events_and_the_shared_ones` (all failed first). The panel has no unit test (Review has no GPUI test harness); manual check #114 covers it.
 
+## OpenCode and the Agent menu (2026-12-03)
+
+- The owner's request: "Add menu option Agent that shows submenu: Claude, Codex (move them to submenu). And also, add new one "OpenCode". Use its icon for the button."
+- The Terminal menu has the submenu Agent with Claude, Codex and OpenCode. Claude and Codex are no longer items of the Terminal menu itself. Each item has a check mark while the Terminal view shows that button. A click hides or shows the button and saves `show_claude`, `show_codex` or `show_opencode` in `config.json` (default `true`).
+- OpenCode is a third built-in agent (`Agent::OpenCode`), after Codex. Its button runs `opencode` in the project folder, as the Claude and Codex buttons run their programs. The button and its sessions show the OpenCode icon of Material Icon Theme 5.40.0: `opencode.svg`, and `opencode_light.svg` for a light theme. Their license is MIT, as for the other icons of that theme. An entry of `shell_commands` whose command is just `opencode` is not shown.
+- OpenCode has no folder of past sessions. OpenCode 2.4 keeps its sessions in a SQLite database (`~/.local/share/opencode/opencode.db`). RAD can read it only with a SQLite library, or with `opencode session list`. That command goes through OpenCode's background service, or through a private server (`--standalone`). Both are much more work than a folder read, so RAD does not list OpenCode's sessions.
+- `ShowAgents` has `shows` and `set` for one agent, and `show_key` gives the key of an agent in `config.json`. `terminal_menu` builds the Terminal menu, so a test can read it.
+- Tests: `opencode_is_built_in_without_a_list_of_sessions`, `an_opencode_entry_of_config_is_not_shown_twice`, `show_opencode_is_on_unless_the_file_says_false`, `each_agent_has_its_own_switch_and_key` and `the_terminal_menu_has_the_agents_in_its_agent_submenu`. `rad_icons_are_found_by_name`, `missing_settings_are_added_with_the_values_in_use` and `a_resumed_session_runs_the_agent_with_its_id_and_title` now cover OpenCode too. All failed first. The button has no unit test (the Terminal view has no GPUI test harness); manual check #115 covers it.
+- Found on the way: Cargo does not build RAD again when a new file is put in `assets/icons`. The build embeds the new icon only after a source file changes, for example after `touch src/app/assets.rs`.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -26,7 +26,7 @@ use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
 use crate::app::{RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT};
-use crate::config::{ShellCommand, ShellCommands, ShowAgents};
+use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
 use crate::projects::model::{ProjectId, group_name};
 use crate::projects::session::{Session, SessionEvent};
@@ -262,7 +262,7 @@ impl TerminalPanel {
             let Some(&listed) = self.open_folders.get(&agent) else {
                 continue;
             };
-            if !agent_shown(shown, agent) {
+            if !shown.shows(agent) {
                 continue;
             }
             let key = (agent, folder.clone());
@@ -686,6 +686,7 @@ impl TerminalPanel {
         let (id, more_id) = match agent {
             Agent::Claude => ("past-claude", "more-claude"),
             Agent::Codex => ("past-codex", "more-codex"),
+            Agent::OpenCode => ("past-opencode", "more-opencode"),
         };
         let mut rows: Vec<AnyElement> = list
             .iter()
@@ -748,7 +749,7 @@ impl TerminalPanel {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground),
             );
-            // Terminal, Claude and Codex are built in; then the commands of config.json.
+            // Terminal, Claude, Codex and OpenCode are built in; then the commands of config.json.
             let shown = crate::config::show_agents(cx);
             let extra = cx
                 .try_global::<ShellCommands>()
@@ -758,12 +759,13 @@ impl TerminalPanel {
             let mut ix = 0;
             col = col.child(self.start_row(project_id, None, None, ix, dark, cx));
             for agent in Agent::ALL {
-                if !agent_shown(shown, agent) {
+                if !shown.shows(agent) {
                     continue;
                 }
                 ix += 1;
                 let command = Some(agent.command());
-                col = col.child(self.start_row(project_id, command, Some(agent), ix, dark, cx));
+                let folder_of = Some(agent).filter(|a| a.lists_sessions());
+                col = col.child(self.start_row(project_id, command, folder_of, ix, dark, cx));
                 if let Some(&listed) = self.open_folders.get(&agent) {
                     col = col.children(self.past_rows(project_id, agent, listed, &folder, cx));
                 }
@@ -848,14 +850,6 @@ impl TerminalPanel {
             .border_r_1()
             .border_color(cx.theme().border)
             .child(col)
-    }
-}
-
-/// Whether the Terminal view shows `agent` (Terminal menu → Claude, Codex).
-fn agent_shown(shown: ShowAgents, agent: Agent) -> bool {
-    match agent {
-        Agent::Claude => shown.claude,
-        Agent::Codex => shown.codex,
     }
 }
 
