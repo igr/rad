@@ -384,6 +384,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 118 | In Browse show A.java, then B.java, then C.java. Press ⌘K, then Enter. Press ⌘K and type a name. Put the caret on the name of a method declaration and press ⌘B; then ⌘-click the same name. In Review select a changed file, click a line number in the diff and press ⌘↓. Select another file and press ⌘↓ with no picked line. Type in the commit message and press ⌘↓ | ⌘K lists B.java, then A.java, and not C.java; Enter shows B.java. With a name, the list is the usual search. ⌘B and ⌘-click on the declaration list the method's references. ⌘↓ opens the file in Browse at the picked line, then opens the other file. In the commit message, ⌘↓ moves the caret to the end of the text | Not run yet |
 | 119 | In Browse copy a reference with Copy Reference (⌥⌘C) from a selection of lines. Show another file, press ⌘K, paste and press Enter, then ⌘[. Then press ⌘K, type a file name with `:12:5` and press Enter. Press ⌘K, paste an absolute path of a project file with `:3` and press Enter | The pasted reference opens its file with the caret on the first copied line; ⌘[ goes back. `:12:5` puts the caret on line 12, column 5. The absolute path opens the file at line 3 | Not run yet |
 
+## Esc in Find in Project; Find in Project, Definition and References as toggles (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 120 | In Browse press ⌘⇧F, type a query and press Enter, then Esc. Press ⌘⇧F, click Aa, press Esc. Press ⌘⇧F and click the X. After each, press ↓. Click Find in Project… twice, then press ⌘⇧F twice | Esc closes Find in Project and shows the file tree, as the X does; the next ⌘⇧F shows the query and its results again. After the Aa click, Esc closes it too. After Esc and after the X, ↓ moves the editor's caret. Find in Project… is filled while the panel shows, as Outline is; the second click closes the panel. ⌘⇧F twice keeps the panel open with the caret in its field | Not run yet |
+| 121 | In a Java file put the caret on a method name. Click References, then References again. Click References and click it again while it says "working…"; wait. Put the caret in a comment and click Definition, then click References. Press ⌘U twice. Look at the buttons in the dark theme | The button of the open list is filled, as Outline is; the second click closes the list, and a list that was still working does not come back. With Definition's list ("No results."), Definition is filled; the References click fills References, and Definition is plain again. ⌘U twice keeps the list open | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

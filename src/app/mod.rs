@@ -39,6 +39,7 @@ actions!(
         QuickOpen,
         FindInFile,
         FindInProject,
+        CloseFindInProject,
         GoToDefinition,
         FindReferences,
         CopyReference,
@@ -135,6 +136,8 @@ pub struct RunInTerminal {
 
 pub const WINDOW_CONTEXT: &str = "RadWindow";
 pub const BROWSE_CONTEXT: &str = "RadBrowse";
+/// Browse's Find in Project panel, where Esc closes it.
+pub const FIND_IN_PROJECT_CONTEXT: &str = "RadFindInProject";
 /// The Review view, for its own shortcuts.
 pub const REVIEW_CONTEXT: &str = "RadReview";
 
@@ -203,6 +206,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-l", GoToLine, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("escape", CloseFindInProject, Some(FIND_IN_PROJECT_CONTEXT)),
         // The code font, from every view.
         KeyBinding::new("cmd-=", IncreaseFontSize, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-+", IncreaseFontSize, Some(WINDOW_CONTEXT)),
@@ -528,6 +532,7 @@ mod tests {
             KeyBinding::new("cmd-shift-f", ShowReview, Some("Input")),
             KeyBinding::new("cmd-[", ShowReview, Some("Input")),
             KeyBinding::new("cmd-]", ShowReview, Some("Input")),
+            KeyBinding::new("escape", ShowReview, Some("Input")),
         ];
         bindings.extend(key_bindings());
         let keymap = Keymap::new(bindings);
@@ -544,6 +549,15 @@ mod tests {
         };
         let does = |key: &'static str, names: &[&str], action: &dyn Action| {
             found(key, names).is_some_and(|a| a.partial_eq(action))
+        };
+        // GPUI tries the next binding when the action of one is passed on.
+        let later = |key: &'static str, names: &[&str], action: &dyn Action| {
+            let keys = [Keystroke::parse(key).unwrap()];
+            let (bindings, _) = keymap.bindings_for_input(&keys, &stack(names));
+            bindings
+                .iter()
+                .skip(1)
+                .any(|b| b.action().partial_eq(action))
         };
         // The code editor; a search field in Browse is a plain "Input".
         let editor = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, "Input mode=editor"];
@@ -706,6 +720,26 @@ mod tests {
             assert!(found(old, &editor).is_none(), "{old} is gone");
             assert!(found(old, &review).is_none(), "{old} is gone");
         }
+        // Esc closes Find in Project, as its X does: on its buttons, and in its field after the
+        // field's own Escape, which passes it on when it has nothing to undo.
+        let find = [
+            "Root",
+            WINDOW_CONTEXT,
+            BROWSE_CONTEXT,
+            FIND_IN_PROJECT_CONTEXT,
+        ];
+        let find_field = [
+            "Root",
+            WINDOW_CONTEXT,
+            BROWSE_CONTEXT,
+            FIND_IN_PROJECT_CONTEXT,
+            "Input",
+        ];
+        assert!(does("escape", &find, &CloseFindInProject));
+        assert!(!does("escape", &find_field, &CloseFindInProject));
+        assert!(later("escape", &find_field, &CloseFindInProject));
+        assert!(found("escape", &browse_view).is_none());
+        assert!(!later("escape", &editor, &CloseFindInProject));
     }
 
     #[test]

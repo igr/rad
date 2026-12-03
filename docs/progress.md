@@ -1042,6 +1042,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `file_and_place` splits the field at the first `:` and reads the place with Go to Line's `line_and_column`. The file part ranks the files as before. Enter or a click opens the file through `open_location` with `Reveal::Lsp` in UTF-32 (the column counts characters), so ⌘[ goes back. While only `file:` is typed, the list stays as for `file`. The field's placeholder says "File name, or file:line".
 - Test: `the_file_field_takes_a_line_after_the_file`; it failed first. Manual check #119.
 
+## Esc in Find in Project; Find in Project, Definition and References as toggles (2026-12-03)
+
+- The owner asked that Esc in Find in Project close it and bring back the file tree, as its X does. Both now call `close_find_in_project`, which also gives the editor the keys. Esc is `CloseFindInProject` in a new key context, `RadFindInProject`, on the panel. In the field, the UI kit's Escape comes first (it collapses extra cursors and such); with nothing to do it passes Escape on, and GPUI then tries the next binding, `CloseFindInProject`. So Esc works in the field and on the Aa and .* buttons. The query and the results stay for the next ⌘⇧F, as with the X.
+- The owner asked that Definition and References in the editor header be toggle buttons. The button of the open list is primary (black in the light theme), as Outline, Tree and Origin are. A click on it closes the list; a click on the other button asks the language server, as before. ⌘B and ⌘U always ask. `ResultsPanel` keeps the `NavKind` that opened it. `ProjectBrowse::close_results` also counts up `nav_generation`, so a reply still on its way does not open the list again. The list's X uses it too; before, a late reply opened the list again after the X.
+- The owner then asked that the Find in Project… button be a toggle too. It is primary while the panel shows in place of the file tree, and a click then closes the panel as Esc and the X do (`toggle_find_in_project`). ⌘⇧F still shows the panel and puts the caret in its field. No unit test: the button only picks `close_find_in_project` or `find_in_project`; manual check #120 covers it.
+- `ProjectBrowse::new` builds a project's state for `ensure_project` and the tests.
+- Tests: `each_shortcut_reaches_its_action` (Esc in Find in Project, in its field after the field's own Escape, and not elsewhere in Browse) and `a_second_click_on_definition_or_references_closes_its_panel`; both failed first. Manual checks #120 and #121.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

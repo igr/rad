@@ -31,9 +31,10 @@ use gpui_kit::*;
 
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
-    BROWSE_CONTEXT, CopyReference, FindInFile, FindReferences, GoBack, GoForward, GoToDefinition,
-    GoToLine, NextTab, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
-    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, step_index,
+    BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
+    FindReferences, GoBack, GoForward, GoToDefinition, GoToLine, NextTab, PreviousTab,
+    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog,
+    ToggleEditMode, ToggleOutline, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -110,6 +111,7 @@ struct SearchPanel {
 
 /// Results shown in the bottom panel: references or several definition targets.
 pub struct ResultsPanel {
+    kind: NavKind,
     pub title: String,
     pub groups: Vec<(DocUri, Vec<NavTarget>)>,
     pub note: Option<String>,
@@ -136,6 +138,43 @@ struct ProjectBrowse {
     git_refreshing: bool,
     git_pending: bool,
     _git_task: Option<Task<()>>,
+}
+
+impl ProjectBrowse {
+    fn new(tree: FileTree) -> Self {
+        Self {
+            tree,
+            tabs: Vec::new(),
+            active: None,
+            recent: Vec::new(),
+            history: History::default(),
+            left: LeftMode::Files,
+            search: None,
+            results: None,
+            nav_generation: 0,
+            show_outline: true,
+            git: HashMap::new(),
+            git_refreshing: false,
+            git_pending: false,
+            _git_task: None,
+        }
+    }
+
+    /// A click on the Definition or References button. On the button of the open panel it
+    /// closes the panel and returns true; otherwise the click asks the language server.
+    fn close_results_of(&mut self, kind: NavKind) -> bool {
+        let open = self.results.as_ref().is_some_and(|r| r.kind == kind);
+        if open {
+            self.close_results();
+        }
+        open
+    }
+
+    /// Closes the results panel. A reply still on its way does not open it again.
+    fn close_results(&mut self) {
+        self.results = None;
+        self.nav_generation += 1;
+    }
 }
 
 pub struct BrowseView {
@@ -389,23 +428,7 @@ impl BrowseView {
             .unwrap_or_default();
         let mut tree = FileTree::new(project.root.clone(), saved.expanded_dirs.clone());
         tree.compact = crate::config::compact_folders(cx);
-        let browse = ProjectBrowse {
-            tree,
-            tabs: Vec::new(),
-            active: None,
-            recent: Vec::new(),
-            history: History::default(),
-            left: LeftMode::Files,
-            search: None,
-            results: None,
-            nav_generation: 0,
-            show_outline: true,
-            git: HashMap::new(),
-            git_refreshing: false,
-            git_pending: false,
-            _git_task: None,
-        };
-        self.projects.insert(id, browse);
+        self.projects.insert(id, ProjectBrowse::new(tree));
         for doc in &saved.open_documents {
             if let Some(uri) = DocUri::from_persisted(&doc.uri) {
                 self.open_tab(
@@ -1135,6 +1158,30 @@ impl BrowseView {
         cx.notify();
     }
 
+    /// The Find in Project… button: the open panel closes, as with Esc and the X; otherwise the
+    /// panel opens, as with ⌘⇧F.
+    fn toggle_find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open = self
+            .selected(cx)
+            .and_then(|id| self.projects.get(&id))
+            .is_some_and(|p| p.left == LeftMode::Search);
+        if open {
+            self.close_find_in_project(window, cx);
+        } else {
+            self.find_in_project(window, cx);
+        }
+    }
+
+    /// Esc or the X in Find in Project: the file tree comes back, and the editor gets the keys.
+    fn close_find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if let Some(p) = self.projects.get_mut(&id) {
+            p.left = LeftMode::Files;
+        }
+        self.focus_main(window, cx);
+        cx.notify();
+    }
+
     fn run_text_search(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         let Some(root) = self
             .session
@@ -1232,6 +1279,21 @@ impl BrowseView {
         }
     }
 
+    /// The Definition and References buttons: the button of the open panel closes it; otherwise
+    /// a click asks the language server, as ⌘B and ⌘U do.
+    fn click_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        if self
+            .projects
+            .get_mut(&id)
+            .is_some_and(|p| p.close_results_of(kind))
+        {
+            cx.notify();
+        } else {
+            self.request_nav(kind, window, cx);
+        }
+    }
+
     fn request_nav(&mut self, kind: NavKind, window: &mut Window, cx: &mut Context<Self>) {
         if self.jump_blocked(window, cx) {
             return;
@@ -1260,6 +1322,7 @@ impl BrowseView {
         let title = kind.title();
         if let Some(p) = self.projects.get_mut(&project) {
             p.results = Some(ResultsPanel {
+                kind,
                 title: format!("{title}: working…"),
                 groups: Vec::new(),
                 note: None,
@@ -1330,6 +1393,7 @@ impl BrowseView {
                             }
                             let count: usize = groups.iter().map(|g| g.1.len()).sum();
                             p.results = Some(ResultsPanel {
+                                kind,
                                 title: format!("{title}: {count} in {} files", groups.len()),
                                 note: if count == 0 {
                                     Some("No results.".into())
@@ -1342,6 +1406,7 @@ impl BrowseView {
                         }
                         NavResult::Unavailable(reason) => {
                             p.results = Some(ResultsPanel {
+                                kind,
                                 title: title.to_string(),
                                 groups: Vec::new(),
                                 note: Some(reason),
@@ -2011,7 +2076,7 @@ impl BrowseView {
             .border_r_1()
             .border_color(cx.theme().border)
             .when(searching, |v| {
-                v.child(
+                v.key_context(FIND_IN_PROJECT_CONTEXT).child(
                     h_flex()
                         .gap_1()
                         .p_1()
@@ -2026,12 +2091,9 @@ impl BrowseView {
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::Close)
-                                .tooltip("Back to Files")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(p) = this.projects.get_mut(&id) {
-                                        p.left = LeftMode::Files;
-                                        cx.notify();
-                                    }
+                                .tooltip("Back to Files (Esc)")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.close_find_in_project(window, cx)
                                 })),
                         ),
                 )
@@ -2169,6 +2231,7 @@ impl BrowseView {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
         };
+        let open_results = p.results.as_ref().map(|r| r.kind);
         let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix)) else {
             return v_flex()
                 .size_full()
@@ -2334,24 +2397,28 @@ impl BrowseView {
                         .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
                 )
                 .when(picture.is_none(), |h| {
+                    let definitions = open_results == Some(NavKind::Definitions);
+                    let references = open_results == Some(NavKind::References);
                     h.child(
                         Button::new("definition")
                             .xsmall()
-                            .ghost()
                             .label("Definition")
+                            .when(definitions, |b| b.primary())
+                            .when(!definitions, |b| b.ghost())
                             .tooltip("Go to Definition (⌘B)")
                             .on_click(cx.listener(|this, _, w, cx| {
-                                this.request_nav(NavKind::Definitions, w, cx)
+                                this.click_nav(NavKind::Definitions, w, cx)
                             })),
                     )
                     .child(
                         Button::new("references")
                             .xsmall()
-                            .ghost()
                             .label("References")
+                            .when(references, |b| b.primary())
+                            .when(!references, |b| b.ghost())
                             .tooltip("Find References (⌘U)")
                             .on_click(cx.listener(|this, _, w, cx| {
-                                this.request_nav(NavKind::References, w, cx)
+                                this.click_nav(NavKind::References, w, cx)
                             })),
                     )
                 }),
@@ -2680,7 +2747,7 @@ impl BrowseView {
                                 .icon(IconName::Close)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Some(p) = this.projects.get_mut(&id) {
-                                        p.results = None;
+                                        p.close_results();
                                     }
                                     cx.notify();
                                 })),
@@ -2898,6 +2965,10 @@ impl Render for BrowseView {
         if show_outline {
             sides.push((outline_width, 140.));
         }
+        let searching = self
+            .projects
+            .get(&id)
+            .is_some_and(|p| p.left == LeftMode::Search);
         let fits = fit_sides(available, &sides);
         let (files_fit, outline_fit) = (fits[0], fits.get(1).copied());
         let state = self.panels.state(&fits, cx);
@@ -2964,11 +3035,14 @@ impl Render for BrowseView {
             .child(
                 Button::new("find-in-project")
                     .xsmall()
-                    .ghost()
                     .icon(Icon::new(gpui_kit::assets::IconName::TextSearch))
                     .label("Find in Project…")
+                    .when(searching, |b| b.primary())
+                    .when(!searching, |b| b.ghost())
                     .tooltip("Find in Project (⌘⇧F)")
-                    .on_click(cx.listener(|this, _, window, cx| this.find_in_project(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_find_in_project(window, cx)),
+                    ),
             )
             .child(div().flex_1())
             .child(
@@ -3015,6 +3089,9 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| {
                 this.request_nav(NavKind::References, window, cx)
             }))
+            .on_action(cx.listener(|this, _: &CloseFindInProject, window, cx| {
+                this.close_find_in_project(window, cx)
+            }))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
             .on_action(
                 cx.listener(|this, _: &ToggleEditMode, window, cx| this.toggle_edit(window, cx)),
@@ -3049,11 +3126,12 @@ impl Render for BrowseView {
 
 #[cfg(test)]
 mod tests {
-    use super::tree::{Entry, Row};
+    use super::tree::{Entry, FileTree, Row};
     use super::{
-        DocUri, NavReplyAction, RECENT_FILES, Reveal, RowIcon, caret_on_target, checker_squares,
-        copy_reference, is_definition_click, language_label, nav_reply_action, numbered_tab,
-        released_uris, result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
+        DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
+        RowIcon, caret_on_target, checker_squares, copy_reference, is_definition_click,
+        language_label, nav_reply_action, numbered_tab, released_uris, result_row_height,
+        reveals_text, saved_active, touch_recent, tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavTarget};
@@ -3081,6 +3159,31 @@ mod tests {
         assert!(!caret_on_target(&here, text, 0, &target(&here)));
         let other = DocUri::File(PathBuf::from("/p/B.java"));
         assert!(!caret_on_target(&here, text, run, &target(&other)));
+    }
+
+    #[test]
+    fn a_second_click_on_definition_or_references_closes_its_panel() {
+        let mut p = ProjectBrowse::new(FileTree::new(PathBuf::from("/p"), Vec::new()));
+        // Without a panel, a click asks the language server.
+        assert!(!p.close_results_of(NavKind::References));
+        let asked = p.nav_generation;
+        p.results = Some(ResultsPanel {
+            kind: NavKind::References,
+            title: "References: working…".into(),
+            groups: Vec::new(),
+            note: None,
+            pending: Some(asked),
+        });
+        // The other button asks too; its reply takes the panel.
+        assert!(!p.close_results_of(NavKind::Definitions));
+        assert!(p.results.is_some());
+        assert!(p.close_results_of(NavKind::References));
+        assert!(p.results.is_none());
+        // The reply on its way does not open the panel again.
+        assert_eq!(
+            nav_reply_action(asked, p.nav_generation, true, true),
+            NavReplyAction::Drop
+        );
     }
 
     #[test]
