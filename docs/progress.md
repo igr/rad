@@ -1077,6 +1077,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Now the first frame draws the picture under the terminal, which still shows, and the next frame hides the terminal (`Snapshot::drawn`, `hides`, `request_animation_frame`). The part of a menu or dialog over the terminal can show one frame after the rest. Without a picture, the terminal hides at once, as before.
 - Test: `the_terminal_hides_only_once_its_picture_is_on_screen`; it failed first, on the frame of the flicker. Manual check #125.
 
+## Review's bottom bar under the diff (2026-12-03)
+
+- The owner asked for Review's bottom bar to end at the side panel, as Browse's does. Review's bar spanned the whole view, under the list of changes and the Tree. Now the middle panel holds it, as Browse's editor column holds Browse's bar. So the list, the Tree and Origin reach the window's bottom. The bar's buttons are unchanged.
+- Manual check #126.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

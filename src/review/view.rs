@@ -1506,7 +1506,8 @@ impl ReviewView {
         });
     }
 
-    /// Review's bottom bar: Pull on the left; Force Push and Push on the right. They act on the selected project's worktree.
+    /// Review's bottom bar, under the diff as Browse's is under the editor: Pull on the left; Force
+    /// Push and Push on the right. They act on the selected project's worktree.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown_worktree(cx);
         // All three are off while one runs; only the clicked one of its worktree says "…".
@@ -3065,7 +3066,15 @@ impl Render for ReviewView {
                             .children(commit_box),
                     ),
             )
-            .child(resizable_panel().child(self.render_preview(cx)));
+            .child(
+                resizable_panel().child(
+                    v_flex()
+                        .size_full()
+                        .min_w_0()
+                        .child(div().flex_1().min_h_0().child(self.render_preview(cx)))
+                        .child(self.render_bottom_bar(cx)),
+                ),
+            );
         if let Some(fit) = tree_fit {
             layout = layout.child(
                 resizable_panel()
@@ -3149,7 +3158,6 @@ impl Render for ReviewView {
                     ),
             )
             .child(div().flex_1().min_h_0().child(layout))
-            .child(self.render_bottom_bar(cx))
     }
 }
 

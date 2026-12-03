@@ -410,6 +410,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 125 | In the Terminal view run `ls -la` in a session. Open the Project menu in the title bar, then close it with Esc. Right-click a project in the Projects bar. Tap Shift twice (the palette), then close it. Run `sleep 2; echo done`, open the Project menu at once and keep it open 3 s, then close it. Start a new session and open the Project menu before it shows its prompt | While each menu or dialog is open, the terminal's area shows the terminal as it was, at the same size and sharpness, with the menu over it; there is no empty area, flicker or flash of another size (the part of a menu or dialog over the terminal may come one frame after the rest). After closing, the live terminal is back with the caret. "done" shows only after the menu closes. With no frame yet, the area is empty, as before | Not run yet |
 
+## Review's bottom bar under the diff (added 2026-12-03)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 126 | Open Review, then Browse, with the Projects bar shown. In Review open the Tree, then Origin, then close it. Drag the edge between the list and the diff | Review's bottom bar starts at the list's right edge, as Browse's starts at the file tree's. The list and its commit box reach the window's bottom. With the Tree or Origin open, the bar ends at that panel, as Browse's ends at the outline. The bar keeps its height and buttons, and follows the edge during the drag | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
