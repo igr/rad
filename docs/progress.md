@@ -1021,6 +1021,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - ⌘Enter: the message field sends `PressEnter { secondary: true }`, and `commit_from_message` commits when `commit::can_commit` allows it, the same rule as the Commit button.
 - Tests: `each_shortcut_reaches_its_action` (the new keys in each context), `the_field_takes_a_line_or_a_line_and_column_from_1`, `a_line_and_column_give_an_offset_in_the_text`, `a_font_size_step_stays_from_6_to_72` and `commit_needs_checked_files_a_message_and_no_running_write`; all failed first. Manual check #117.
 
+## Go to Line on ⌘L (2026-12-03)
+
+- After a comparison with IntelliJ's macOS keymap (IntelliJ IDEA 2026.3) and Zed's, the owner chose ⌘L, IntelliJ's key, for Go to Line in place of ⌃G, Zed's key. In IntelliJ ⌃G selects the next occurrence. ⌘L is ⌘ plus one key, as the 2026-11-29 rule asks.
+- Not taken from the same comparison: ⇧⌘O for Go to File, ⌥⇧⌘C for Copy Reference, ⇧⌘K for Push in Review, and ⌘, for Language Settings. The keys that mean other things in IntelliJ (⌘E, ⌘K, ⌘O, ⌘U, ⌘P, ⌘N, ⌥⌘C, ⌘T, ⌥⌘← ⌥⌘→, ⌘= ⌘- ⌘0) stay as they are.
+- Test: `each_shortcut_reaches_its_action` checks ⌘L in Browse and that ⌃G is gone; it failed first. Manual check #117 now uses ⌘L.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

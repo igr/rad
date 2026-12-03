@@ -200,7 +200,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("alt-cmd-right", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
-        KeyBinding::new("ctrl-g", GoToLine, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-l", GoToLine, Some(BROWSE_CONTEXT)),
         // The code font, from every view.
         KeyBinding::new("cmd-=", IncreaseFontSize, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-+", IncreaseFontSize, Some(WINDOW_CONTEXT)),
@@ -634,11 +634,11 @@ mod tests {
         for key in ["alt-cmd-left", "cmd-{", "cmd-up"] {
             assert!(found(key, &review).is_none(), "{key} in Review");
         }
-        // ⌃G: Go to Line in Browse. The terminal program gets it.
-        assert!(does("ctrl-g", &editor, &GoToLine));
-        assert!(does("ctrl-g", &browse_view, &GoToLine));
-        assert!(found("ctrl-g", &terminal).is_none());
-        assert!(found("ctrl-g", &review).is_none());
+        // ⌘L: Go to Line in Browse, as in IntelliJ.
+        assert!(does("cmd-l", &editor, &GoToLine));
+        assert!(does("cmd-l", &browse_view, &GoToLine));
+        assert!(found("cmd-l", &terminal).is_none());
+        assert!(found("cmd-l", &review).is_none());
         // ⌘= ⌘- ⌘0: the code font, from every view. A focused terminal gets them, and changes
         // its own font (Ghostty's keys).
         let font: [(&'static str, &dyn Action); 4] = [
@@ -695,6 +695,7 @@ mod tests {
             "ctrl--",
             "ctrl-shift--",
             "cmd-shift-b",
+            "ctrl-g",
         ] {
             assert!(found(old, &editor).is_none(), "{old} is gone");
             assert!(found(old, &review).is_none(), "{old} is gone");
