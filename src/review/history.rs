@@ -96,9 +96,8 @@ pub enum CheckoutTarget {
     Tag(String),
 }
 
-/// The badges of a commit's ref names (as `ref_badges` gives them), each with what a Checkout
-/// next to it switches to, as `checkout_targets` says; a badge whose target an earlier badge has
-/// gets none.
+/// The badges of a commit's ref names (as `ref_badges` gives them), each with what its Checkout
+/// switches to, as `checkout_targets` says; a badge whose target an earlier badge has gets none.
 pub fn checkout_badges(refs: &str, current: Option<&str>) -> Vec<(Badge, Option<CheckoutTarget>)> {
     let detached_here = refs.split(", ").any(|p| p == "HEAD");
     let mut offered = Vec::new();

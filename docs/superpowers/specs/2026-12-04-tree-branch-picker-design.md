@@ -1,5 +1,7 @@
 # Branch picker for the Tree
 
+> **Changed after review (2026-12-04):** the owner did not like the popup. A Branches button in Review's top row, just before Tree, shows the same rows as a list in place of the graph, with a search field. Tree and Branches each open the right panel on their own view, switch to it, or close the panel when it shows already. A pick or Esc goes back to the graph. The line above the panel names what the Tree shows. The rest of this design stands.
+
 ## Why
 
 The owner wants to see the history of any branch, local or origin's, without a checkout. Today the Tree shows HEAD and all local branches. Commits that only origin has never show. The Origin panel lists origin's branches, but it shows no history. With a picker in the Tree, the Origin panel has no job left, so it goes.

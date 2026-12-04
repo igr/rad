@@ -18,6 +18,7 @@ gpui_kit::assets::icon_assets!(
         GitCompare,
         GitBranch,
         GitBranchPlus,
+        GitGraph,
         GitMergeConflict,
         RefreshCw,
         ListTree,
@@ -113,6 +114,7 @@ impl AssetSource for AppAssets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::assets::IconName;
 
     #[test]
     fn rad_icons_load_from_the_app_assets() {
@@ -155,6 +157,36 @@ mod tests {
             assert_eq!(icon(missing, true), None, "{missing}");
             assert_eq!(icon(missing, false), None, "{missing}");
         }
+    }
+
+    #[test]
+    fn every_kit_icon_that_rad_names_loads() {
+        fn read_sources(dir: &std::path::Path, out: &mut String) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    read_sources(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    out.push_str(&std::fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        let mut src = String::new();
+        read_sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut src,
+        );
+        let named = |icon: &&IconName| {
+            let name = format!("IconName::{icon:?}");
+            src.match_indices(&name)
+                .any(|(i, _)| !src[i + name.len()..].starts_with(char::is_alphanumeric))
+        };
+        let missing: Vec<_> = IconName::ALL
+            .iter()
+            .filter(named)
+            .filter(|icon| !matches!(AppAssets.load(&icon.path()), Ok(Some(_))))
+            .collect();
+        assert!(missing.is_empty(), "add to ExtraIcons: {missing:?}");
     }
 
     #[test]
