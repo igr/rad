@@ -166,6 +166,33 @@ pub fn checkout(worktree: &Path, name: &str) -> Result<String> {
     })
 }
 
+/// Creates the branch `name` at the checked-out commit and switches to it (`git switch -c`).
+/// Uncommitted changes stay in the files. The branch gets no upstream, also when Git's
+/// `branch.autoSetupMerge` would give it the upstream of the checked-out branch, so Push
+/// publishes it under its own name. Refuses a name that Git does not allow or that a branch has,
+/// and a rebase in progress. Returns the text to show.
+pub fn new_branch(worktree: &Path, name: &str) -> Result<String> {
+    if rebase_in_progress(worktree)? {
+        bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
+    }
+    let format = [os("check-ref-format"), os("--branch"), OsStr::new(name)];
+    if git::run(worktree, &format, 4096)?.code != Some(0) {
+        bail!("\"{name}\" is not a valid branch name.");
+    }
+    if resolve(worktree, &format!("refs/heads/{name}"))?.is_some() {
+        bail!("A branch named {name} already exists.");
+    }
+    let switch = [
+        os("switch"),
+        os("--quiet"),
+        os("--no-track"),
+        os("--create"),
+        OsStr::new(name),
+    ];
+    git::run(worktree, &switch, 1024 * 1024)?.ok()?;
+    Ok(format!("Created {name} and switched to it."))
+}
+
 /// Rebases the checked-out branch onto its upstream (`git pull --rebase`). Refuses a detached
 /// HEAD, a branch without upstream, uncommitted changes and a rebase in progress. A rebase that
 /// stops (on a conflict) is aborted, so the branch and its files stay as they were. Returns the
@@ -650,6 +677,54 @@ mod tests {
     }
 
     #[test]
+    fn a_new_branch_starts_at_the_checked_out_commit_and_keeps_the_changes() {
+        let (_dir, root) = repo();
+        let start = head(&root, "HEAD");
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
+        assert_eq!(
+            new_branch(&root, "feature/y").unwrap(),
+            "Created feature/y and switched to it."
+        );
+        assert_eq!(branch(&root), "feature/y");
+        assert_eq!(head(&root, "HEAD"), start);
+        assert_eq!(read(&root, "a.txt"), "changed\n");
+    }
+
+    #[test]
+    fn a_new_branch_has_no_upstream_so_push_publishes_it_under_its_own_name() {
+        let (_dir, root) = repo();
+        add_origin(&root);
+        push(&root, false).unwrap();
+        git_ok(&root, &["config", "branch.autoSetupMerge", "inherit"]);
+        new_branch(&root, "feature/y").unwrap();
+        assert!(git_fails(
+            &root,
+            &["config", "--get", "branch.feature/y.merge"]
+        ));
+        assert_eq!(
+            push(&root, false).unwrap(),
+            "Pushed feature/y to origin/feature/y."
+        );
+    }
+
+    #[test]
+    fn a_new_branch_needs_a_free_valid_name() {
+        let (_dir, root) = repo();
+        let b = branch(&root);
+        for (name, error) in [
+            (b.as_str(), "already exists"),
+            ("two words", "not a valid branch name"),
+            ("-x", "not a valid branch name"),
+            ("a..b", "not a valid branch name"),
+            ("", "not a valid branch name"),
+        ] {
+            let err = new_branch(&root, name).unwrap_err().to_string();
+            assert!(err.contains(error), "{name}: {err}");
+        }
+        assert_eq!(branch(&root), b);
+    }
+
+    #[test]
     fn checkout_refuses_uncommitted_changes() {
         let (dir, root) = repo();
         let b = branch(&root);
@@ -933,6 +1008,8 @@ mod tests {
         git_ok(&root, &["commit", "-qam", "mine"]);
         assert!(git_fails(&root, &["rebase", "side"]));
         let err = pull(&root).unwrap_err().to_string();
+        assert!(err.contains("rebase is in progress"), "{err}");
+        let err = new_branch(&root, "x").unwrap_err().to_string();
         assert!(err.contains("rebase is in progress"), "{err}");
         assert!(root.join(".git/rebase-merge").exists());
     }

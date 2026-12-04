@@ -526,6 +526,8 @@ enum RemoteAction {
     ForcePush,
     /// Checks out origin's branch of this name.
     Checkout(String),
+    /// Creates a branch of this name at the checked-out commit and switches to it.
+    NewBranch(String),
 }
 
 impl RemoteAction {
@@ -536,6 +538,7 @@ impl RemoteAction {
             Self::Push => "Push",
             Self::ForcePush => "Force Push",
             Self::Checkout(_) => "Checkout",
+            Self::NewBranch(_) => "New Branch",
         }
     }
 
@@ -547,6 +550,19 @@ impl RemoteAction {
             Self::Push => "Pushing…",
             Self::ForcePush => "Force Pushing…",
             Self::Checkout(_) => "Checking out…",
+            Self::NewBranch(_) => "Creating…",
+        }
+    }
+
+    /// The text of this action's button in the bottom bar, while `running` runs. New Branch asks
+    /// for a name first, so its button ends with "…".
+    fn button_label(&self, running: Option<&Self>) -> &'static str {
+        match (self, running) {
+            (_, Some(r)) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
+                self.running()
+            }
+            (Self::NewBranch(_), _) => "New Branch…",
+            _ => self.label(),
         }
     }
 }
@@ -1435,6 +1451,7 @@ impl ReviewView {
                             RemoteAction::Push => push::push(&root, false),
                             RemoteAction::ForcePush => push::push(&root, true),
                             RemoteAction::Checkout(name) => push::checkout(&root, &name),
+                            RemoteAction::NewBranch(name) => push::new_branch(&root, &name),
                         }
                     })
                     .await;
@@ -1505,11 +1522,55 @@ impl ReviewView {
         });
     }
 
-    /// Review's bottom bar, under the diff as Browse's is under the editor: Pull on the left; Force
-    /// Push and Push on the right. They act on the selected project's worktree.
+    /// Asks for the name of a new branch, then creates it at the checked-out commit.
+    fn ask_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
+        let field = input.clone();
+        let weak = cx.entity().downgrade();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (input, weak) = (input.clone(), weak.clone());
+            dialog
+                .title("New Branch")
+                .child(
+                    v_flex().gap_2().child(Input::new(&input)).child(
+                        Label::new(
+                            "The branch starts at the checked-out commit. Uncommitted changes stay \
+                             in the files.",
+                        )
+                        .text_xs(),
+                    ),
+                )
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            DialogClose::new()
+                                .child(Button::new("cancel").label("Cancel").outline()),
+                        )
+                        .child(
+                            DialogAction::new()
+                                .child(Button::new("ok").label("Create Branch").primary()),
+                        ),
+                )
+                .on_ok(move |_, window, cx| {
+                    let name = input.read(cx).value().trim().to_string();
+                    if name.is_empty() {
+                        return false;
+                    }
+                    let _ = weak.update(cx, |this, cx| {
+                        this.run_remote(RemoteAction::NewBranch(name), window, cx)
+                    });
+                    true
+                })
+        });
+        field.update(cx, |i, cx| i.focus(window, cx));
+    }
+
+    /// Review's bottom bar, under the diff as Browse's is under the editor: Pull, Update and New
+    /// Branch on the left; Force Push and Push on the right. They act on the selected project's
+    /// worktree.
     fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.shown_worktree(cx);
-        // All three are off while one runs; only the clicked one of its worktree says "…".
+        // All are off while one runs; only the running one's button of its worktree says "…".
         let running = self
             .remote_action
             .as_ref()
@@ -1522,11 +1583,7 @@ impl ReviewView {
                     .small()
                     .ghost()
                     .icon(Icon::new(icon))
-                    .label(if running == Some(&action) {
-                        action.running()
-                    } else {
-                        action.label()
-                    })
+                    .label(action.button_label(running))
                     .tooltip(tooltip)
                     .disabled(off)
             };
@@ -1553,6 +1610,15 @@ impl ReviewView {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.run_remote(RemoteAction::Update, window, cx)
                 })),
+            )
+            .child(
+                button(
+                    "review-new-branch",
+                    RemoteAction::NewBranch(String::new()),
+                    IconName::GitBranchPlus,
+                    "Create a branch at the checked-out commit and switch to it (git switch -c)",
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.ask_new_branch(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -3155,6 +3221,21 @@ impl Render for ReviewView {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn a_bottom_bar_button_says_when_its_kind_of_action_runs() {
+        let new_branch = RemoteAction::NewBranch(String::new());
+        let creating = RemoteAction::NewBranch("feature/y".into());
+        assert_eq!(new_branch.button_label(None), "New Branch…");
+        assert_eq!(new_branch.button_label(Some(&creating)), "Creating…");
+        assert_eq!(
+            new_branch.button_label(Some(&RemoteAction::Push)),
+            "New Branch…"
+        );
+        let push = RemoteAction::Push;
+        assert_eq!(push.button_label(Some(&RemoteAction::Push)), "Pushing…");
+        assert_eq!(push.button_label(Some(&RemoteAction::ForcePush)), "Push");
+    }
 
     /// The tree of four paths, one row per line: folders end with `/` and list their changes.
     fn tree_rows(compact: bool, collapsed: &[&str]) -> Vec<String> {

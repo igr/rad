@@ -1165,6 +1165,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The panel reads the path with Go to File's `file_and_place` and counts it from the session's project folder (`clicked_path`). A file of the project opens in Browse at the line. Another file, or a folder, opens in its macOS app. A missing one gets a note.
 - Tests: `a_file_link_that_ghostty_opens_during_a_click_comes_back_to_rad` and `a_clicked_path_counts_from_the_session_folder_and_keeps_its_line` (each failed first). Manual check #137.
 
+## New branch in Review (2026-12-04)
+
+- The owner asked for a way to create a branch in Review. RAD 10 was already released, so this goes into the next release.
+- Review's bottom row has New Branch… after Update. It asks for a name, then creates the branch at the checked-out commit and switches to it (`push::new_branch`, `git switch --no-track -c`). Uncommitted changes stay in the files. Enter in the name field creates it; an empty name keeps the dialog open.
+- Git checks the name (`git check-ref-format --branch`), so spaces, a leading `-`, `..` and `HEAD` are refused. A name that a local branch has and a rebase in progress are refused too.
+- `--no-track`: with Git's `branch.autoSetupMerge=inherit`, a new branch takes the upstream of the checked-out branch, and Push then sends it to that branch, for example `origin/main`. Now a new branch has no upstream, so Push sends it to `origin` under its own name.
+- The bottom row's buttons say "…" while an action of their kind runs (`RemoteAction::button_label`), so New Branch says Creating… whatever the name.
+- Tests: `a_new_branch_starts_at_the_checked_out_commit_and_keeps_the_changes`, `a_new_branch_needs_a_free_valid_name`, `a_new_branch_has_no_upstream_so_push_publishes_it_under_its_own_name`, the rebase case in `a_rebase_already_in_progress_is_left_alone`, and `a_bottom_bar_button_says_when_its_kind_of_action_runs` (each failed first). Manual check #138.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

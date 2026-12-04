@@ -17,6 +17,7 @@ gpui_kit::assets::icon_assets!(
         Terminal,
         GitCompare,
         GitBranch,
+        GitBranchPlus,
         GitMergeConflict,
         RefreshCw,
         ListTree,
