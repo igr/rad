@@ -137,10 +137,7 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
 .card.browse { --accent: var(--pink); }
 .card.review { --accent: var(--orange); }
 .card.terminal { --accent: var(--teal); }
-.more { margin-top: 20px; display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
-.more div { padding: 4px 6px; }
-.more h4 { margin: 0 0 4px; font-size: 17px; }
-.more p { margin: 0; color: var(--muted); font-size: 15px; }
+.more { margin: 30px 0 0; text-align: center; color: var(--muted); }
 kbd {
   font: 13px ui-monospace, "SF Mono", Menlo, monospace;
   padding: 1px 6px; border-radius: 5px; border: 1px solid var(--line); background: var(--bg);
@@ -149,16 +146,12 @@ kbd {
 footer { padding: 40px 0 56px; text-align: center; color: var(--muted); font-size: 15px; }
 footer a { color: var(--text); }
 
-@media (max-width: 1000px) {
-  .more { grid-template-columns: repeat(2, 1fr); }
-}
 @media (max-width: 860px) {
   .features { grid-template-columns: 1fr; }
   nav .links { gap: 14px; }
 }
 @media (max-width: 560px) {
   .wrap { padding: 0 16px; }
-  .more { grid-template-columns: 1fr; }
   .install { padding: 18px; }
   .command { font-size: 14px; padding: 12px; }
   .command .prompt { display: none; }
@@ -188,7 +181,7 @@ footer a { color: var(--text); }
       <a class="button primary" href="#install">Install with Homebrew</a>
       <a class="button" href="https://github.com/igr/rad/releases/latest">Download</a>
     </div>
-    <p class="warning"><span class="sign" aria-hidden="true">⚠︎</span> Built for myself only.</p>
+    <p class="warning"><span class="sign" aria-hidden="true">⚠︎</span> Built for myself only. No plugins, minimal configuration, fast.</p>
   </header>
 
   <section id="previews">
@@ -284,24 +277,7 @@ footer a { color: var(--text); }
         </ul>
       </div>
     </div>
-    <div class="more">
-      <div>
-        <h4>Projects bar</h4>
-        <p>Your projects in groups; open ones show their branch and running terminals.</p>
-      </div>
-      <div>
-        <h4>Several windows</h4>
-        <p><kbd>⌘N</kbd> opens another window with its own projects and terminals; every window comes back at the next start.</p>
-      </div>
-      <div>
-        <h4>Themes</h4>
-        <p>Light, and a dark theme after IntelliJ's Islands Dark; add your own as JSON.</p>
-      </div>
-      <div>
-        <h4>Keyboard first</h4>
-        <p>Tap <kbd>⇧</kbd> twice for the command palette. <kbd>⌘P</kbd> projects, <kbd>⌘R</kbd> refresh, <kbd>⌘T</kbd> commit tree or new shell, <kbd>⌘O</kbd> outline, <kbd>⌘=</kbd> <kbd>⌘-</kbd> <kbd>⌘0</kbd> font size.</p>
-      </div>
-    </div>
+    <p class="more">And there's more, but it's shy. Tap <kbd>⇧</kbd> twice: the command palette gives it all away.</p>
   </section>
 
   <footer>
