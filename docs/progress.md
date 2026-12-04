@@ -1178,6 +1178,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - About RAD has a link to the website under the version (gpui-component's `Link`, which opens it in the default browser). No unit test: the link is fixed text. Manual check #139.
 
+## Project icon in the title bar (2026-12-04)
+
+- The owner asked for the project icon instead of the word in the title bar's project chooser. It shows the folder icon of the Projects bar and the project's name; before, it said "Project: <name>".
+- ⇧⌘P (View → Select Project…) opens the chooser's menu from anywhere, also while the terminal has focus. The UI kit's dropdown menu cannot be opened from code, so the chooser is now a `Popover` whose open state RAD holds (`project_menu`); a click and ⇧⌘P open the same menu (`open_project_menu`), and the menu gets the keyboard focus.
+- Tests: ⇧⌘P in `each_shortcut_reaches_its_action` (failed first). Opening the menu is UI only. Manual check #140.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

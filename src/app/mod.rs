@@ -65,6 +65,7 @@ actions!(
         ToggleTree,
         ToggleOrigin,
         ToggleProjects,
+        SelectProject,
         ToggleDiffLayout,
         OpenInBrowse,
         RestartLanguageServer,
@@ -171,6 +172,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-2", ShowReview, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-3", ShowTerminal, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-p", ToggleProjects, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-shift-p", SelectProject, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-r", Refresh, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
         // In Review ⌘T opens and closes the Tree instead.
@@ -333,6 +335,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::submenu(Menu::new("Theme").items(themes)),
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
+            MenuItem::action("Select Project…", SelectProject),
             MenuItem::action("Toggle Outline", ToggleOutline),
             MenuItem::action("Toggle Preview", TogglePreview),
             MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
@@ -574,11 +577,12 @@ mod tests {
         ];
         let terminal_view = ["Root", WINDOW_CONTEXT, TERMINAL_VIEW_CONTEXT];
         let review = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT];
-        let anywhere: [(&'static str, &dyn Action); 6] = [
+        let anywhere: [(&'static str, &dyn Action); 7] = [
             ("cmd-1", &ShowBrowse),
             ("cmd-2", &ShowReview),
             ("cmd-3", &ShowTerminal),
             ("cmd-p", &ToggleProjects),
+            ("cmd-shift-p", &SelectProject),
             ("cmd-r", &Refresh),
             ("cmd-w", &CloseTab),
         ];

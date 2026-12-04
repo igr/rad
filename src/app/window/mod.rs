@@ -5,7 +5,8 @@ use gpui_kit::component::{
     input::{Input, InputState},
     label::Label,
     link::Link,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
+    popover::Popover,
     resizable::{h_resizable, resizable_panel},
     v_flex,
 };
@@ -49,6 +50,8 @@ pub struct RadWindow {
     agents_shown: crate::config::ShowAgents,
     /// The Projects bar and the view beside it.
     main_layout: FittedLayout,
+    /// The menu of the project chooser in the title bar while it is open, and its dismissal.
+    project_menu: Option<(Entity<PopupMenu>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -272,6 +275,7 @@ impl RadWindow {
             compact_shown: crate::config::compact_folders(cx),
             agents_shown: crate::config::show_agents(cx),
             main_layout: FittedLayout::default(),
+            project_menu: None,
             _subscriptions: subs,
         };
         this.update_title(window, cx);
@@ -602,6 +606,48 @@ impl RadWindow {
         self.apply_view(view, window, cx);
     }
 
+    /// Opens the menu of the open projects under the project chooser in the title bar (⇧⌘P, or a
+    /// click on the chooser). The menu has the keyboard focus. Without a selected project there is
+    /// no chooser.
+    fn open_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ws = self.session.read(cx);
+        let Some(selected) = ws.selected_project(cx) else {
+            return;
+        };
+        if self.project_menu.is_some() {
+            return;
+        }
+        let open: Vec<(ProjectId, SharedString)> = ws
+            .open_projects(cx)
+            .map(|p| (p.id, p.name.clone().into()))
+            .collect();
+        let session = self.session.downgrade();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            open.into_iter().fold(menu, |menu, (id, name)| {
+                let session = session.clone();
+                menu.item(PopupMenuItem::new(name).checked(id == selected).on_click(
+                    move |_, _, cx| {
+                        let _ = session.update(cx, |s, cx| s.select_project(id, cx));
+                    },
+                ))
+            })
+        });
+        menu.focus_handle(cx).focus(window, cx);
+        let dismissed = cx.subscribe_in(&menu, window, |this, _, _: &DismissEvent, window, cx| {
+            this.close_project_menu(window, cx)
+        });
+        self.project_menu = Some((menu, dismissed));
+        cx.notify();
+    }
+
+    /// Closes the project chooser's menu; typing goes to the view again.
+    fn close_project_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.project_menu.take().is_some() {
+            self.focus_current_view(window, cx);
+            cx.notify();
+        }
+    }
+
     /// About RAD: the app icon, what the name stands for, the version and a link to the website.
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.open_dialog(cx, |dialog, _, cx| {
@@ -732,11 +778,6 @@ impl RadWindow {
             .selected_project(cx)
             .and_then(|id| ws.store(cx).project(id))
             .map(|p| p.name.clone());
-        let open: Vec<(ProjectId, SharedString)> = ws
-            .open_projects(cx)
-            .map(|p| (p.id, p.name.clone().into()))
-            .collect();
-        let selected = ws.selected_project(cx);
         let tab = |id: &'static str, label: &'static str, kind: ViewKind, key: &'static str| {
             Button::new(id)
                 .small()
@@ -779,32 +820,35 @@ impl RadWindow {
                 )
                 .child(match project {
                     Some(name) => {
-                        let session = self.session.downgrade();
+                        // Open while `project_menu` is set, so ⇧⌘P can open it too.
+                        let menu = self.project_menu.as_ref().map(|(menu, _)| menu.clone());
                         let this = cx.entity().downgrade();
-                        Button::new("project-menu")
-                            .xsmall()
-                            .ghost()
-                            .label(format!("Project: {name}"))
-                            .dropdown_caret(true)
-                            .dropdown_menu(move |menu, _, _| {
-                                open.iter().fold(menu, |menu, (id, name)| {
-                                    let (id, session) = (*id, session.clone());
-                                    menu.item(
-                                        PopupMenuItem::new(name.clone())
-                                            .checked(selected == Some(id))
-                                            .on_click(move |_, _, cx| {
-                                                let _ = session
-                                                    .update(cx, |s, cx| s.select_project(id, cx));
-                                            }),
-                                    )
-                                })
+                        Popover::new("project-menu")
+                            .appearance(false)
+                            .overlay_closable(false)
+                            .open(menu.is_some())
+                            .when_some(menu.as_ref(), |p, menu| {
+                                p.track_focus(&menu.focus_handle(cx))
                             })
                             .on_open_change(move |open, window, cx| {
-                                if !*open {
-                                    let _ = this
-                                        .update(cx, |this, cx| this.focus_current_view(window, cx));
-                                }
+                                let _ = this.update(cx, |this, cx| {
+                                    if *open {
+                                        this.open_project_menu(window, cx)
+                                    } else {
+                                        this.close_project_menu(window, cx)
+                                    }
+                                });
                             })
+                            .trigger(
+                                Button::new("project-chooser")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(Icon::new(gpui_kit::assets::IconName::Folder))
+                                    .label(name)
+                                    .dropdown_caret(true)
+                                    .tooltip("Select Project (⇧⌘P)"),
+                            )
+                            .content(move |_, _, _| div().children(menu.clone()))
                             .into_any_element()
                     }
                     None => Label::new("No project selected")
@@ -929,6 +973,11 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::set_build_root))
             .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
+            .on_action(
+                cx.listener(|this, _: &SelectProject, window, cx| {
+                    this.open_project_menu(window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.session.update(cx, |s, cx| s.request_refresh(true, cx))
             }))
