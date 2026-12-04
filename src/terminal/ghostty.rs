@@ -5,12 +5,14 @@
 //! gpui-fast shows under GPUI's drawing, so menus and dialogs cover the live terminal. The rest
 //! follows that adapter (gpui-libghostty, MIT; see `THIRD_PARTY_NOTICES.md`).
 
-use std::ffi::c_void;
+use std::cell::RefCell;
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
+use std::sync::{Once, OnceLock};
 
 use gpui_kit as gpui;
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, FocusHandle,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, NativeView, ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent,
     Styled as _, Subscription, Task, Window, canvas, div,
@@ -21,8 +23,8 @@ use gpui_libghostty::__private::{
 use gpui_libghostty::{TerminalColor, TerminalConfiguration, TerminalOptions, TerminalTheme};
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{class, msg_send};
+use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+use objc2::{class, msg_send, sel};
 use raw_window_handle::{
     AppKitWindowHandle, DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle,
     RawWindowHandle, WindowHandle,
@@ -44,6 +46,15 @@ pub struct Terminal {
     window_focused: bool,
     _subscriptions: Vec<Subscription>,
 }
+
+/// What a terminal tells its panel.
+pub enum TerminalEvent {
+    /// A Command-click on a path or a `file:` link, as the terminal shows it: maybe relative, maybe
+    /// with `:line` after it.
+    OpenFile(String),
+}
+
+impl EventEmitter<TerminalEvent> for Terminal {}
 
 impl Terminal {
     /// Spawns the configured command and shows its surface in `window`.
@@ -225,13 +236,18 @@ impl Terminal {
         );
     }
 
-    fn mouse_up(&mut self, event: &MouseUpEvent) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         self.mouse_position(event.position, event.modifiers);
-        self.surface.mouse_button(
-            MouseState::Release,
-            mouse_button(event.button),
-            modifiers(event.modifiers),
-        );
+        let link = catch_file_link(|| {
+            self.surface.mouse_button(
+                MouseState::Release,
+                mouse_button(event.button),
+                modifiers(event.modifiers),
+            )
+        });
+        if let Some(path) = link {
+            cx.emit(TerminalEvent::OpenFile(path));
+        }
     }
 
     fn scroll(&mut self, event: &ScrollEvent) {
@@ -275,7 +291,7 @@ impl Render for Terminal {
                 )
                 .on_mouse_up(
                     button,
-                    cx.listener(|terminal, event, _, _| terminal.mouse_up(event)),
+                    cx.listener(|terminal, event, _, cx| terminal.mouse_up(event, cx)),
                 );
         }
         div()
@@ -392,6 +408,74 @@ fn mouse_button(value: gpui::MouseButton) -> MouseButton {
     }
 }
 
+type OpenUrl = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+
+thread_local! {
+    /// `Some` while a mouse release goes to Ghostty: the file link that Ghostty opened, if any.
+    static CAUGHT_LINK: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+}
+
+/// AppKit's `-[NSWorkspace openURL:]`.
+static OPEN_URL: OnceLock<OpenUrl> = OnceLock::new();
+
+/// Runs `click` and returns the file link that Ghostty opened meanwhile; that link does not open in
+/// another app. Ghostty opens a Command-clicked link while it handles the mouse release, and the
+/// fork's shim opens it with `-[NSWorkspace openURL:]`: a path as a file URL. Other links, and links
+/// opened at other times, open as before.
+fn catch_file_link(click: impl FnOnce()) -> Option<String> {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let Some(method) = class!(NSWorkspace).instance_method(sel!(openURL:)) else {
+            return;
+        };
+        // SAFETY: `open_url` takes and returns what `openURL:` does, and gives every link that it
+        // does not keep to AppKit's implementation, which is saved first.
+        unsafe {
+            let _ = OPEN_URL.set(std::mem::transmute::<Imp, OpenUrl>(method.implementation()));
+            method.set_implementation(std::mem::transmute::<OpenUrl, Imp>(open_url));
+        }
+    });
+    CAUGHT_LINK.with(|caught| *caught.borrow_mut() = Some(None));
+    click();
+    CAUGHT_LINK.with(|caught| caught.borrow_mut().take().flatten())
+}
+
+/// RAD's `-[NSWorkspace openURL:]`: keeps a file link while a click goes to Ghostty.
+unsafe extern "C-unwind" fn open_url(
+    workspace: *mut AnyObject,
+    sel: Sel,
+    url: *mut AnyObject,
+) -> Bool {
+    let catching = CAUGHT_LINK.with(|caught| caught.borrow().is_some());
+    // SAFETY: AppKit gives an `NSURL`.
+    if catching && !url.is_null() && unsafe { msg_send![url, isFileURL] } {
+        // The path as it was written, also when it is relative.
+        // SAFETY: as above.
+        let path = unsafe { string(msg_send![url, relativePath]) };
+        CAUGHT_LINK.with(|caught| *caught.borrow_mut() = Some(path));
+        return Bool::YES;
+    }
+    match OPEN_URL.get() {
+        // SAFETY: AppKit's implementation, with the arguments that it was called with.
+        Some(open) => unsafe { open(workspace, sel, url) },
+        None => Bool::NO,
+    }
+}
+
+/// The text of an `NSString`, which can be nil.
+unsafe fn string(text: *mut AnyObject) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: `text` is an `NSString`; its UTF-8 lives while the string does.
+    let utf8: *const c_char = unsafe { msg_send![text, UTF8String] };
+    (!utf8.is_null()).then(|| {
+        unsafe { CStr::from_ptr(utf8) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,5 +502,26 @@ mod tests {
         assert_eq!(key_text(Some("a")), Some("a"));
         assert_eq!(key_text(Some(" ")), Some(" "));
         assert_eq!(key_text(Some("š")), Some("š"));
+    }
+
+    #[test]
+    fn a_file_link_that_ghostty_opens_during_a_click_comes_back_to_rad() {
+        // The fork's shim opens a Command-clicked link with -[NSWorkspace openURL:]; a path becomes
+        // a file URL. The paths do not exist, so nothing opens if a link gets through.
+        let open = |path: &str| -> bool {
+            let path = std::ffi::CString::new(path).unwrap();
+            unsafe {
+                let text: *mut AnyObject =
+                    msg_send![class!(NSString), stringWithUTF8String: path.as_ptr()];
+                let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: text];
+                let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+                msg_send![workspace, openURL: url]
+            }
+        };
+        let relative = catch_file_link(|| assert!(open("rad-missing/a.rs:3")));
+        assert_eq!(relative.as_deref(), Some("rad-missing/a.rs:3"));
+        let absolute = catch_file_link(|| assert!(open("/rad-missing/a.rs")));
+        assert_eq!(absolute.as_deref(), Some("/rad-missing/a.rs"));
+        assert_eq!(catch_file_link(|| {}), None);
     }
 }

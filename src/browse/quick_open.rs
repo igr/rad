@@ -129,11 +129,7 @@ impl QuickOpen {
         let path = self.root.join(rel);
         let project = self.project;
         let (_, place) = file_and_place(&self.input.read(cx).value(), &self.root);
-        let reveal = place.map(|(line, column)| {
-            let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
-            let at = lsp_types::Position::new(n(line), n(column));
-            Reveal::Lsp(lsp_types::Range::new(at, at), PositionEncoding::Utf32)
-        });
+        let reveal = place.map(place_reveal);
         window.close_dialog(cx);
         let _ = self.browse.update(cx, |b, cx| {
             b.open_location(project, DocUri::File(path), reveal, window, cx)
@@ -261,11 +257,10 @@ impl Render for LinePicker {
     }
 }
 
-/// "12" or "12:5" (counted from 1) as a zero-based line and column; `None` for other text.
 /// Go to File's field: a file, maybe with `:line`, `:line:column` or `:line-line` after it, as Copy
-/// Reference, compilers and stack traces write it. A path in the project folder `root` counts from
-/// that folder. The place counts from 0, as `line_and_column` gives it.
-fn file_and_place(query: &str, root: &Path) -> (String, Option<(usize, usize)>) {
+/// Path, compilers and stack traces write it. A path in the project folder `root` counts from that
+/// folder. The place counts from 0, as `line_and_column` gives it.
+pub(crate) fn file_and_place(query: &str, root: &Path) -> (String, Option<(usize, usize)>) {
     let query = query.trim();
     let (file, place) = match query.split_once(':') {
         Some((file, rest)) => {
@@ -285,6 +280,14 @@ fn file_and_place(query: &str, root: &Path) -> (String, Option<(usize, usize)>) 
     (file, place)
 }
 
+/// A place of `file_and_place` as the place to show in the editor.
+pub(crate) fn place_reveal((line, column): (usize, usize)) -> Reveal {
+    let n = |v: usize| u32::try_from(v).unwrap_or(u32::MAX);
+    let at = lsp_types::Position::new(n(line), n(column));
+    Reveal::Lsp(lsp_types::Range::new(at, at), PositionEncoding::Utf32)
+}
+
+/// "12" or "12:5" (counted from 1) as a zero-based line and column; `None` for other text.
 fn line_and_column(text: &str) -> Option<(usize, usize)> {
     let (line, column) = match text.trim().split_once(':') {
         Some((line, column)) => (line, Some(column)),

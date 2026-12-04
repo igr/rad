@@ -34,6 +34,7 @@ Known limits of the selected terminal (see also `docs/support-matrix.md`):
 - Keys reach Ghostty from GPUI key events without an input method handler. Option acts as Alt, so Option-composed characters (`™`, `€`) and dead keys (Option-e, e → é) do not work, and there is no IME composition. Letters that a keyboard layout produces directly (for example Serbian Latin č ć š ž đ) arrive as text. A fix needs IME support in `gpui-libghostty` (an input handler for marked text and committed text).
 - Multi-line paste into a program without bracketed paste would be refused by Ghostty's paste protection with no prompt. RAD approves user-initiated pastes and denies OSC 52 clipboard reads.
 - `ghostty` terminfo is not bundled; Ghostty uses `TERM=xterm-256color`. Shell integration is off.
+- ⌘-click on a path: Ghostty opens a link while it handles the mouse release, and the fork's shim opens it with `-[NSWorkspace openURL:]`. During that call RAD keeps a file link and opens it itself (`terminal::ghostty` replaces `openURL:` once and gives every other link to AppKit). A shim that opens links another way needs a change there. A relative path counts from the session's project folder: Ghostty usually does not know the shell's folder (shell integration is off), so after a `cd` the folder can be wrong.
 
 ## Language servers
 

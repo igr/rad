@@ -213,7 +213,7 @@ impl RadWindow {
         let projects = cx.global::<AppProjects>().0.clone();
         let session = cx.new(|cx| Session::new(projects, key, cx));
         let browse = cx.new(|cx| BrowseView::new(session.clone(), window, cx));
-        let terminal = cx.new(|cx| TerminalPanel::new(session.clone(), cx));
+        let terminal = cx.new(|cx| TerminalPanel::new(session.clone(), browse.clone(), cx));
         let review = cx.new(|cx| ReviewView::new(session.clone(), browse.clone(), window, cx));
         let subs = vec![
             cx.observe(&session, |_, _, cx| cx.notify()),

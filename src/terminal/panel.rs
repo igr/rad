@@ -1,13 +1,13 @@
 //! Window-owned terminal sessions and the Terminal view.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
+    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
@@ -22,6 +22,7 @@ use gpui_libghostty::{
     ClipboardOperation, TerminalColor, TerminalConfiguration, TerminalOptions, TerminalTheme,
 };
 
+use super::ghostty::TerminalEvent;
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
@@ -29,9 +30,12 @@ use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::{
     NextSession, PreviousSession, RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT, step_index,
 };
+use crate::browse::BrowseView;
+use crate::browse::document::DocUri;
+use crate::browse::quick_open::{file_and_place, place_reveal};
 use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
-use crate::projects::model::{ProjectId, group_name};
+use crate::projects::model::{ProjectId, ViewKind, group_name};
 use crate::projects::session::{Session, SessionEvent};
 
 pub use super::ghostty::Terminal;
@@ -55,6 +59,8 @@ pub struct TerminalSession {
     pub command: Option<ShellCommand>,
     pub terminal: Entity<Terminal>,
     pub state: SessionState,
+    /// The terminal's Command-clicks on paths.
+    _events: Subscription,
 }
 
 impl TerminalSession {
@@ -65,6 +71,8 @@ impl TerminalSession {
 
 pub struct TerminalPanel {
     session: Entity<Session>,
+    /// Where a Command-clicked file of the project opens.
+    browse: Entity<BrowseView>,
     sessions: Vec<TerminalSession>,
     active: Option<TerminalSessionId>,
     shown: bool,
@@ -133,7 +141,11 @@ impl TerminalPanel {
         }
     }
 
-    pub fn new(session: Entity<Session>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        session: Entity<Session>,
+        browse: Entity<BrowseView>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let poll = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             loop {
                 cx.background_executor()
@@ -153,6 +165,7 @@ impl TerminalPanel {
         });
         Self {
             session,
+            browse,
             sessions: Vec::new(),
             active: None,
             shown: false,
@@ -407,6 +420,10 @@ impl TerminalPanel {
         }));
         let terminal = Terminal::spawn(options, window, cx)
             .map_err(|e| format!("The terminal could not start: {e}"))?;
+        let events = cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| {
+            let TerminalEvent::OpenFile(path) = event;
+            this.open_clicked_path(id, path, window, cx);
+        });
         self.next_id += 1;
         self.sessions.push(TerminalSession {
             id,
@@ -417,8 +434,36 @@ impl TerminalPanel {
             command,
             terminal,
             state: SessionState::Running,
+            _events: events,
         });
         Ok(id)
+    }
+
+    /// A Command-click on a path in session `id`. A file of the session's project opens in Browse,
+    /// at the line after the path; another file, or a folder, opens in its macOS app.
+    fn open_clicked_path(
+        &mut self,
+        id: TerminalSessionId,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        let (project, folder) = (s.project_id, s.cwd.clone());
+        match clicked_path(text, &folder) {
+            Some((path, place)) if path.is_file() && path.starts_with(&folder) => {
+                let reveal = place.map(place_reveal);
+                self.browse.update(cx, |b, cx| {
+                    b.open_location(project, DocUri::File(path), reveal, window, cx)
+                });
+                self.session
+                    .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
+            }
+            Some((path, _)) => cx.open_with_system(&path),
+            None => window.push_notification(format!("{text} was not found."), cx),
+        }
     }
 
     /// Restarts an exited session in place with the same command.
@@ -1102,9 +1147,25 @@ impl Render for TerminalPanel {
     }
 }
 
+/// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and with
+/// `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in it,
+/// counted from 0. `None` when nothing is there.
+fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, usize)>)> {
+    let (file, place) = file_and_place(text, folder);
+    let mut path = PathBuf::new();
+    for part in folder.join(file).components() {
+        if part == Component::ParentDir {
+            path.pop();
+        } else {
+            path.push(part);
+        }
+    }
+    path.exists().then_some((path, place))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{by_open_project, neighbor, numbered};
+    use super::{by_open_project, clicked_path, neighbor, numbered};
     use crate::projects::model::ProjectId;
 
     #[test]
@@ -1153,5 +1214,36 @@ mod tests {
             neighbor(&[a], &none, |s| s.1, |_| true, true).map(|s| s.0),
             None
         );
+    }
+
+    #[test]
+    fn a_clicked_path_counts_from_the_session_folder_and_keeps_its_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.rs"), "").unwrap();
+        let file = folder.join("src/a.rs");
+        // As Claude, compilers and stack traces write it.
+        let at = |line, column| Some((file.clone(), Some((line, column))));
+        assert_eq!(clicked_path("src/a.rs:12:5", folder), at(11, 4));
+        assert_eq!(clicked_path("src/a.rs:12-20", folder), at(11, 0));
+        assert_eq!(
+            clicked_path(&format!("{}:3", file.display()), folder),
+            at(2, 0)
+        );
+        assert_eq!(
+            clicked_path("./src/a.rs", folder),
+            Some((file.clone(), None))
+        );
+        assert_eq!(
+            clicked_path("src/../src/a.rs", folder),
+            Some((file.clone(), None))
+        );
+        // A folder is there too; a missing file is not.
+        assert_eq!(
+            clicked_path("src", folder),
+            Some((folder.join("src"), None))
+        );
+        assert_eq!(clicked_path("src/b.rs:1", folder), None);
     }
 }

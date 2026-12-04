@@ -1155,6 +1155,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner saw the pictures of a Markdown preview drawn small, in the line. gpui-component's Markdown view draws a picture at its own size once it has loaded; until then it holds a square of ¾ of the line height. Not fixed; the cause is not confirmed.
 - Find in File had only Enter and ⇧Enter in its field. ⌘G and ⇧⌘G (Edit → Find Next and Find Previous) now do the same, also while the text has the focus. A closed find bar opens with the selected text or the last search (`find_again`).
 - Tests: `toggle_preview_switches_a_markdown_or_svg_text_only`, and ⇧⌘V, ⌘G and ⇧⌘G in `each_shortcut_reaches_its_action` (the editor checks failed first). Manual checks #135 and #136.
+- The owner ran checks #135 and #136: both passed.
+
+## Clickable paths in the terminal (2026-12-04)
+
+- The owner asked for clickable local paths in the terminal, without a change to the gpui-libghostty fork.
+- Ghostty 1.4 already finds paths as links (`src/config/url.zig`): `/…`, `./…`, `../…`, `~/…`, and paths with a dot, such as `src/main.rs:12`. On a ⌘-click it opens the link while it handles the mouse release, and the fork's shim opens it with `-[NSWorkspace openURL:]`. Before, an absolute path opened in its macOS app, and a relative path or a path with `:line` did nothing.
+- Now `terminal::ghostty` replaces `openURL:` once. While RAD hands a mouse release to Ghostty, the new method keeps a file link (its `relativePath`, so a relative path stays relative), and the terminal sends it to the panel (`TerminalEvent::OpenFile`). Other links, and calls at other times, go to AppKit's method.
+- The panel reads the path with Go to File's `file_and_place` and counts it from the session's project folder (`clicked_path`). A file of the project opens in Browse at the line. Another file, or a folder, opens in its macOS app. A missing one gets a note.
+- Tests: `a_file_link_that_ghostty_opens_during_a_click_comes_back_to_rad` and `a_clicked_path_counts_from_the_session_folder_and_keeps_its_line` (each failed first). Manual check #137.
 
 ## Next
 
