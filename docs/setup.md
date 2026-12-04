@@ -33,7 +33,7 @@ The bundle is ad-hoc signed for this Mac. It is not notarized. The release workf
 
 ### Releases
 
-The code is on GitHub: <https://github.com/igr/rad>. Releases are numbered 1, 2, 3…; About RAD shows the number. Cargo needs three parts, so release N is `N.0.0` in `Cargo.toml`; a build before the first release shows Version 0.
+The code is on GitHub: <https://github.com/igr/rad>. Releases are numbered 1, 2, 3…; About RAD shows the number and a link to the website, <https://igr.github.io/rad/>. Cargo needs three parts, so release N is `N.0.0` in `Cargo.toml`; a build before the first release shows Version 0.
 
 To release, run the **Release** workflow: on GitHub, Actions → Release → Run workflow, or:
 

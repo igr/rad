@@ -1174,6 +1174,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The bottom row's buttons say "…" while an action of their kind runs (`RemoteAction::button_label`), so New Branch says Creating… whatever the name.
 - Tests: `a_new_branch_starts_at_the_checked_out_commit_and_keeps_the_changes`, `a_new_branch_needs_a_free_valid_name`, `a_new_branch_has_no_upstream_so_push_publishes_it_under_its_own_name`, the rebase case in `a_rebase_already_in_progress_is_left_alone`, and `a_bottom_bar_button_says_when_its_kind_of_action_runs` (each failed first). Manual check #138.
 
+## Website link in About (2026-12-04)
+
+- About RAD has a link to the website under the version (gpui-component's `Link`, which opens it in the default browser). No unit test: the link is fixed text. Manual check #139.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

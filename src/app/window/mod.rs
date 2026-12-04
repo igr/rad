@@ -4,6 +4,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputState},
     label::Label,
+    link::Link,
     menu::{DropdownMenu as _, PopupMenuItem},
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -601,8 +602,7 @@ impl RadWindow {
         self.apply_view(view, window, cx);
     }
 
-    /// A dialog with one name field; `on_ok` gets the name as typed.
-    /// About RAD: the app icon, what the name stands for, and the version.
+    /// About RAD: the app icon, what the name stands for, the version and a link to the website.
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.open_dialog(cx, |dialog, _, cx| {
             dialog.w(px(300.)).child(
@@ -616,11 +616,18 @@ impl RadWindow {
                         Label::new(super::version_label(env!("CARGO_PKG_VERSION")))
                             .text_sm()
                             .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(
+                        Link::new("website")
+                            .href("https://igr.github.io/rad/")
+                            .child("igr.github.io/rad")
+                            .text_sm(),
                     ),
             )
         });
     }
 
+    /// A dialog with one name field; `on_ok` gets the name as typed.
     fn open_name_dialog(
         &mut self,
         title: &'static str,
