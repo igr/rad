@@ -1209,7 +1209,7 @@ mod tests {
         let written = read_value(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             written["language_servers"]["java"],
-            serde_json::json!({"command": "my-jdtls", "args": [], "java_home": null})
+            serde_json::json!({"command": "my-jdtls", "args": []})
         );
         assert_eq!(
             written["language_servers"]["kotlin"],
@@ -1225,6 +1225,24 @@ mod tests {
         assert!(notes.shell_commands.is_some());
         assert_eq!(config.shell_commands.len(), 1);
         assert_eq!(load(dir.path()).1, notes);
+    }
+
+    #[test]
+    fn a_language_without_an_entry_gets_its_default_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        let file = serde_json::json!({"language_servers": {"java": {"command": "my-jdtls"}}});
+        fs::write(&path, file.to_string()).unwrap();
+        let (config, _) = load(dir.path());
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(config.language_servers.kotlin.command, "kotlin-lsp");
+        assert_eq!(config.language_servers.typescript.command, "tsc");
+        assert_eq!(config.language_servers.rust.command, "rust-analyzer");
+        let servers = &written["language_servers"];
+        let entry = |command: &str| serde_json::json!({"command": command, "args": []});
+        assert_eq!(servers["typescript"], entry("tsc"));
+        assert_eq!(servers["rust"], entry("rust-analyzer"));
+        assert_eq!(servers["java"], entry("my-jdtls"));
     }
 
     #[test]

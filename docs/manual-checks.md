@@ -458,6 +458,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 133 | Start Claude in the Terminal view. Type a word, press Shift+Enter, type a second word, press Enter. In a Terminal session (shell) press Tab after `cd ` and Enter after `ls`; in Claude press Shift+Tab, Esc and Backspace | Shift+Enter starts a new line in Claude's prompt, as in Ghostty; Enter sends both lines. Tab completes in the shell, Enter runs `ls`, Shift+Tab changes Claude's mode, Esc and Backspace work as before | Not run yet |
 
+## TypeScript and Rust servers, Language Settings per language, more colors (added 2026-12-04)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 134 | Install TypeScript 7 (`npm install -g typescript`) and rust-analyzer (`rustup component add rust-analyzer`). Open Language → Language Settings…. In Browse open RAD's own `src/language/mod.rs`, ⌘-click a function call, then click References. ⌘-click `Vec::new`, then a name in the standard library file. In edit mode (⌘E) type `fn x(` in a Rust file, wait two seconds, then undo it. In a TypeScript project, ⌘-click an imported function in a `.ts`, a `.tsx` and a `.js` file. ⌘-click `console.log`, then a name in `lib.dom.d.ts`. Let Claude add a function to a `.ts` file that is not open, and a call to it in an open one; ⌘-click the call. Open a `.py`, `.go`, `.swift`, `.c`, `.cpp`, `.html`, `.css`, `.sql`, `.diff` and `.astro` file and a `Makefile`. Set the TypeScript executable to a missing path, then open a Rust project on a toolchain without the rust-analyzer component | The dialog shows the groups Java, Kotlin, TypeScript and Rust, each with its fields and notes. The bar under the editor shows "rust-analyzer · rad (Cargo)" and "TypeScript 7 · <folder> (Node)" when they are ready. Definition, References and ⌘-click go to the right places, also to the function that Claude added. In the standard library and in `lib.dom.d.ts`, ⌘-click goes on, and the bar shows the project.s server. The Rust error in edit mode keeps the bar on ready. The files of the other languages have syntax colors. The missing path shows "was not found"; the toolchain without the component shows the hint `rustup component add rust-analyzer` | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

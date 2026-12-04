@@ -67,6 +67,8 @@ pub(super) fn command_for(settings: &LanguageSettings, backend: Backend) -> &Ser
     match backend {
         Backend::Java => &settings.java,
         Backend::Kotlin => &settings.kotlin,
+        Backend::TypeScript => &settings.typescript,
+        Backend::Rust => &settings.rust,
     }
 }
 
@@ -143,6 +145,16 @@ pub fn launch_plan(
             args.extend(cmd.args.iter().map(OsString::from));
             json!({"indexDir": state_dir.join("index").display().to_string()})
         }
+        Backend::TypeScript => {
+            args.push("--lsp".into());
+            args.push("--stdio".into());
+            args.extend(cmd.args.iter().map(OsString::from));
+            json!({})
+        }
+        Backend::Rust => {
+            args.extend(cmd.args.iter().map(OsString::from));
+            rust_analyzer_settings(state_dir)
+        }
     };
     Ok(LaunchPlan {
         program,
@@ -175,24 +187,29 @@ pub fn jdt_settings() -> Value {
     })
 }
 
-/// The answer to `workspace/configuration`: RAD's JDT settings for the `java` sections.
-pub fn configuration_reply(backend: Backend, params: &Value) -> Value {
+/// rust-analyzer's settings: it builds into the server's state directory in RAD's cache, not into
+/// the project's `target/`, and runs no `cargo check` on save, because RAD shows no diagnostics.
+pub fn rust_analyzer_settings(state_dir: &Path) -> Value {
+    json!({"cargo": {"targetDir": state_dir.join("target")}, "checkOnSave": false})
+}
+
+/// The answer to `workspace/configuration`: RAD's JDT settings for the `java` sections, and
+/// rust-analyzer's settings for its own section.
+pub fn configuration_reply(backend: Backend, state_dir: &Path, params: &Value) -> Value {
     let settings = jdt_settings();
     params["items"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
         .iter()
-        .map(|item| match item["section"].as_str() {
-            Some(section)
-                if backend == Backend::Java
-                    && (section == "java" || section.starts_with("java.")) =>
-            {
+        .map(|item| match (backend, item["section"].as_str()) {
+            (Backend::Java, Some(section)) if section == "java" || section.starts_with("java.") => {
                 settings
                     .pointer(&format!("/{}", section.replace('.', "/")))
                     .cloned()
                     .unwrap_or(Value::Null)
             }
+            (Backend::Rust, Some("rust-analyzer")) => rust_analyzer_settings(state_dir),
             _ => Value::Null,
         })
         .collect()
@@ -269,6 +286,12 @@ pub fn diagnose_exit(backend: Backend, state_dir: &Path) -> Option<String> {
                 return Some("Another Kotlin LSP already uses this state directory.".into());
             }
             None
+        }
+        Backend::TypeScript => {
+            Some("it needs TypeScript 7 or newer: npm install -g typescript".into())
+        }
+        Backend::Rust => {
+            Some("if it is rustup's proxy, install it: rustup component add rust-analyzer".into())
         }
     }
 }
@@ -428,15 +451,75 @@ mod tests {
             {}
         ]});
         let java = jdt_settings()["java"].clone();
+        let state = Path::new("/state");
         assert_eq!(
-            configuration_reply(Backend::Java, &params),
+            configuration_reply(Backend::Java, state, &params),
             json!([java, java["import"]["gradle"], null, null, null])
         );
         assert_eq!(
-            configuration_reply(Backend::Kotlin, &params),
+            configuration_reply(Backend::Kotlin, state, &params),
             json!([null, null, null, null, null])
         );
-        assert_eq!(configuration_reply(Backend::Java, &json!({})), json!([]));
+        assert_eq!(
+            configuration_reply(Backend::Java, state, &json!({})),
+            json!([])
+        );
+    }
+
+    fn fake_server(dir: &Path, name: &str) -> String {
+        let exe = dir.join(name);
+        std::fs::write(&exe, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&exe, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        exe.display().to_string()
+    }
+
+    #[test]
+    fn typescript_starts_as_a_language_server_over_stdio() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = LanguageSettings::default();
+        settings.typescript.command = fake_server(dir.path(), "tsc");
+        settings.typescript.args = vec!["--extra".into()];
+        let state = dir.path().join("state");
+        let key = key(Backend::TypeScript, dir.path());
+        let plan = launch_plan(&key, &settings, &state, &[], None).unwrap();
+        assert_eq!(
+            plan.args,
+            ["--lsp", "--stdio", "--extra"].map(OsString::from)
+        );
+        assert_eq!(plan.init_options, json!({}));
+        assert_eq!(plan.cwd, dir.path());
+    }
+
+    #[test]
+    fn rust_analyzer_builds_into_rads_cache_and_does_not_check_on_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = LanguageSettings::default();
+        settings.rust.command = fake_server(dir.path(), "rust-analyzer");
+        let state = dir.path().join("state");
+        let key = key(Backend::Rust, dir.path());
+        let plan = launch_plan(&key, &settings, &state, &[], None).unwrap();
+        assert!(plan.args.is_empty());
+        let expected = json!({"cargo": {"targetDir": state.join("target")}, "checkOnSave": false});
+        assert_eq!(plan.init_options, expected);
+        let params = json!({"items": [{"section": "rust-analyzer"}, {"section": "java"}]});
+        assert_eq!(
+            configuration_reply(Backend::Rust, &state, &params),
+            json!([expected, null])
+        );
+    }
+
+    #[test]
+    fn an_early_exit_says_how_to_install_the_server() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            diagnose_exit(Backend::TypeScript, dir.path()).as_deref(),
+            Some("it needs TypeScript 7 or newer: npm install -g typescript")
+        );
+        assert_eq!(
+            diagnose_exit(Backend::Rust, dir.path()).as_deref(),
+            Some("if it is rustup's proxy, install it: rustup component add rust-analyzer")
+        );
     }
 
     #[test]

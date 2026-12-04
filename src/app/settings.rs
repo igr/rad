@@ -60,12 +60,16 @@ pub struct LanguageSettingsView {
     java_home: Entity<InputState>,
     kotlin_cmd: Entity<InputState>,
     kotlin_home: Entity<InputState>,
+    typescript_cmd: Entity<InputState>,
+    rust_cmd: Entity<InputState>,
     error: Option<String>,
     /// Newest Java 25+ found in the background (`None` while looking).
     auto_java: Option<Option<PathBuf>>,
     java_status: (String, bool),
     java_runtime: (String, bool),
     kotlin_status: (String, bool),
+    typescript_status: (String, bool),
+    rust_status: (String, bool),
     _probe: Task<()>,
     _subs: Vec<Subscription>,
 }
@@ -98,8 +102,18 @@ impl LanguageSettingsView {
             &home(&s.kotlin.java_home),
             "optional: JDK for Gradle import",
         );
+        let typescript_cmd = input(window, cx, &s.typescript.command, "tsc");
+        let rust_cmd = input(window, cx, &s.rust.command, "rust-analyzer");
         // Status is recomputed on edits only; never by running processes during render.
-        let subs = [&java_cmd, &java_home, &kotlin_cmd, &kotlin_home]
+        let fields = [
+            &java_cmd,
+            &java_home,
+            &kotlin_cmd,
+            &kotlin_home,
+            &typescript_cmd,
+            &rust_cmd,
+        ];
+        let subs = fields
             .into_iter()
             .map(|i| {
                 cx.subscribe(i, |this: &mut Self, _, ev: &InputEvent, cx| {
@@ -127,11 +141,15 @@ impl LanguageSettingsView {
             java_home,
             kotlin_cmd,
             kotlin_home,
+            typescript_cmd,
+            rust_cmd,
             error: None,
             auto_java: None,
             java_status: (String::new(), true),
             java_runtime: (String::new(), true),
             kotlin_status: (String::new(), true),
+            typescript_status: (String::new(), true),
+            rust_status: (String::new(), true),
             _probe: probe,
             _subs: subs,
         };
@@ -154,6 +172,8 @@ impl LanguageSettingsView {
         };
         self.java_status = status(&s.java);
         self.kotlin_status = status(&s.kotlin);
+        self.typescript_status = status(&s.typescript);
+        self.rust_status = status(&s.rust);
         self.java_runtime = match &s.java.java_home {
             None => match &self.auto_java {
                 None => ("Looking for Java 25 or newer…".into(), true),
@@ -191,6 +211,14 @@ impl LanguageSettingsView {
                 args: Vec::new(),
                 java_home: opt(&self.kotlin_home),
             },
+            typescript: ServerCommand {
+                command: text(&self.typescript_cmd),
+                ..ServerCommand::default()
+            },
+            rust: ServerCommand {
+                command: text(&self.rust_cmd),
+                ..ServerCommand::default()
+            },
         }
     }
 
@@ -201,6 +229,8 @@ impl LanguageSettingsView {
             s.java.java_home = fields.java.java_home;
             s.kotlin.command = fields.kotlin.command;
             s.kotlin.java_home = fields.kotlin.java_home;
+            s.typescript.command = fields.typescript.command;
+            s.rust.command = fields.rust.command;
         };
         match self
             .language
@@ -218,47 +248,74 @@ impl LanguageSettingsView {
 
 impl Render for LanguageSettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (java_status, java_ok) = self.java_status.clone();
-        let (kotlin_status, kotlin_ok) = self.kotlin_status.clone();
-        let java_runtime = self.java_runtime.clone();
+        let muted = cx.theme().muted_foreground;
+        let danger = cx.theme().danger;
         let row = |label: &'static str,
                    field: &Entity<InputState>,
-                   note: (String, bool),
-                   chooser: bool,
-                   id: &'static str,
-                   cx: &mut Context<Self>| {
+                   (note, ok): (String, bool),
+                   id: &'static str| {
             let target = field.clone();
-            v_flex()
-                .gap_1()
-                .child(Label::new(label).text_sm().font_semibold())
+            h_flex()
+                .gap_2()
+                .items_start()
+                .child(div().w(px(170.)).pt_1().child(Label::new(label).text_sm()))
                 .child(
-                    h_flex()
+                    v_flex()
+                        .flex_1()
                         .gap_1()
-                        .child(div().flex_1().child(Input::new(field).small()))
-                        .when(chooser, |h| {
-                            h.child(Button::new(id).small().label("Choose…").on_click(
-                                move |_, window, cx| choose_file(target.clone(), window, cx),
-                            ))
+                        .child(
+                            h_flex()
+                                .gap_1()
+                                .child(div().flex_1().child(Input::new(field).small()))
+                                .child(Button::new(id).small().label("Choose…").on_click(
+                                    move |_, window, cx| choose_file(target.clone(), window, cx),
+                                )),
+                        )
+                        .when(!note.is_empty(), |v| {
+                            v.child(Label::new(note).text_xs().text_color(if ok {
+                                muted
+                            } else {
+                                danger
+                            }))
                         }),
                 )
-                .child(Label::new(note.0).text_xs().text_color(if note.1 {
-                    cx.theme().muted_foreground
-                } else {
-                    cx.theme().danger
-                }))
+        };
+        let group = |language: &'static str, rows: Vec<Div>| {
+            v_flex()
+                .gap_2()
+                .child(Label::new(language).font_semibold())
+                .children(rows)
         };
         v_flex()
-            .gap_3()
+            .gap_4()
             .w(px(560.))
-            .child(row("JDT LS executable (Java)", &self.java_cmd, (java_status, java_ok), true, "choose-jdtls", cx))
-            .child(row("Java runtime for JDT LS", &self.java_home, java_runtime, true, "choose-java-home", cx))
-            .child(row("Kotlin LSP executable", &self.kotlin_cmd, (kotlin_status, kotlin_ok), true, "choose-kotlin", cx))
-            .child(row("JAVA_HOME for the Kotlin LSP (optional)", &self.kotlin_home, (String::new(), true), true, "choose-kotlin-home", cx))
+            .child(group(
+                "Java",
+                vec![
+                    row("JDT LS executable", &self.java_cmd, self.java_status.clone(), "choose-jdtls"),
+                    row("Java runtime for JDT LS", &self.java_home, self.java_runtime.clone(), "choose-java-home"),
+                ],
+            ))
+            .child(group(
+                "Kotlin",
+                vec![
+                    row("Kotlin LSP executable", &self.kotlin_cmd, self.kotlin_status.clone(), "choose-kotlin"),
+                    row("JAVA_HOME (optional)", &self.kotlin_home, (String::new(), true), "choose-kotlin-home"),
+                ],
+            ))
+            .child(group(
+                "TypeScript",
+                vec![row("TypeScript 7 executable", &self.typescript_cmd, self.typescript_status.clone(), "choose-typescript")],
+            ))
+            .child(group(
+                "Rust",
+                vec![row("rust-analyzer executable", &self.rust_cmd, self.rust_status.clone(), "choose-rust-analyzer")],
+            ))
             .child(
                 Label::new("Servers restart after saving. Their state lives in RAD's cache, not in your projects.")
                     .text_xs()
-                    .text_color(cx.theme().muted_foreground),
+                    .text_color(muted),
             )
-            .when_some(self.error.clone(), |d, e| d.child(Label::new(e).text_sm().text_color(cx.theme().danger)))
+            .when_some(self.error.clone(), |d, e| d.child(Label::new(e).text_sm().text_color(danger)))
     }
 }

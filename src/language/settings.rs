@@ -16,31 +16,36 @@ pub struct ServerCommand {
     #[serde(default)]
     pub args: Vec<String>,
     /// JDK used to run the server (sets JAVA_HOME). Independent of the project's JDK.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub java_home: Option<PathBuf>,
 }
 
+impl ServerCommand {
+    fn named(command: &str) -> Self {
+        Self {
+            command: command.into(),
+            ..Self::default()
+        }
+    }
+}
+
+/// A language without an entry in the file gets its server from `default()`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct LanguageSettings {
-    #[serde(default)]
     pub java: ServerCommand,
-    #[serde(default)]
     pub kotlin: ServerCommand,
+    pub typescript: ServerCommand,
+    pub rust: ServerCommand,
 }
 
 impl Default for LanguageSettings {
     fn default() -> Self {
         Self {
-            java: ServerCommand {
-                command: "jdtls".into(),
-                args: Vec::new(),
-                java_home: None,
-            },
-            kotlin: ServerCommand {
-                command: "kotlin-lsp".into(),
-                args: Vec::new(),
-                java_home: None,
-            },
+            java: ServerCommand::named("jdtls"),
+            kotlin: ServerCommand::named("kotlin-lsp"),
+            typescript: ServerCommand::named("tsc"),
+            rust: ServerCommand::named("rust-analyzer"),
         }
     }
 }

@@ -74,7 +74,7 @@ gh secret set HOMEBREW_TAP_TOKEN --repo igr/rad
 
 When the step fails, the release is already out; point the cask at it by hand with your own GitHub login: `scripts/update-cask.sh N`.
 
-## 3 Language servers (Java and Kotlin)
+## 3 Language servers (Java, Kotlin, TypeScript, Rust)
 
 RAD uses the servers you install. It does not download or update them.
 
@@ -96,9 +96,30 @@ Either install it with Homebrew (`brew install JetBrains/utils/kotlin-lsp`, prov
 
 Then open **Language → Language Settings…** and choose `.tools/kotlin-lsp/271.2085.0/bin/intellij-server` as the Kotlin LSP executable. The tested version is 271.2085.0.
 
+### TypeScript and JavaScript: TypeScript 7
+
+TypeScript 7.0 (July 2026) has its own language server. RAD starts it as `tsc --lsp --stdio` for `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs` and `.cjs` files.
+
+```sh
+npm install -g typescript   # 7.0 or newer; check with: tsc --version
+```
+
+A `tsc` of TypeScript 6 or older has no language server; the bar under the editor then says that it needs TypeScript 7. One server runs for the outermost folder in the project with `package.json`, `tsconfig.json` or `jsconfig.json`, so a monorepo gets one server. Without such a file, the server runs for the project folder. The tested version is 7.0.2.
+
+A file that Definition opens outside the project, such as the Rust standard library or `lib.dom.d.ts` of the TypeScript install, stays with the server that found it, so Definition and References work there too.
+
+### Rust: rust-analyzer
+
+```sh
+rustup component add rust-analyzer
+```
+
+rustup installs it per toolchain. A project with `rust-toolchain.toml` uses the rust-analyzer of that toolchain, so run the command in the project folder; for projects on stable, add `--toolchain stable`. Without the component, rustup's `rust-analyzer` stops at once, and the bar under the editor says how to install it. One server runs for the Cargo workspace, as Cargo finds it: the nearest `Cargo.toml` with a `[workspace]` table, else the nearest `Cargo.toml`. Language → Set Build Root… is for Java and Kotlin only.
+
 ### What the servers write
 
 - JDT LS state, Kotlin LSP state and its index go to RAD's cache directory, not into your projects.
+- rust-analyzer builds a project's build scripts and proc macros into RAD's cache directory, not into the project's `target/`. It does not run `cargo check` on save.
 - RAD starts JDT LS so it does not create `.project`, `.classpath` or `.settings/` in your projects, and does not rebuild `target/classes`.
 - Both servers create `<project>/.gradle/` when they import a Gradle project that was never built. This is a Gradle effect and cannot be turned off.
 
@@ -126,8 +147,10 @@ RAD writes the file with defaults when it is missing. When the file lacks a sett
 {
   "schema_version": 1,
   "language_servers": {
-    "java": { "command": "jdtls", "args": [], "java_home": null },
-    "kotlin": { "command": "kotlin-lsp", "args": [], "java_home": null }
+    "java": { "command": "jdtls", "args": [] },
+    "kotlin": { "command": "kotlin-lsp", "args": [] },
+    "typescript": { "command": "tsc", "args": [] },
+    "rust": { "command": "rust-analyzer", "args": [] }
   },
   "theme": "default-light",
   "code_font": { "family": "Menlo", "size": 13 },
@@ -201,16 +224,17 @@ Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A mis
 
 **Last commit's message.** The icon button with a clock, before Generate, puts the whole message of the last commit (HEAD) in the message box. It replaces the text, and ⌘Z brings your text back. On a branch with no commit yet it shows Git's error.
 
-Language Settings (Language menu) changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay.
+Language Settings (Language menu) shows the servers per language: Java, Kotlin, TypeScript and Rust. It changes only the commands and JDK homes in `language_servers`; `args` and the rest of the file stay. `java_home` (Java and Kotlin) is written only when it has a value.
 
 ## 5 Terminal notes
 
 - New shells start your login shell from the user database (`/opt/homebrew/bin/fish` on the test Mac) in the project folder.
 - The Terminal view starts **Terminal** (your login shell, ⌘T), **Claude**, **Codex**, **OpenCode** (`opencode`) or a command of `shell_commands` in the project folder. Claude and Codex open like folders: the arrow before them lists the 7 newest sessions started in the project folder (exactly that folder) that the agent's own resume list shows (not `claude -p` or `codex exec` runs, subagents or side chains), with their titles and ages (…more under them lists 7 more), and a click resumes one in a new session (`claude --resume <id>`, `codex resume <id>`). RAD reads them from `~/.claude/projects/` and `~/.codex/sessions/` (titles from `~/.codex/session_index.jsonl`), when a folder opens, when the selected project changes and when the Terminal view shows. OpenCode has no folder: OpenCode keeps its sessions in its own database, and RAD does not read it. Terminal → Agent → Claude, Codex and OpenCode hide or show the three buttons. A command runs as `<shell> -i -c` with your command, a new line and `exec <shell> -l`: your shell runs it with your `PATH` and aliases, so a Finder launch finds `claude` too, and when the program ends a new login shell takes over in the same session. The command is not added to the shell's history. Limit: a program that Ctrl-C stops by its signal (for example `npm run dev`) ends the session in fish, zsh and bash 5; start such programs from the Terminal button. Each button and each session shows the command's icon. In the Terminal view, ⌥1 to ⌥9 select the first nine sessions of the list. These keys do not go to the terminal program: on a US keyboard they type ¡ ™ £ ¢ ∞ § ¶ • ª, and on some other layouts [ ] { } or |. ⌘⌥← and ⌘⌥→, or ⇧⌘[ and ⇧⌘] (Terminal → Previous Session and Next Session), select the session above and below the active one; after the last comes the first. They do not go to the terminal program either. In a terminal, ⌘K clears it, and ⌘= ⌘- ⌘0 make its font bigger, smaller or as at the start. These are Ghostty's own keys, and each session keeps its own size. Shift+Enter goes to the program as Shift+Enter, as in Ghostty: in Claude it starts a new line.
 - In Browse, a justfile (named `justfile` in any letter case, or `.justfile`; not `*.just` modules) has a ▶ before each recipe line. A click starts a Terminal session named "just <recipe>" that runs `just --justfile <path> <recipe>` (the path from the project folder) and shows the Terminal view; just runs the recipe in the justfile's folder. A recipe that needs arguments runs anyway, and just prints its usage. RAD finds the recipe lines itself: a line at column 0 like `name args: deps` or `@name:` (not `x := …`, `alias`, `set`, comments, attributes, recipe bodies or multi-line strings). A justfile whose path contains `'` or `\` has no ▶, because no quoting of such a path is safe in every shell.
-- In Browse, the bar under the editor shows, on the left, the language server of a Java or Kotlin file and its state, for example "Java (JDT LS) ready". While the server starts, it shows the server's messages, such as an import's progress. When the server failed, or the project did not import (for example a Gradle build that needs credentials RAD's environment lacks), it says "failed", with Details… (the whole error in a popup, with Copy), Settings… and Restart next to it. Without the import, Go to Definition and Find References find nothing. Hover the text for the whole message. This bar is the only place for these messages, and it stays at the bottom when the list of definitions or references opens above it.
+- In Browse, the bar under the editor shows, on the left, the language server of a Java, Kotlin, TypeScript, JavaScript or Rust file and its state, for example "Java (JDT LS) ready". While the server starts, it shows the server's messages, such as an import's progress. When the server failed, or the project did not import (for example a Gradle build that needs credentials RAD's environment lacks), it says "failed", with Details… (the whole error in a popup, with Copy), Settings… and Restart next to it. Without the import, Go to Definition and Find References find nothing. Hover the text for the whole message. This bar is the only place for these messages, and it stays at the bottom when the list of definitions or references opens above it.
 - In Browse, Copy Path at the right of the bar under the editor (or ⌥⌘C, Edit → Copy Path, or Copy Path in the editor's right-click menu) copies a reference to the open file for a terminal or an AI prompt: its path from the project folder (where terminals start) with the selected lines, for example `docs/Foo.md:23-34` (one line: `docs/Foo.md:23`; no selection: the path only). A file outside the project gets its absolute path. A dependency source or a Git snapshot has no reference: the button is not there, and Copy Path is off.
-- In Browse, a Markdown file (`.md` or `.markdown`, in any letter case) has a Preview button in the top row, before Outline. Preview shows the file formatted, in place of its text; unsaved changes show too. It shows the pictures of files on disk (a path from the Markdown file's folder) and `data:` pictures, but not pictures from the web. A click on Preview again shows the text. Find in File (⌘F), edit mode (⌘E), an outline item and a search match also show the text. Browse shows a button only for a file that it works for. The Outline button and the outline are only there for a Java, Kotlin, Rust, YAML, JSON, TOML, Markdown or shell file; for other files ⌘O and View → Toggle Outline are off, and the outline comes back with the next file that has one. The Definition and References buttons, Go to Definition and Find References in the editor's right-click menu, and ⌘-click are only there for a file that has a language server (Java and Kotlin).
+- In Browse, a Markdown file (`.md` or `.markdown`, in any letter case) has a Preview button in the top row, before Outline. Preview shows the file formatted, in place of its text; unsaved changes show too. It shows the pictures of files on disk (a path from the Markdown file's folder) and `data:` pictures, but not pictures from the web. A click on Preview again shows the text. Find in File (⌘F), edit mode (⌘E), an outline item and a search match also show the text. Browse shows a button only for a file that it works for. The Outline button and the outline are only there for a Java, Kotlin, Rust, YAML, JSON, TOML, Markdown or shell file; for other files ⌘O and View → Toggle Outline are off, and the outline comes back with the next file that has one. The Definition and References buttons, Go to Definition and Find References in the editor's right-click menu, and ⌘-click are only there for a file that has a language server (Java, Kotlin, TypeScript, JavaScript and Rust).
+- The editor colors the syntax of Java, Kotlin, Rust, TypeScript, TSX, JavaScript (with JSDoc), Python, Go, Swift, C, C++, HTML, CSS and SCSS, SQL, Makefiles, diffs and patches, Astro, YAML, TOML, JSON, Markdown and shell files.
 - In Browse, ⌥1 to ⌥9 show the first nine editor tabs. In a search field these keys type as usual: on some keyboard layouts ⌥ and a digit type [ ] { } or |. ⌘⌥← and ⌘⌥→, or ⇧⌘[ and ⇧⌘] (Navigate → Previous Tab and Next Tab), show the tab before and after the active one, as in Zed; after the last tab comes the first. In the editor, ⌘← and ⌘→ still go to the start and the end of the line. ⌘L (Navigate → Go to Line…) asks for a line, or line:column, and shows it in the active tab; ⌘[ goes back. Go to File (⌘K) lists the recent files while its field is empty: the files shown in a tab since RAD started, newest first, without the active one. So ⌘K and Enter show the file before. Go to File also takes a line after the file: `file:12`, `file:12:5` or `file:23-34`, as Copy Path, compilers and stack traces write them. Paste one and press Enter to see that line; a path may also start with the project folder. ⌘B (or ⌘-click) on a declaration lists its references, as in IntelliJ. Esc in Find in Project (⌘⇧F) closes it and brings back the file tree, as its X does. The Find in Project… button, and the Definition and References buttons above the editor, show what is open, as Outline does: a click on the button of the open panel or list closes it. ⌘⇧F always shows the panel with the caret in its field, and ⌘B and ⌘U always ask again.
 - In Browse, a file opens read-only. ⌘E (Edit → Toggle Edit Mode) puts the file of the active tab in edit mode: its tab turns green, and you can change the text. ⌘E again makes the file read-only. Each tab has its own edit mode. A dot in the tab shows unsaved changes. ⌘S (File → Save) saves them. RAD also saves them when the editor loses focus: when you click outside the text, show another tab, view or project, or go to another window or app. RAD saves them before it leaves edit mode, closes the tab, the project or the window, quits, or runs a justfile recipe (▶). When RAD cannot write the file, a note says why, and the tab, project or window stays open. Go to Definition, Find References, Back, Forward and the Outline do not jump while the text has unsaved changes; save first. While a tab has unsaved changes, a change of the file on disk does not replace them; the editor header shows a warning, and the save replaces the file on disk. Git snapshots, library sources, pictures and files that are not valid UTF-8 stay read-only.
 - RAD does not change your shell files, `PATH` or terminal preferences.

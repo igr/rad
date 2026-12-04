@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 use crate::browse::document::{DocUri, file_uri};
 use crate::projects::model::ProjectId;
 use crate::projects::shared::{FsChange, Projects, ProjectsEvent};
-use build_root::{BuildRoot, build_root_for, is_build_file};
+use build_root::{BuildRoot, build_root_for, cargo_root, is_build_file, node_root};
 use position::{LineIndex, PositionEncoding};
 use settings::LanguageSettings;
 use transport::{Connection, Incoming, RpcError};
@@ -31,13 +31,24 @@ use transport::{Connection, Incoming, RpcError};
 pub enum Backend {
     Java,
     Kotlin,
+    TypeScript,
+    Rust,
 }
 
 impl Backend {
+    const ALL: [Backend; 4] = [
+        Backend::Java,
+        Backend::Kotlin,
+        Backend::TypeScript,
+        Backend::Rust,
+    ];
+
     pub fn for_uri(uri: &DocUri) -> Option<Self> {
         match uri.language() {
             "java" => Some(Backend::Java),
             "kotlin" => Some(Backend::Kotlin),
+            "typescript" | "tsx" | "javascript" => Some(Backend::TypeScript),
+            "rust" => Some(Backend::Rust),
             _ => None,
         }
     }
@@ -46,13 +57,8 @@ impl Backend {
         match self {
             Backend::Java => "Java (JDT LS)",
             Backend::Kotlin => "Kotlin LSP",
-        }
-    }
-
-    fn language_id(self) -> &'static str {
-        match self {
-            Backend::Java => "java",
-            Backend::Kotlin => "kotlin",
+            Backend::TypeScript => "TypeScript 7",
+            Backend::Rust => "rust-analyzer",
         }
     }
 
@@ -60,7 +66,65 @@ impl Backend {
         match self {
             Backend::Java => "jdtls",
             Backend::Kotlin => "kotlin-lsp",
+            Backend::TypeScript => "typescript",
+            Backend::Rust => "rust-analyzer",
         }
+    }
+
+    /// Whether the server hears about changes of this file on disk.
+    fn watches(self, path: &Path) -> bool {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or_default();
+        match self {
+            Backend::Java | Backend::Kotlin => {
+                is_build_file(path) || matches!(ext, "java" | "kt" | "kts")
+            }
+            Backend::TypeScript => {
+                matches!(
+                    ext,
+                    "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs"
+                ) || matches!(name, "package.json" | "tsconfig.json" | "jsconfig.json")
+            }
+            Backend::Rust => ext == "rs" || matches!(name, "Cargo.toml" | "Cargo.lock"),
+        }
+    }
+}
+
+/// The `languageId` that a server gets for the file. Java and Kotlin servers get their own, also
+/// for a class file they returned.
+fn language_id(backend: Backend, uri: &DocUri) -> &'static str {
+    match backend {
+        Backend::Java => "java",
+        Backend::Kotlin => "kotlin",
+        Backend::Rust => "rust",
+        Backend::TypeScript => {
+            let jsx = uri
+                .path()
+                .and_then(Path::extension)
+                .is_some_and(|e| e.eq_ignore_ascii_case("jsx"));
+            match uri.language() {
+                "tsx" => "typescriptreact",
+                "javascript" if jsx => "javascriptreact",
+                other => other,
+            }
+        }
+    }
+}
+
+/// Does a navigation target stay with the server that found it? A virtual document (a `jdt://`
+/// class) does, and so does a file outside the server's root (the Rust standard library, a
+/// `.d.ts` of the TypeScript install) when no other server takes it.
+fn stays_with_server(target: &DocUri, root: &Path) -> bool {
+    match target {
+        DocUri::Virtual(_) => true,
+        DocUri::File(path) => !path.starts_with(root),
+        DocUri::Git { .. } => false,
     }
 }
 
@@ -200,10 +264,13 @@ impl Progress {
 /// What a `textDocument/publishDiagnostics` says about the project import. For a URI that is not
 /// a Java or Kotlin source (a project folder, a build file): the URI and its first error, the
 /// whole chain that ends with the cause, or `None` when it has no error now. `None` for a source
-/// file.
-fn import_error(params: &Value) -> Option<(String, Option<String>)> {
+/// file, and for TypeScript and Rust: their errors are errors in the code.
+fn import_error(backend: Backend, params: &Value) -> Option<(String, Option<String>)> {
     let uri = params.get("uri")?.as_str()?;
-    if uri.ends_with(".java") || uri.ends_with(".kt") {
+    if !matches!(backend, Backend::Java | Backend::Kotlin)
+        || uri.ends_with(".java")
+        || uri.ends_with(".kt")
+    {
         return None;
     }
     let error = params
@@ -298,8 +365,9 @@ pub struct LanguageManager {
     /// The last revision given to a document text (see `sync_revision`).
     next_revision: u64,
     viewers: Viewers,
-    /// Which server a virtual document came from.
-    virtual_owner: HashMap<DocUri, ServerKey>,
+    /// Which server returned a navigation target that no build root takes: a virtual document or
+    /// a library file.
+    target_owner: HashMap<DocUri, ServerKey>,
     log_dir: PathBuf,
     cache_dir: PathBuf,
     /// A server start waits for the login shell environment (PATH) to be known.
@@ -352,7 +420,7 @@ impl LanguageManager {
             docs: HashMap::new(),
             next_revision: 0,
             viewers: Viewers::default(),
-            virtual_owner: HashMap::new(),
+            target_owner: HashMap::new(),
             log_dir,
             cache_dir: data_dir.join("cache"),
             env_pending: false,
@@ -433,7 +501,8 @@ impl LanguageManager {
         self.log_dir.clone()
     }
 
-    /// The server key for a document opened in `project`.
+    /// The server key for a document opened in `project`. A document that no build root takes
+    /// (a `jdt://` class, the Rust standard library) stays with the server that returned it.
     fn key_for(
         &self,
         project: Option<ProjectId>,
@@ -441,11 +510,23 @@ impl LanguageManager {
         cx: &App,
     ) -> Result<ServerKey, String> {
         let backend = Backend::for_uri(uri).ok_or("No language service for this file type")?;
-        if let DocUri::Virtual(_) = uri {
-            return self.virtual_owner.get(uri).cloned().ok_or_else(|| {
-                "This dependency source is not attached to a running language server.".into()
-            });
-        }
+        let key = match uri {
+            DocUri::Virtual(_) => Err(
+                "This dependency source is not attached to a running language server.".to_string(),
+            ),
+            _ => self.build_key_for(backend, project, uri, cx),
+        };
+        key.or_else(|e| self.target_owner.get(uri).cloned().ok_or(e))
+    }
+
+    /// The server key from the build root of a file in `project`.
+    fn build_key_for(
+        &self,
+        backend: Backend,
+        project: Option<ProjectId>,
+        uri: &DocUri,
+        cx: &App,
+    ) -> Result<ServerKey, String> {
         let path = uri
             .path()
             .ok_or("Git snapshots are not indexed by language services")?;
@@ -460,8 +541,16 @@ impl LanguageManager {
             .filter(|w| path.starts_with(w))
             .unwrap_or_else(|| project.root.clone());
         let dir = path.parent().unwrap_or(path);
-        let build = build_root_for(dir, &limit, project.build_root_override.as_deref())
-            .ok_or("No Maven or Gradle build was found for this file, so semantic navigation is unavailable. If the project belongs to a larger build, use Language → Set Build Root…")?;
+        let build = match backend {
+            Backend::Java | Backend::Kotlin => build_root_for(dir, &limit, project.build_root_override.as_deref())
+                .ok_or("No Maven or Gradle build was found for this file, so semantic navigation is unavailable. If the project belongs to a larger build, use Language → Set Build Root…")?,
+            Backend::TypeScript => node_root(dir, &limit).ok_or(
+                "The file is outside the project, so Definition and References are unavailable.",
+            )?,
+            Backend::Rust => cargo_root(dir, &limit).ok_or(
+                "No Cargo.toml was found for this file, so Definition and References are unavailable.",
+            )?,
+        };
         Ok(ServerKey { backend, build })
     }
 
@@ -471,7 +560,7 @@ impl LanguageManager {
         }
         let key = match uri {
             DocUri::File(_) => self.docs.get(uri).and_then(|d| d.key.as_ref()),
-            DocUri::Virtual(_) => self.virtual_owner.get(uri),
+            DocUri::Virtual(_) => self.target_owner.get(uri),
             DocUri::Git { .. } => None,
         };
         match key.and_then(|k| self.servers.get(k)) {
@@ -563,7 +652,7 @@ impl LanguageManager {
                     "textDocument/didOpen",
                     json!({"textDocument": {
                         "uri": lsp.as_str(),
-                        "languageId": key.backend.language_id(),
+                        "languageId": language_id(key.backend, uri),
                         "version": 1,
                         "text": &*doc.text,
                     }}),
@@ -597,6 +686,7 @@ impl LanguageManager {
             let changes: Vec<Value> = events
                 .iter()
                 .filter(|(p, _)| p.starts_with(&server.key.build.root))
+                .filter(|(p, _)| server.key.backend.watches(p))
                 .filter(|(p, _)| !server.opened.contains_key(&DocUri::File(p.to_path_buf())))
                 .map(|(_, event)| event.clone())
                 .collect();
@@ -813,7 +903,7 @@ impl LanguageManager {
                     cx.notify();
                 }
                 "textDocument/publishDiagnostics" => {
-                    if let Some((uri, error)) = import_error(&params) {
+                    if let Some((uri, error)) = import_error(key.backend, &params) {
                         match error {
                             Some(e) => server.import_errors.insert(uri, e),
                             None => server.import_errors.remove(&uri),
@@ -831,7 +921,12 @@ impl LanguageManager {
             Incoming::Request { id, method, params } => {
                 let reply = match method.as_str() {
                     "workspace/configuration" => {
-                        Ok(launch::configuration_reply(key.backend, &params))
+                        let state_dir = server.process.as_ref().map(|p| p.lock.dir.as_path());
+                        Ok(launch::configuration_reply(
+                            key.backend,
+                            state_dir.unwrap_or(Path::new("")),
+                            &params,
+                        ))
                     }
                     "client/registerCapability"
                     | "client/unregisterCapability"
@@ -927,7 +1022,7 @@ impl LanguageManager {
         for (_, s) in self.servers.drain() {
             Self::stop_server(s, true);
         }
-        self.virtual_owner.clear();
+        self.target_owner.clear();
         cx.notify();
     }
 
@@ -973,7 +1068,7 @@ impl LanguageManager {
             self.stop(&key);
         }
         // A dependency source of a stopped server must not start that server again.
-        self.virtual_owner
+        self.target_owner
             .retain(|_, k| self.servers.contains_key(k));
         self.start_pending(cx);
     }
@@ -1002,7 +1097,7 @@ impl LanguageManager {
         for key in unused {
             self.stop(&key);
         }
-        self.virtual_owner
+        self.target_owner
             .retain(|_, k| self.servers.contains_key(k));
         cx.notify();
     }
@@ -1139,9 +1234,9 @@ impl LanguageManager {
                 }
             }
             for t in &targets {
-                if let DocUri::Virtual(_) = t.uri {
+                if stays_with_server(&t.uri, &key.build.root) {
                     let _ = this.update(cx, |this, _| {
-                        this.virtual_owner.insert(t.uri.clone(), key.clone());
+                        this.target_owner.insert(t.uri.clone(), key.clone());
                     });
                 }
             }
@@ -1157,7 +1252,7 @@ impl LanguageManager {
 
     /// Fetches the text of a server-provided virtual document (for example a `jdt://` class).
     pub fn request_virtual_document(&mut self, uri: DocUri, cx: &mut Context<Self>) {
-        let Some(key) = self.virtual_owner.get(&uri).cloned() else {
+        let Some(key) = self.target_owner.get(&uri).cloned() else {
             cx.emit(LanguageEvent::VirtualDocument {
                 uri,
                 result: Err("This dependency source is no longer attached to a running language server. Navigate to it again.".into()),
@@ -1375,19 +1470,13 @@ fn server_in_use(build_root: &Path, roots: &[PathBuf], worktrees: &[PathBuf]) ->
         || worktrees.iter().any(|w| build_root.starts_with(w))
 }
 
-/// `workspace/didChangeWatchedFiles` events for the Java, Kotlin and build files in `change`.
+/// `workspace/didChangeWatchedFiles` events for the files in `change` that a server watches.
 fn watched_file_events(change: &FsChange) -> Vec<(&Path, Value)> {
     let created: HashSet<&Path> = change.created.iter().map(PathBuf::as_path).collect();
     change
         .paths
         .iter()
-        .filter(|p| {
-            is_build_file(p)
-                || matches!(
-                    p.extension().and_then(|e| e.to_str()),
-                    Some("java" | "kt" | "kts")
-                )
-        })
+        .filter(|p| Backend::ALL.iter().any(|b| b.watches(p)))
         .filter_map(|p| {
             let uri = file_uri(p)?;
             // 1 = Created, 2 = Changed, 3 = Deleted.
@@ -1549,14 +1638,20 @@ mod tests {
         // JDT LS on a Gradle build that throws: the whole chain, which ends with the cause.
         let chain = "The supplied phased action failed with an exception.\nA problem occurred evaluating root project 'p'.\nGradle properties 'x' & 'y' are not set.\n";
         assert_eq!(
-            import_error(&diagnostics("file:///w/p", json!([error(chain)]))),
+            import_error(
+                Backend::Java,
+                &diagnostics("file:///w/p", json!([error(chain)]))
+            ),
             Some(("file:///w/p".to_string(), Some(chain.trim().to_string())))
         );
         assert_eq!(
-            import_error(&diagnostics(
-                "file:///w/p/pom.xml",
-                json!([error("Missing artifact a:b:1")])
-            )),
+            import_error(
+                Backend::Java,
+                &diagnostics(
+                    "file:///w/p/pom.xml",
+                    json!([error("Missing artifact a:b:1")])
+                )
+            ),
             Some((
                 "file:///w/p/pom.xml".to_string(),
                 Some("Missing artifact a:b:1".to_string())
@@ -1564,20 +1659,20 @@ mod tests {
         );
         // No error now, or only a warning: the import error is gone.
         assert_eq!(
-            import_error(&diagnostics("file:///w/p", json!([]))),
+            import_error(Backend::Java, &diagnostics("file:///w/p", json!([]))),
             Some(("file:///w/p".to_string(), None))
         );
         assert_eq!(
-            import_error(&diagnostics(
-                "file:///w/p",
-                json!([{"severity": 2, "message": "w"}])
-            )),
+            import_error(
+                Backend::Java,
+                &diagnostics("file:///w/p", json!([{"severity": 2, "message": "w"}]))
+            ),
             Some(("file:///w/p".to_string(), None))
         );
         // Errors in sources are not about the import.
         for source in ["file:///w/p/A.java", "file:///w/p/B.kt"] {
             assert_eq!(
-                import_error(&diagnostics(source, json!([error("x")]))),
+                import_error(Backend::Java, &diagnostics(source, json!([error("x")]))),
                 None
             );
         }
@@ -1638,6 +1733,125 @@ mod tests {
                 (changed.as_path(), 2),
                 (gone.as_path(), 3)
             ]
+        );
+    }
+
+    fn file(name: &str) -> DocUri {
+        DocUri::File(PathBuf::from(format!("/p/{name}")))
+    }
+
+    #[test]
+    fn typescript_javascript_and_rust_files_have_a_server() {
+        for name in ["a.ts", "a.tsx", "a.jsx", "a.mjs"] {
+            assert_eq!(
+                Backend::for_uri(&file(name)),
+                Some(Backend::TypeScript),
+                "{name}"
+            );
+        }
+        assert_eq!(Backend::for_uri(&file("main.rs")), Some(Backend::Rust));
+        assert_eq!(Backend::for_uri(&file("a.py")), None);
+        assert_eq!(Backend::for_uri(&file("README.md")), None);
+    }
+
+    #[test]
+    fn each_file_kind_opens_with_its_language_id() {
+        for (name, id) in [
+            ("A.java", "java"),
+            ("a.kt", "kotlin"),
+            ("a.ts", "typescript"),
+            ("a.mts", "typescript"),
+            ("a.tsx", "typescriptreact"),
+            ("a.js", "javascript"),
+            ("a.cjs", "javascript"),
+            ("a.jsx", "javascriptreact"),
+            ("main.rs", "rust"),
+        ] {
+            let uri = file(name);
+            let backend = Backend::for_uri(&uri).unwrap();
+            assert_eq!(language_id(backend, &uri), id, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_class_from_the_kotlin_server_keeps_the_kotlin_language_id() {
+        let class = DocUri::Virtual("kls://library/kotlin/collections/CollectionsKt.class".into());
+        assert_eq!(language_id(Backend::Kotlin, &class), "kotlin");
+        assert_eq!(language_id(Backend::Java, &class), "java");
+    }
+
+    #[test]
+    fn errors_in_typescript_and_rust_files_are_not_import_errors() {
+        let error = |uri: &str| json!({"uri": uri, "diagnostics": [{"severity": 1, "message": "Syntax Error: expected R_PAREN"}]});
+        // rust-analyzer while the owner types `fn half( {`.
+        assert_eq!(
+            import_error(Backend::Rust, &error("file:///w/p/src/main.rs")),
+            None
+        );
+        assert_eq!(
+            import_error(Backend::Rust, &error("file:///w/p/Cargo.toml")),
+            None
+        );
+        assert_eq!(
+            import_error(Backend::TypeScript, &error("file:///w/p/a.ts")),
+            None
+        );
+    }
+
+    #[test]
+    fn library_files_stay_with_the_server_that_found_them() {
+        let root = Path::new("/w/p");
+        let class = DocUri::Virtual("jdt://contents/rt.jar/java.lang/String.class".into());
+        assert!(stays_with_server(&class, root));
+        // Definition on `Vec::new`: the standard library of the Rust toolchain.
+        let std =
+            "/Users/me/.rustup/toolchains/stable/lib/rustlib/src/rust/library/alloc/src/vec/mod.rs";
+        assert!(stays_with_server(&DocUri::File(PathBuf::from(std)), root));
+        assert!(!stays_with_server(
+            &DocUri::File(PathBuf::from("/w/p/src/main.rs")),
+            root
+        ));
+    }
+
+    #[test]
+    fn each_server_hears_about_its_own_files() {
+        let watches = |backend: Backend, path: &str| backend.watches(Path::new(path));
+        assert!(watches(Backend::Java, "/p/A.java") && watches(Backend::Java, "/p/pom.xml"));
+        for path in [
+            "/p/a.tsx",
+            "/p/package.json",
+            "/p/tsconfig.json",
+            "/p/jsconfig.json",
+        ] {
+            assert!(watches(Backend::TypeScript, path), "{path}");
+        }
+        for path in ["/p/src/main.rs", "/p/Cargo.toml", "/p/Cargo.lock"] {
+            assert!(watches(Backend::Rust, path), "{path}");
+        }
+        assert!(!watches(Backend::TypeScript, "/p/A.java"));
+        assert!(!watches(Backend::Rust, "/p/a.ts"));
+        assert!(!watches(Backend::Java, "/p/main.rs"));
+    }
+
+    #[test]
+    fn a_changed_typescript_or_rust_command_restarts_only_that_server() {
+        let keys = [
+            key(Backend::Java),
+            key(Backend::TypeScript),
+            key(Backend::Rust),
+        ];
+        let old = LanguageSettings::default();
+        let mut new = old.clone();
+        new.rust.command = "/opt/rust-analyzer".into();
+        assert_eq!(
+            servers_to_restart(&old, &new, &keys),
+            vec![key(Backend::Rust)]
+        );
+        let mut new = old.clone();
+        new.typescript.command = "/opt/tsc".into();
+        assert_eq!(
+            servers_to_restart(&old, &new, &keys),
+            vec![key(Backend::TypeScript)]
         );
     }
 

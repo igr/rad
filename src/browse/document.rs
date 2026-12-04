@@ -126,9 +126,19 @@ fn virtual_name(s: &str) -> String {
     percent_decode(last)
 }
 
+/// The language of a file name or path: by the extension, or by the whole name when it has no dot.
 pub fn language_for_name(name: &str) -> &'static str {
-    let lower = name.to_ascii_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or_default();
+    let file = name
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let Some((_, ext)) = file.rsplit_once('.') else {
+        return match file.as_str() {
+            "makefile" | "gnumakefile" => "make",
+            _ => "text",
+        };
+    };
     match ext {
         "java" | "class" => "java",
         "kt" | "kts" => "kotlin",
@@ -138,6 +148,20 @@ pub fn language_for_name(name: &str) -> &'static str {
         "json" => "json",
         "md" | "markdown" => "markdown",
         "sh" | "bash" | "zsh" => "bash",
+        "ts" | "mts" | "cts" => "typescript",
+        "tsx" => "tsx",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "py" | "pyi" => "python",
+        "go" => "go",
+        "swift" => "swift",
+        "c" | "h" => "c",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
+        "html" | "htm" => "html",
+        "css" | "scss" => "css",
+        "sql" => "sql",
+        "mk" => "make",
+        "diff" | "patch" => "diff",
+        "astro" => "astro",
         _ => "text",
     }
 }
@@ -404,6 +428,70 @@ pub fn read_blob(worktree: &Path, blob: &str) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn makefiles_have_colors_by_file_name() {
+        for path in ["/p/Makefile", "/p/src/GNUmakefile", "/p/rules.mk"] {
+            assert_eq!(
+                DocUri::File(PathBuf::from(path)).language(),
+                "make",
+                "{path}"
+            );
+        }
+        // A name without a dot has no extension: a script named `go` is not Go.
+        for path in ["/p/bin/go", "/p/ts", "/p.d/c"] {
+            assert_eq!(
+                DocUri::File(PathBuf::from(path)).language(),
+                "text",
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn more_languages_have_colors() {
+        use gpui_kit::component::highlighter::Language;
+        for (file, language) in [
+            ("a.ts", "typescript"),
+            ("a.mts", "typescript"),
+            ("a.cts", "typescript"),
+            ("a.tsx", "tsx"),
+            ("a.js", "javascript"),
+            ("a.mjs", "javascript"),
+            ("a.cjs", "javascript"),
+            ("a.jsx", "javascript"),
+            ("a.py", "python"),
+            ("a.pyi", "python"),
+            ("a.go", "go"),
+            ("a.swift", "swift"),
+            ("a.c", "c"),
+            ("a.h", "c"),
+            ("a.cpp", "cpp"),
+            ("a.cc", "cpp"),
+            ("a.cxx", "cpp"),
+            ("a.hpp", "cpp"),
+            ("a.hh", "cpp"),
+            ("a.hxx", "cpp"),
+            ("a.html", "html"),
+            ("a.htm", "html"),
+            ("a.css", "css"),
+            ("a.scss", "css"),
+            ("a.sql", "sql"),
+            ("Makefile", "make"),
+            ("makefile", "make"),
+            ("a.mk", "make"),
+            ("a.diff", "diff"),
+            ("a.patch", "diff"),
+            ("a.astro", "astro"),
+        ] {
+            assert_eq!(language_for_name(file), language, "{file}");
+            assert_eq!(
+                Language::from_str(language).name(),
+                language,
+                "no colors for {language}"
+            );
+        }
+    }
 
     #[test]
     fn base_snapshot_is_labelled() {

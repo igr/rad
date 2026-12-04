@@ -6,6 +6,9 @@ use std::path::{Path, PathBuf};
 pub enum BuildKind {
     Maven,
     Gradle,
+    /// `package.json`, `tsconfig.json` or `jsconfig.json`.
+    Node,
+    Cargo,
     /// No build file: plain sources.
     Plain,
 }
@@ -15,6 +18,8 @@ impl BuildKind {
         match self {
             BuildKind::Maven => "Maven",
             BuildKind::Gradle => "Gradle",
+            BuildKind::Node => "Node",
+            BuildKind::Cargo => "Cargo",
             BuildKind::Plain => "no build",
         }
     }
@@ -144,6 +149,49 @@ pub fn build_root_for(
     None
 }
 
+const NODE_FILES: &[&str] = &["package.json", "tsconfig.json", "jsconfig.json"];
+
+/// The root of a TypeScript server: the outermost folder from `start` up to `limit` with
+/// `package.json`, `tsconfig.json` or `jsconfig.json`, so a monorepo gets one server; else `limit`.
+/// `None` for a folder outside `limit`, such as the `lib` folder of the TypeScript install.
+pub fn node_root(start: &Path, limit: &Path) -> Option<BuildRoot> {
+    if !start.starts_with(limit) {
+        return None;
+    }
+    let (root, kind) = match ancestors_within(start, limit)
+        .filter(|d| has_any(d, NODE_FILES))
+        .last()
+    {
+        Some(dir) => (dir, BuildKind::Node),
+        None => (limit, BuildKind::Plain),
+    };
+    Some(BuildRoot {
+        root: root.to_path_buf(),
+        kind,
+    })
+}
+
+/// The root of rust-analyzer, as Cargo finds it: the nearest folder from `start` up to `limit`
+/// whose `Cargo.toml` makes a workspace; else the nearest folder with `Cargo.toml`.
+pub fn cargo_root(start: &Path, limit: &Path) -> Option<BuildRoot> {
+    let crates: Vec<&Path> = ancestors_within(start, limit)
+        .filter(|d| d.join("Cargo.toml").is_file())
+        .collect();
+    let root = crates.iter().find(|d| is_workspace(d)).or(crates.first())?;
+    Some(BuildRoot {
+        root: root.to_path_buf(),
+        kind: BuildKind::Cargo,
+    })
+}
+
+fn is_workspace(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("Cargo.toml")).is_ok_and(|text| {
+        text.lines()
+            .map(str::trim)
+            .any(|l| l == "[workspace]" || l.starts_with("[workspace."))
+    })
+}
+
 /// Files whose change requires a build re-import.
 pub fn is_build_file(path: &Path) -> bool {
     matches!(
@@ -237,5 +285,95 @@ mod tests {
         assert_eq!(build_root_for(plain.path(), plain.path(), None), None);
         assert!(is_build_file(Path::new("/x/pom.xml")));
         assert!(!is_build_file(Path::new("/x/A.java")));
+    }
+
+    #[test]
+    fn typescript_uses_the_outermost_package_folder_or_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        touch(&p.join("package.json"), "{}");
+        touch(&p.join("web/package.json"), "{}");
+        touch(&p.join("web/tsconfig.json"), "{}");
+        touch(&p.join("web/src/a.ts"), "");
+        let root = |root: &Path, kind| {
+            Some(BuildRoot {
+                root: root.to_path_buf(),
+                kind,
+            })
+        };
+        assert_eq!(node_root(&p.join("web/src"), p), root(p, BuildKind::Node));
+        let other = tempfile::tempdir().unwrap();
+        let q = other.path();
+        touch(&q.join("src/a.ts"), "");
+        assert_eq!(node_root(&q.join("src"), q), root(q, BuildKind::Plain));
+        touch(&q.join("jsconfig.json"), "{}");
+        assert_eq!(node_root(&q.join("src"), q), root(q, BuildKind::Node));
+    }
+
+    #[test]
+    fn a_typescript_file_outside_the_project_gets_no_root() {
+        // lib.dom.d.ts in the TypeScript install, reached by Definition on `console.log`.
+        let project = tempfile::tempdir().unwrap();
+        touch(&project.path().join("package.json"), "{}");
+        let install = tempfile::tempdir().unwrap();
+        touch(&install.path().join("lib/lib.dom.d.ts"), "");
+        assert_eq!(node_root(&install.path().join("lib"), project.path()), None);
+    }
+
+    #[test]
+    fn a_crate_with_its_own_workspace_inside_another_workspace_is_its_own_root() {
+        // `cargo fuzz init` writes `[workspace] members = ["."]` into fuzz/Cargo.toml.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        touch(
+            &p.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        touch(
+            &p.join("fuzz/Cargo.toml"),
+            "[package]\nname = \"a-fuzz\"\n\n[workspace]\nmembers = [\".\"]\n",
+        );
+        touch(&p.join("fuzz/fuzz_targets/t.rs"), "");
+        assert_eq!(
+            cargo_root(&p.join("fuzz/fuzz_targets"), p),
+            Some(BuildRoot {
+                root: p.join("fuzz"),
+                kind: BuildKind::Cargo,
+            })
+        );
+    }
+
+    #[test]
+    fn rust_uses_the_cargo_workspace_or_the_nearest_crate() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        touch(
+            &p.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/*\"]\n",
+        );
+        touch(&p.join("crates/a/Cargo.toml"), "[package]\nname = \"a\"\n");
+        touch(&p.join("crates/a/src/lib.rs"), "");
+        let cargo = |root: &Path| {
+            Some(BuildRoot {
+                root: root.to_path_buf(),
+                kind: BuildKind::Cargo,
+            })
+        };
+        assert_eq!(cargo_root(&p.join("crates/a/src"), p), cargo(p));
+        // A `[workspace.…]` table alone also makes a workspace.
+        touch(
+            &p.join("Cargo.toml"),
+            "[workspace.dependencies]\nserde = \"1\"\n",
+        );
+        assert_eq!(cargo_root(&p.join("crates/a/src"), p), cargo(p));
+        let other = tempfile::tempdir().unwrap();
+        let q = other.path();
+        touch(&q.join("crates/b/Cargo.toml"), "[package]\nname = \"b\"\n");
+        touch(&q.join("crates/b/src/lib.rs"), "");
+        assert_eq!(
+            cargo_root(&q.join("crates/b/src"), q),
+            cargo(&q.join("crates/b"))
+        );
+        assert_eq!(cargo_root(&q.join("docs"), q), None);
     }
 }

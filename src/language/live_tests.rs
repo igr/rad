@@ -1,6 +1,7 @@
-//! Live checks against the real JDT LS and Kotlin LSP on `tests/fixtures`.
-//! They start JVMs and take minutes, so they are ignored by default:
-//! `cargo test --bin rad live_ -- --ignored --test-threads=1`
+//! Live checks against the real JDT LS and Kotlin LSP on `tests/fixtures`, and TypeScript 7 and
+//! rust-analyzer on small projects they write. They start servers and take minutes, so they are
+//! ignored by default: `cargo test --bin rad live_ -- --ignored --test-threads=1`.
+//! `RAD_KOTLIN_LSP`, `RAD_TSC` and `RAD_RUST_ANALYZER` choose the servers' executables.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::build_root::build_root_for;
+use super::build_root::{build_root_for, cargo_root, node_root};
 use super::launch::{configuration_reply, initialize_params, jdt_settings, launch_plan};
 use super::position::{LineIndex, PositionEncoding};
 use super::process::{ServerProcess, StateLock};
@@ -27,6 +28,12 @@ fn settings() -> LanguageSettings {
     let kotlin = repo().join(".tools/kotlin-lsp/271.2085.0/bin/intellij-server");
     s.kotlin.command =
         std::env::var("RAD_KOTLIN_LSP").unwrap_or_else(|_| kotlin.display().to_string());
+    if let Ok(tsc) = std::env::var("RAD_TSC") {
+        s.typescript.command = tsc;
+    }
+    if let Ok(rust_analyzer) = std::env::var("RAD_RUST_ANALYZER") {
+        s.rust.command = rust_analyzer;
+    }
     s
 }
 
@@ -59,7 +66,11 @@ impl LiveServer {
     fn start(backend: Backend, build: &Path) -> Self {
         let key = ServerKey {
             backend,
-            build: build_root_for(build, build, None).expect("build root"),
+            build: match backend {
+                Backend::TypeScript => node_root(build, build).unwrap(),
+                Backend::Rust => cargo_root(build, build).expect("Cargo.toml"),
+                _ => build_root_for(build, build, None).expect("build root"),
+            },
         };
         let state = tempfile::tempdir().unwrap();
         let path = std::env::var("PATH").unwrap_or_default();
@@ -71,12 +82,13 @@ impl LiveServer {
         let ready = Arc::new(AtomicBool::new(false));
         let r = ready.clone();
         let c = conn.clone();
+        let state_dir = state.path().to_path_buf();
         std::thread::spawn(move || {
             while let Ok(msg) = rx.recv_blocking() {
                 match msg {
                     Incoming::Request { id, method, params } => {
                         let result = if method == "workspace/configuration" {
-                            configuration_reply(backend, &params)
+                            configuration_reply(backend, &state_dir, &params)
                         } else {
                             Value::Null
                         };
@@ -341,4 +353,50 @@ fn live_mixed_directions() {
         "JDT now resolves Kotlin declarations: update docs/compatibility.md"
     );
     assert!(super::contains_kotlin_sources(&root));
+}
+
+#[test]
+#[ignore = "starts rust-analyzer; run with --ignored"]
+fn live_rust_analyzer_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir(root.join("src")).unwrap();
+    let lib = root.join("src/lib.rs");
+    std::fs::write(
+        &lib,
+        "pub fn greet() -> u32 {\n    1\n}\n\npub fn call() -> u32 {\n    greet()\n}\n",
+    )
+    .unwrap();
+    let server = LiveServer::start(Backend::Rust, root);
+    let text = server.open(&lib, "rust");
+    let greet = server.locations("textDocument/definition", &lib, &text, "greet", 1);
+    assert_eq!(greet.len(), 1, "{greet:?}");
+    assert_eq!(covered(&greet[0]), "greet");
+    assert_eq!(greet[0].range.start.line, 0);
+}
+
+#[test]
+#[ignore = "starts TypeScript 7; run with --ignored"]
+fn live_typescript_definition() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("package.json"), "{}").unwrap();
+    std::fs::write(
+        root.join("a.ts"),
+        "export function greet() {\n  return 1;\n}\n",
+    )
+    .unwrap();
+    let b = root.join("b.ts");
+    std::fs::write(&b, "import { greet } from \"./a\";\ngreet();\n").unwrap();
+    let server = LiveServer::start(Backend::TypeScript, root);
+    let text = server.open(&b, "typescript");
+    let greet = server.locations("textDocument/definition", &b, &text, "greet", 1);
+    assert_eq!(greet.len(), 1, "{greet:?}");
+    assert_eq!(file_name(&greet[0]), "a.ts");
+    assert_eq!(covered(&greet[0]), "greet");
 }
