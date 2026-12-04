@@ -33,9 +33,9 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
-    FindReferences, GoBack, GoForward, GoToDefinition, GoToLine, NextTab, PreviousTab,
-    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog,
-    ToggleEditMode, ToggleOutline, step_index,
+    FindNext, FindPrevious, FindReferences, GoBack, GoForward, GoToDefinition, GoToLine, NextTab,
+    PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab,
+    ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -2411,9 +2411,9 @@ impl BrowseView {
                 })
                 .when(svg, |h| {
                     let (label, tooltip) = if tab.source {
-                        ("Image", "Show the picture")
+                        ("Image", "Show the picture (⇧⌘V)")
                     } else {
-                        ("Source", "Show the SVG source")
+                        ("Source", "Show the SVG source (⇧⌘V)")
                     };
                     h.child(
                         Button::new("svg-source")
@@ -2561,6 +2561,29 @@ impl BrowseView {
             }
         };
         col.into_any_element()
+    }
+
+    /// Find Next (⌘G) and Find Previous (⇧⌘G): the next or the previous match of the search in the
+    /// active tab, also while the text has the focus. A closed find bar opens with the last search.
+    fn find_again(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab_mut(cx) else {
+            return;
+        };
+        // Find searches the text, so a Markdown preview or an SVG picture shows it.
+        tab.source = true;
+        let editor = tab.editor.clone();
+        editor.update(cx, |e, cx| {
+            if !e.search_session().open {
+                e.focus(window, cx);
+                e.open_search(false, cx);
+            }
+            if forward {
+                e.next_search_match(cx);
+            } else {
+                e.previous_search_match(cx);
+            }
+        });
+        cx.notify();
     }
 
     /// Switches the active tab between its text and an SVG's picture or a Markdown preview.
@@ -3007,6 +3030,11 @@ impl Render for BrowseView {
                 .is_some_and(|e| document::has_preview(&t.uri, &e.content))
         });
         let preview = markdown && active.is_some_and(|t| !t.source);
+        let other_view = active.is_some_and(|t| {
+            self.docs
+                .get(&t.uri)
+                .is_some_and(|e| document::has_other_view(&t.uri, &e.content))
+        });
         let show_outline = has_outline
             && self
                 .projects
@@ -3108,9 +3136,9 @@ impl Render for BrowseView {
                         .when(preview, |b| b.primary())
                         .when(!preview, |b| b.ghost())
                         .tooltip(if preview {
-                            "Show the Markdown source"
+                            "Show the Markdown source (⇧⌘V)"
                         } else {
-                            "Show the formatted Markdown"
+                            "Show the formatted Markdown (⇧⌘V)"
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_source(id, cx))),
                 )
@@ -3149,6 +3177,14 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                 this.request_nav(NavKind::Definitions, window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &FindNext, window, cx| this.find_again(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &FindPrevious, window, cx| {
+                    this.find_again(false, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
                 // Find searches the text, so a Markdown preview or an SVG picture shows it.
                 if let Some(tab) = this.active_tab_mut(cx) {
@@ -3171,6 +3207,14 @@ impl Render for BrowseView {
             // the others.
             .when(has_outline, |d| {
                 d.on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
+            })
+            // The same for Toggle Preview: a Markdown preview or an SVG picture.
+            .when(other_view, |d| {
+                d.on_action(cx.listener(|this, _: &TogglePreview, _, cx| {
+                    if let Some(id) = this.selected(cx) {
+                        this.toggle_source(id, cx);
+                    }
+                }))
             })
             .on_action(
                 cx.listener(|this, _: &ToggleEditMode, window, cx| this.toggle_edit(window, cx)),

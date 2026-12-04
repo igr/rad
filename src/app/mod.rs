@@ -38,6 +38,8 @@ actions!(
         GoForward,
         QuickOpen,
         FindInFile,
+        FindNext,
+        FindPrevious,
         FindInProject,
         CloseFindInProject,
         GoToDefinition,
@@ -45,6 +47,7 @@ actions!(
         CopyReference,
         NewShell,
         ToggleOutline,
+        TogglePreview,
         ToggleEditMode,
         SaveFile,
         PreviousTab,
@@ -183,12 +186,15 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Browse-only shortcuts, so they never take keys from a focused terminal.
         KeyBinding::new("cmd-k", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-g", FindNext, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-shift-g", FindPrevious, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-b", GoToDefinition, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-u", FindReferences, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-o", ToggleOutline, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("cmd-shift-v", TogglePreview, Some(BROWSE_CONTEXT)),
         KeyBinding::new("alt-cmd-c", CopyReference, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-e", ToggleEditMode, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-s", SaveFile, Some(BROWSE_CONTEXT)),
@@ -313,6 +319,8 @@ fn menus(cx: &App) -> Vec<Menu> {
             ),
             MenuItem::separator(),
             MenuItem::action("Find in File", FindInFile),
+            MenuItem::action("Find Next", FindNext),
+            MenuItem::action("Find Previous", FindPrevious),
             MenuItem::action("Find in Project…", FindInProject),
             MenuItem::separator(),
             MenuItem::action("Toggle Edit Mode", ToggleEditMode),
@@ -326,6 +334,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Toggle Projects", ToggleProjects),
             MenuItem::action("Toggle Outline", ToggleOutline),
+            MenuItem::action("Toggle Preview", TogglePreview),
             MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
             MenuItem::action("Toggle Tree", ToggleTree),
             MenuItem::action("Toggle Origin", ToggleOrigin),
@@ -681,7 +690,7 @@ mod tests {
         // ⌘Enter in the commit message goes to the message field, which commits.
         let message = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, "Input"];
         assert!(found("cmd-enter", &message).is_none());
-        let browse: [(&'static str, &dyn Action); 10] = [
+        let browse: [(&'static str, &dyn Action); 13] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-e", &ToggleEditMode),
             ("cmd-s", &SaveFile),
@@ -692,6 +701,9 @@ mod tests {
             ("cmd-b", &GoToDefinition),
             ("cmd-u", &FindReferences),
             ("cmd-o", &ToggleOutline),
+            ("cmd-shift-v", &TogglePreview),
+            ("cmd-g", &FindNext),
+            ("cmd-shift-g", &FindPrevious),
         ];
         for (key, action) in browse {
             assert!(does(key, &editor, action), "{key} in the editor");
@@ -701,6 +713,9 @@ mod tests {
                 "{key} reaches the terminal"
             );
         }
+        // Also in the find field, where Enter and ⇧Enter do the same.
+        assert!(does("cmd-g", &search_field, &FindNext));
+        assert!(does("cmd-shift-g", &search_field, &FindPrevious));
         for old in [
             "ctrl-cmd-s",
             "cmd-shift-o",

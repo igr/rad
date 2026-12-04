@@ -322,6 +322,13 @@ pub fn has_preview(uri: &DocUri, content: &Content) -> bool {
     uri.language() == "markdown" && content.text().is_some()
 }
 
+/// Whether Toggle Preview (⇧⌘V) switches the file between its text and another view: the preview
+/// of a Markdown file or the picture of an SVG file.
+pub fn has_other_view(uri: &DocUri, content: &Content) -> bool {
+    has_preview(uri, content)
+        || (matches!(uri, DocUri::File(path) if is_svg(path)) && content.text().is_some())
+}
+
 /// The file of a picture that a Markdown file in folder `dir` shows: a path from `dir` without its
 /// `?query` or `#fragment`, an absolute path, or a `file://` URL. `None` for another URL, such as
 /// a web address or a `data:` URL.
@@ -686,6 +693,19 @@ mod tests {
         ));
         assert!(!has_preview(&DocUri::file("/p/main.rs"), &text));
         assert!(!has_preview(&DocUri::file("/p/a.svg"), &text));
+    }
+
+    #[test]
+    fn toggle_preview_switches_a_markdown_or_svg_text_only() {
+        let text = Content::Text(Arc::from("<svg/>"));
+        assert!(has_other_view(&DocUri::file("/p/Readme.md"), &text));
+        assert!(has_other_view(&DocUri::file("/p/a.svg"), &text));
+        assert!(!has_other_view(&DocUri::file("/p/main.rs"), &text));
+        let png = Content::Image {
+            size: 1,
+            modified: None,
+        };
+        assert!(!has_other_view(&DocUri::file("/p/a.png"), &png));
     }
 
     #[test]
