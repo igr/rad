@@ -1212,6 +1212,25 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - ⌘C needs no code in RAD: the kit's root copies the window's text selection, and a focused input with nothing selected passes ⌘C on to it.
 - No unit test: it is a change of the element only. Manual check #143.
 
+## Commit details: a folded long message, a stronger line to the files (2026-12-04)
+
+- The owner asked for a bolder separation between the commit details and the files, and for expand and collapse of huge messages.
+- The block now has a tint (4% of the text color over the panel color, so it works in every theme) and a 2px line under it in the border color.
+- `message_view`: a message of more than `MESSAGE_LINES + 1` (7) lines shows its first 6 lines and a "Show N more lines" button; expanded, it shows all of it and "Show less". A message of 7 lines shows whole: the button would take the line it saves. `ShownCommit.message_expanded` keeps the choice for the shown commit, so each commit starts folded.
+- The button is outside the block's scrolling part, so it stays in view under a long message. The message's selection starts again after Show more or Show less (its element id has the state).
+- Tests: `a_long_commit_message_collapses_to_its_first_lines` (failed first). Manual check #144.
+
+## Commit details: the hash above the refs, a line per ref, a close button (2026-12-04)
+
+- The owner asked for Commit Hash above Refs, each ref on its own line with a Checkout next to it where that makes sense, and × in the top right corner that closes the whole block. (Double arrows that fold the block to one line came first; the owner chose × instead.)
+- `history::checkout_badges` pairs each badge with its Checkout target, or none: HEAD, the checked-out branch, a branch of origin whose local branch of the same name comes before it on the commit, and tags while HEAD is detached at the commit. `checkout_targets` (the Tree menu) is now the targets of `checkout_badges`. The buttons next to the refs say Checkout.
+- `ShownCommit.details_closed`: × (fixed in the block's top right corner, outside the scrolling part) closes the block; a click on the same commit in the Tree opens it again, and another commit opens with its block. The content has right padding, so no text runs under ×.
+- Tests: `each_ref_has_a_checkout_only_where_it_makes_sense` (failed first). Manual check #145; #142 now expects the Checkout next to each ref.
+
+## A gap at the top of the Tree (2026-12-04)
+
+- The owner asked for a small gap at the top of Review's Tree. The Tree's list has a top padding of 6 px (`pt_1p5`); GPUI's list counts it in its content, so the gap scrolls away with the commits. Manual check #146.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

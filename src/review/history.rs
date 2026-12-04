@@ -95,30 +95,44 @@ pub enum CheckoutTarget {
     Tag(String),
 }
 
+/// The badges of a commit's ref names (as `ref_badges` gives them), each with what a Checkout
+/// next to it switches to, as `checkout_targets` says; a badge whose target an earlier badge has
+/// gets none.
+pub fn checkout_badges(refs: &str, current: Option<&str>) -> Vec<(Badge, Option<CheckoutTarget>)> {
+    let detached_here = refs.split(", ").any(|p| p == "HEAD");
+    let mut offered = Vec::new();
+    ref_badges(refs)
+        .into_iter()
+        .map(|badge| {
+            let target = match badge.kind {
+                RefKind::Head => None,
+                RefKind::Branch => Some(CheckoutTarget::Branch(badge.name.clone())),
+                RefKind::Remote => {
+                    let name = badge.name.strip_prefix("origin/").unwrap_or(&badge.name);
+                    Some(CheckoutTarget::Branch(name.to_string()))
+                }
+                RefKind::Tag if detached_here => None,
+                RefKind::Tag => Some(CheckoutTarget::Tag(badge.name.clone())),
+            };
+            let target = target.filter(|t| {
+                let checked_out =
+                    matches!(t, CheckoutTarget::Branch(name) if current == Some(name.as_str()));
+                !checked_out && !offered.contains(t)
+            });
+            offered.extend(target.clone());
+            (badge, target)
+        })
+        .collect()
+}
+
 /// What Checkout offers for a commit with these ref names: its local branches, origin's
 /// branches by name (without `origin/`, once when a local branch has the name too), then its
 /// tags. Not the checked-out branch `current`, and no tag when HEAD is detached at this commit.
 pub fn checkout_targets(refs: &str, current: Option<&str>) -> Vec<CheckoutTarget> {
-    let detached_here = refs.split(", ").any(|p| p == "HEAD");
-    let mut targets = Vec::new();
-    for badge in ref_badges(refs) {
-        let target = match badge.kind {
-            RefKind::Head => continue,
-            RefKind::Branch => CheckoutTarget::Branch(badge.name),
-            RefKind::Remote => {
-                let name = badge.name.strip_prefix("origin/").unwrap_or(&badge.name);
-                CheckoutTarget::Branch(name.to_string())
-            }
-            RefKind::Tag if detached_here => continue,
-            RefKind::Tag => CheckoutTarget::Tag(badge.name),
-        };
-        let checked_out =
-            matches!(&target, CheckoutTarget::Branch(name) if current == Some(name.as_str()));
-        if !checked_out && !targets.contains(&target) {
-            targets.push(target);
-        }
-    }
-    targets
+    checkout_badges(refs, current)
+        .into_iter()
+        .filter_map(|(_, target)| target)
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -480,6 +494,33 @@ pub(crate) mod tests {
         );
         assert_eq!(ref_badges("HEAD"), [badge("HEAD", RefKind::Head)]);
         assert!(ref_badges("").is_empty());
+    }
+
+    #[test]
+    fn each_ref_has_a_checkout_only_where_it_makes_sense() {
+        let badge = |name: &str, kind| Badge {
+            name: name.into(),
+            kind,
+        };
+        let branch = |name: &str| Some(CheckoutTarget::Branch(name.into()));
+        let refs = "HEAD -> main, feature, origin/feature, origin/main, origin/pr-1, tag: v1";
+        assert_eq!(
+            checkout_badges(refs, Some("main")),
+            [
+                (badge("HEAD", RefKind::Head), None),
+                // Checked out.
+                (badge("main", RefKind::Branch), None),
+                (badge("feature", RefKind::Branch), branch("feature")),
+                // The same Checkout as feature's.
+                (badge("origin/feature", RefKind::Remote), None),
+                (badge("origin/main", RefKind::Remote), None),
+                (badge("origin/pr-1", RefKind::Remote), branch("pr-1")),
+                (
+                    badge("v1", RefKind::Tag),
+                    Some(CheckoutTarget::Tag("v1".into()))
+                ),
+            ]
+        );
     }
 
     #[test]

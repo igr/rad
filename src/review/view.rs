@@ -77,6 +77,10 @@ struct ShownCommit {
     id: String,
     changes: Load<CommitChanges>,
     details: Load<CommitDetails>,
+    /// The commit details show the whole message, not only its first lines.
+    message_expanded: bool,
+    /// × closed the commit details; a click on the commit in the Tree opens them again.
+    details_closed: bool,
     _task: Option<Task<()>>,
 }
 
@@ -221,6 +225,24 @@ fn first_lines(text: &str, n: usize) -> String {
         out.push_str("\n…");
     }
     out
+}
+
+/// The lines of a commit message that the commit details show while it is collapsed.
+const MESSAGE_LINES: usize = 6;
+
+/// What the commit details show of a commit message, and the label of the button that expands or
+/// collapses it. A message of up to `MESSAGE_LINES + 1` lines shows whole and has no button: the
+/// button would take the line it saves.
+fn message_view(message: &str, expanded: bool) -> (String, Option<String>) {
+    let hidden = message.lines().count().saturating_sub(MESSAGE_LINES);
+    if hidden < 2 {
+        return (message.to_string(), None);
+    }
+    if expanded {
+        return (message.to_string(), Some("Show less".into()));
+    }
+    let first = message.lines().take(MESSAGE_LINES).collect::<Vec<_>>();
+    (first.join("\n"), Some(format!("Show {hidden} more lines")))
 }
 
 /// "…" when there are more, then the last `n` lines of a message. A command that fails, such as
@@ -1382,11 +1404,9 @@ impl ReviewView {
 
     /// Shows one commit's files in the list (a click in the Tree).
     fn show_commit(&mut self, worktree: PathBuf, commit: TreeCommit, cx: &mut Context<Self>) {
-        if self
-            .shown_commit
-            .as_ref()
-            .is_some_and(|c| c.id == commit.id)
-        {
+        if let Some(c) = self.shown_commit.as_mut().filter(|c| c.id == commit.id) {
+            c.details_closed = false;
+            cx.notify();
             return;
         }
         self.clear_selection(cx);
@@ -1414,6 +1434,8 @@ impl ReviewView {
             id: commit.id,
             changes: Load::Loading,
             details: Load::Loading,
+            message_expanded: false,
+            details_closed: false,
             _task: Some(task),
         });
         cx.notify();
@@ -2524,32 +2546,53 @@ impl ReviewView {
         .into_any_element()
     }
 
-    /// The block above a shown commit's files: who made it and when, its ref names with a Checkout
-    /// button for each branch and tag, its id and its whole message, which the mouse can select.
-    /// It grows up to half of the panel, then scrolls.
+    /// The block above a shown commit's files: who made it and when, its id, its ref names (one a
+    /// line, with a Checkout next to the ones that make sense) and its message, which the mouse can
+    /// select. A long message shows its first lines until Show more. × in the top right corner
+    /// closes the block until the commit is clicked in the Tree again. A tint and a thick line set
+    /// it apart from the files. It grows up to half of the panel, then scrolls.
     fn render_commit_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = self.shown_commit.as_ref()?;
+        let c = self.shown_commit.as_ref().filter(|c| !c.details_closed)?;
         let theme = cx.theme().clone();
         let colors = crate::config::colors(cx);
-        // Each commit gets its own id, so a new commit's message starts at the top.
+        // A tint of the text color over the panel works in every theme.
         let block = v_flex()
-            .id(SharedString::from(format!("commit-details-{}", c.id)))
+            .relative()
             .flex_shrink_0()
             .max_h(relative(0.5))
+            .bg(colors
+                .panel_background
+                .blend(theme.foreground.opacity(0.04)))
+            .border_b_2()
+            .border_color(theme.border);
+        // Each commit gets its own id, so a new commit's message starts at the top. The right
+        // padding keeps the text clear of ×, which does not scroll.
+        let content = v_flex()
+            .id(SharedString::from(format!("commit-details-{}", c.id)))
+            .min_h_0()
             .overflow_y_scroll()
             .p_2()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border);
+            .pr_8()
+            .gap_2();
+        let close = Button::new("details-close")
+            .xsmall()
+            .ghost()
+            .icon(Icon::new(IconName::X))
+            .tooltip("Close the commit's details")
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(c) = this.shown_commit.as_mut() {
+                    c.details_closed = true;
+                    cx.notify();
+                }
+            }));
+        let close = div().absolute().top_1().right_1().child(close);
         let d = match &c.details {
             Load::Loading => return None,
             Load::Failed(e) => {
                 let text = format!("Reading the commit's details failed: {e}");
-                return Some(
-                    block
-                        .child(Label::new(text).text_xs().text_color(theme.danger))
-                        .into_any_element(),
-                );
+                let label = Label::new(text).text_xs().text_color(theme.danger);
+                let block = block.child(content.child(label)).child(close);
+                return Some(block.into_any_element());
             }
             Load::Ready(d) => d,
         };
@@ -2577,7 +2620,6 @@ impl ReviewView {
             Some(Load::Ready(HistoryOutcome::Ready(h))) => h.refs_of(&c.id).unwrap_or(&d.refs),
             _ => &d.refs,
         };
-        let badges = history::ref_badges(refs);
         let current = self.checked_out_branch(&c.worktree);
         // All are off while a Pull, a Push or a Checkout runs; the running one says so.
         let running = self
@@ -2586,16 +2628,21 @@ impl ReviewView {
             .filter(|(_, root)| *root == c.worktree)
             .map(|(action, _)| action);
         let busy = self.remote_action.is_some();
-        let checkouts = history::checkout_targets(refs, current.as_deref())
-            .into_iter()
-            .enumerate()
-            .map(|(ix, target)| {
-                let label = checkout_label(&target);
+        let mut fields = v_flex()
+            .gap_0p5()
+            .child(field("Author", text(&d.author)))
+            .child(field("Author Date", text(&d.author_date)))
+            .child(field("Committer", text(&d.committer)))
+            .child(field("Committer Date", text(&d.committer_date)))
+            .child(field("Commit Hash", text(&d.id)));
+        let ref_lines = history::checkout_badges(refs, current.as_deref());
+        for (ix, (badge, target)) in ref_lines.into_iter().enumerate() {
+            let checkout = target.map(|target| {
                 let action = RemoteAction::Checkout(target);
                 let label = if running == Some(&action) {
-                    action.running().to_string()
+                    action.running()
                 } else {
-                    label
+                    action.label()
                 };
                 Button::new(("checkout", ix))
                     .xsmall()
@@ -2605,46 +2652,54 @@ impl ReviewView {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.run_remote(action.clone(), window, cx)
                     }))
-            })
-            .collect::<Vec<_>>();
-        let fields = v_flex()
-            .gap_0p5()
-            .child(field("Author", text(&d.author)))
-            .child(field("Author Date", text(&d.author_date)))
-            .child(field("Committer", text(&d.committer)))
-            .child(field("Committer Date", text(&d.committer_date)))
-            .when(!badges.is_empty(), |v| {
-                let refs = h_flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .children(
-                        badges
-                            .into_iter()
-                            .map(|b| ref_badge(b.name, b.kind, &theme, &colors)),
-                    )
-                    .into_any_element();
-                v.child(field("Refs", refs))
-            })
-            .when(!checkouts.is_empty(), |v| {
-                let buttons = h_flex().flex_wrap().gap_1().children(checkouts);
-                v.child(field("", buttons.into_any_element()))
-            })
-            .child(field("Commit Hash", text(&d.id)));
+            });
+            let line = h_flex()
+                .h_5()
+                .gap_2()
+                .child(ref_badge(badge.name, badge.kind, &theme, &colors).min_w_0())
+                .children(checkout);
+            let label = if ix == 0 { "Refs" } else { "" };
+            fields = fields.child(field(label, line.into_any_element()));
+        }
+        let expanded = c.message_expanded;
+        let (message, more) = message_view(&d.message, expanded);
+        // Read-only, but the mouse selects it and ⌘C copies it (the UI kit's root copies the
+        // window's text selection). Show more and Show less start a new selection.
+        let message = SelectableText::new(
+            SharedString::from(format!("commit-message-{}-{expanded}", d.id)),
+            message,
+        );
+        let more = more.map(|label| {
+            let icon = if expanded {
+                IconName::ChevronUp
+            } else {
+                IconName::ChevronDown
+            };
+            Button::new("message-toggle")
+                .xsmall()
+                .ghost()
+                .icon(Icon::new(icon))
+                .label(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(c) = this.shown_commit.as_mut() {
+                        c.message_expanded = !c.message_expanded;
+                        cx.notify();
+                    }
+                }))
+        });
         Some(
             block
-                .child(fields)
-                .child(div().h_px().flex_shrink_0().bg(theme.border))
-                // Read-only, but the mouse selects it and ⌘C copies it (the UI kit's root copies
-                // the window's text selection).
                 .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.foreground)
-                        .child(SelectableText::new(
-                            SharedString::from(format!("commit-message-{}", d.id)),
-                            d.message.clone(),
-                        )),
+                    content
+                        .child(fields)
+                        .child(div().h_px().flex_shrink_0().bg(theme.border))
+                        .child(div().text_sm().text_color(theme.foreground).child(message)),
                 )
+                // Outside the scrolling part, so it stays in view under a long message.
+                .when_some(more, |b, more| {
+                    b.child(h_flex().flex_shrink_0().px_1().pb_1().child(more))
+                })
+                .child(close)
                 .into_any_element(),
         )
     }
@@ -2838,6 +2893,8 @@ impl ReviewView {
                 .into_any_element()
         })
         .size_full()
+        // A small gap above the first commit; it scrolls with the list.
+        .pt_1p5()
         .into_any_element()
     }
 
@@ -3588,6 +3645,25 @@ mod tests {
         assert!(short.starts_with("line 1\n"), "{short}");
         assert!(short.ends_with("line 8\n…"), "{short}");
         assert_eq!(first_lines("one\ntwo", 8), "one\ntwo");
+    }
+
+    #[test]
+    fn a_long_commit_message_collapses_to_its_first_lines() {
+        let long: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        let first: Vec<String> = (1..=MESSAGE_LINES).map(|i| format!("line {i}")).collect();
+        assert_eq!(
+            message_view(&long, false),
+            (first.join("\n"), Some("Show 24 more lines".into()))
+        );
+        assert_eq!(
+            message_view(&long, true),
+            (long.clone(), Some("Show less".into()))
+        );
+        // One line more than fits shows whole: the button would take the line it saves.
+        let seven: String = (1..=MESSAGE_LINES + 1)
+            .map(|i| format!("line {i}\n"))
+            .collect();
+        assert_eq!(message_view(&seven, false), (seven.clone(), None));
     }
 
     #[test]
