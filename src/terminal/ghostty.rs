@@ -202,7 +202,7 @@ impl Terminal {
         self.surface.send_key(
             action,
             &keystroke.key,
-            keystroke.key_char.as_deref(),
+            key_text(keystroke.key_char.as_deref()),
             modifiers(keystroke.modifiers),
         );
     }
@@ -360,6 +360,12 @@ fn hsla(color: TerminalColor) -> gpui::Hsla {
     gpui::rgb(u32::from_be_bytes([0, color.r, color.g, color.b])).into()
 }
 
+/// The text a key types, without a control character such as Enter's "\n". Ghostty encodes those
+/// keys itself, as its own macOS app does, so a shell sees their modifiers, such as Shift+Enter.
+fn key_text(key_char: Option<&str>) -> Option<&str> {
+    key_char.filter(|text| text.chars().next().is_some_and(|c| !c.is_ascii_control()))
+}
+
 fn modifiers(value: gpui::Modifiers) -> Modifiers {
     let mut result = Modifiers::empty();
     if value.shift {
@@ -400,5 +406,17 @@ mod tests {
         assert!(fills([800., 600.], bounds));
         // gpui-fast rounds frames to device pixels.
         assert!(fills([800.5, 599.5], bounds));
+    }
+
+    #[test]
+    fn enter_and_tab_reach_ghostty_as_keys_not_as_text() {
+        // GPUI gives Enter the text "\n". As text, Ghostty takes the Shift of Shift+Enter as used up.
+        assert_eq!(key_text(Some("\n")), None);
+        assert_eq!(key_text(Some("\t")), None);
+        assert_eq!(key_text(Some("")), None);
+        assert_eq!(key_text(None), None);
+        assert_eq!(key_text(Some("a")), Some("a"));
+        assert_eq!(key_text(Some(" ")), Some(" "));
+        assert_eq!(key_text(Some("š")), Some("š"));
     }
 }

@@ -452,6 +452,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 132 | In Browse open `README.md` and a file named like `Readme.MD`, with a picture from the same folder, one from a subfolder (`img/a b.png` written as `img/a%20b.png`) and one from the web. Click Preview, scroll, select text, then click Preview again. Click Preview, then press ⌘F; click Preview, then click an outline item; click Preview, then press ⌘E. Switch between the light and the dark theme. Open a Java file, a Rust file, a `.txt` file and a picture, and right-click in each editor; press ⌘O on the `.txt` file and look at View. Close all tabs. Look at the bar under the editor and the Edit menu | Preview is in the top row before Outline, only for a Markdown file. It shows headings, lists, tables, code blocks and links formatted, in place of the text, with both pictures from disk; the web picture does not show. It scrolls, and its text can be selected. Preview again, ⌘F, the outline item and ⌘E show the text. The preview follows the theme. The Outline button and the outline show for the Java, Rust and Markdown files, not for the `.txt` file, the picture or no open file; there ⌘O does nothing and View → Toggle Outline is off. A Markdown file and a Rust file have no Definition and References buttons, and their right-click menu has no Go to Definition and Find References; a Java file has both. The bar's button, Edit and the right-click menu say Copy Path | Not run yet |
 
+## Shift+Enter in the terminal (added 2026-12-04)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 133 | Start Claude in the Terminal view. Type a word, press Shift+Enter, type a second word, press Enter. In a Terminal session (shell) press Tab after `cd ` and Enter after `ls`; in Claude press Shift+Tab, Esc and Backspace | Shift+Enter starts a new line in Claude's prompt, as in Ghostty; Enter sends both lines. Tab completes in the shell, Enter runs `ls`, Shift+Tab changes Claude's mode, Esc and Backspace work as before | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

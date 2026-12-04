@@ -1127,6 +1127,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - No key or menu item for Preview.
 - Tests: `a_markdown_text_has_a_preview`, `a_markdown_picture_is_a_file_from_its_folder_unless_it_is_a_url`, `a_data_url_picture_is_decoded` (each failed first: the function was missing). Tests: 345 pass. Manual check #132.
 
+## Shift+Enter in the terminal (2026-12-04)
+
+- Shift+Enter now goes to the terminal program as Shift+Enter, as in Ghostty (the owner asked for it): in Claude Code it starts a new line. Before, the program got Enter.
+- Cause: GPUI gives Enter the text "\n", and RAD gave that text to Ghostty with the key. A key with text has its Shift used up by the text, so Ghostty sent Enter. Ghostty's own macOS app never sends a control character as text. Ghostty then encodes the key with its modifiers: for example `ESC [13;2u` when the program turned on the Kitty keyboard protocol.
+- Fix: `key_text` in `src/terminal/ghostty.rs` drops a key's text when it starts with a control character. Of GPUI's keys, only Enter ("\n") and Tab ("\t") have such a text. Ghostty encodes both from the key code, so Enter still sends `\r` and Tab `\t`.
+- Tests: `enter_and_tab_reach_ghostty_as_keys_not_as_text` (it failed first: the function was missing). Tests: 346 pass. Manual check #133.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
