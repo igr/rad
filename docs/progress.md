@@ -1249,6 +1249,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner asked for the commit details' ref names as badges one after another, without the Checkout buttons. The details show `history::ref_badges` in one row that wraps; Checkout stays in the Tree's right-click menu. Manual checks #142, #144 and #151 changed.
 
+## Projects in a group indented to the group's name (2026-12-04)
+
+- In the Projects bar's full list, a project in a group starts where the group's name starts (40 px), past the group row's chevron and icon, not under the icon (24 px). `render_list_row` indents 32 px per level instead of 16. Manual check #152.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

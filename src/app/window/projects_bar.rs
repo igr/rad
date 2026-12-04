@@ -254,7 +254,8 @@ impl RadWindow {
         h_flex()
             .id(SharedString::from(format!("list-{id}")))
             .w_full()
-            .pl(px(8. + depth as f32 * 16.))
+            // In a group, the name starts where the group's name does: past its chevron and icon.
+            .pl(px(8. + depth as f32 * 32.))
             .pr_2()
             .py(px(3.))
             .gap_1()

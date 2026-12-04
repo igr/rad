@@ -485,6 +485,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 149 | Pick a branch that only origin has. Delete it on origin from another clone (`git push origin --delete <branch>`). Press ⌘R in RAD | After the fetch the line says HEAD and local branches again and the Tree shows HEAD and the local branches. No error stays on the line or in the Tree | Not run yet |
 | 150 | Pick a branch in project A, select project B, then A again. Quit RAD and open it again. Look at Review's top row and the View menu. Open the Tree in a project without `origin` | Each project keeps its own pick while RAD runs; after the restart the Tree shows HEAD and the local branches. The top row has no Origin button and View has no Toggle Origin. Without `origin` the branch list has no Origin group and the line shows no fetch error | Not run yet |
 | 151 | In the Tree click a commit that has a branch badge. Then pick an origin branch that does not have that commit | The commit's details still show its ref names | Not run yet |
+| 152 | In the Projects bar unfold a group that has projects, with a project outside any group too | Each project of the group starts where the group's name starts, right of the group's icon. A project outside any group starts at the left edge, as before | Not run yet |
 
 ## End-to-end walkthrough (M6)
 
