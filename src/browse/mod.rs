@@ -24,6 +24,7 @@ use gpui_kit::component::{
     input::{Editor, EditorState, Input, InputEvent, InputState},
     label::Label,
     resizable::{h_resizable, resizable_panel},
+    text::TextView,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -70,7 +71,8 @@ struct Tab {
     pending: Option<Reveal>,
     /// A saved scroll position, set after `pending` once the text is shown.
     pending_scroll: Option<f64>,
-    /// An SVG shows its source text instead of the picture.
+    /// The tab shows the text. When off, an SVG shows its picture and a Markdown file its
+    /// preview. A tab starts with the text, but an SVG file starts with its picture.
     source: bool,
     /// Edit mode (⌘E): the user can change the text. It is saved (⌘S, or when the editor loses
     /// focus).
@@ -544,6 +546,12 @@ impl BrowseView {
         p.tabs.get(p.active?)
     }
 
+    fn active_tab_mut(&mut self, cx: &App) -> Option<&mut Tab> {
+        let id = self.selected(cx)?;
+        let p = self.projects.get_mut(&id)?;
+        p.tabs.get_mut(p.active?)
+    }
+
     fn current_entry(&self, project: ProjectId, cx: &App) -> Option<NavEntry> {
         let p = self.projects.get(&project)?;
         let tab = p.tabs.get(p.active?)?;
@@ -628,7 +636,7 @@ impl BrowseView {
                     shown_revision: 0,
                     pending: None,
                     pending_scroll: None,
-                    source: false,
+                    source: !matches!(&uri, DocUri::File(path) if document::is_svg(path)),
                     editing: false,
                     dirty: false,
                     recipes: Vec::new(),
@@ -874,7 +882,7 @@ impl BrowseView {
         }
         if let Some(tab) = tab_of(&mut self.projects, &editor) {
             tab.editing = true;
-            // An SVG shows its text.
+            // An SVG picture or a Markdown preview shows the text.
             tab.source = true;
         }
         editor.update(cx, |e, cx| e.focus(window, cx));
@@ -1448,8 +1456,13 @@ impl BrowseView {
             return;
         };
         let editor = tab.editor.clone();
+        // The outline points into the text, so a Markdown preview shows the text.
+        if let Some(tab) = self.active_tab_mut(cx) {
+            tab.source = true;
+        }
         apply_reveal(&editor, &text, &Reveal::Bytes(range), cx);
         editor.update(cx, |e, cx| e.focus(window, cx));
+        cx.notify();
     }
 }
 
@@ -1745,6 +1758,37 @@ fn picture_view(path: &Path, focus: &FocusHandle, cx: &App) -> AnyElement {
                 ),
         )
         .into_any_element()
+}
+
+/// A Markdown file formatted (Preview) in the editor area. It takes the editor's focus, as a
+/// picture does.
+fn markdown_view(uri: &DocUri, text: Arc<str>, focus: &FocusHandle) -> AnyElement {
+    let mut view = TextView::markdown(ElementId::Name(format!("preview {uri:?}").into()), text);
+    // A picture of a file on disk loads from the file's folder. A web picture does not show:
+    // RAD has no HTTP client.
+    if let DocUri::File(path) = uri {
+        let dir = path.parent().unwrap_or(path).to_path_buf();
+        view = view.image_source(move |url| match document::local_picture(&dir, url) {
+            Some(file) => file.into(),
+            None => data_url_picture(url).map_or_else(|| url.clone().into(), ImageSource::Image),
+        });
+    }
+    div()
+        .track_focus(focus)
+        .flex_1()
+        .min_h_0()
+        .child(view.scrollable(true).size_full().px_4().py_2())
+        .into_any_element()
+}
+
+/// The picture inside a `data:` URL. RAD decodes it, because `image_source` replaces the
+/// preview's own decoding.
+fn data_url_picture(url: &str) -> Option<Arc<Image>> {
+    let data = data_url::DataUrl::process(url).ok()?;
+    let mime = data.mime_type();
+    let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
+    let (bytes, _) = data.decode_to_vec().ok()?;
+    Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
 /// Tab `number` (⌥1–⌥9), counted from 1, if that many tabs are open.
@@ -2211,7 +2255,7 @@ impl BrowseView {
         Some(copy_reference(path, root, &text, selection))
     }
 
-    /// Edit → Copy Reference (⌥⌘C): copies the reference of the active tab.
+    /// Edit → Copy Path (⌥⌘C): copies the reference of the active tab.
     fn copy_active_reference(&mut self, cx: &mut Context<Self>) {
         if let Some(reference) = self
             .selected(cx)
@@ -2266,6 +2310,10 @@ impl BrowseView {
         };
         let svg = matches!(&tab.uri, DocUri::File(path) if document::is_svg(path))
             && entry.is_some_and(|e| e.content.text().is_some());
+        let preview =
+            !tab.source && entry.is_some_and(|e| document::has_preview(&tab.uri, &e.content));
+        // Definition and References ask the file's language server.
+        let navigable = Backend::for_uri(&tab.uri).is_some();
         let picture_info = picture.as_ref().and_then(|path| {
             let resource = Resource::Path(Arc::from(path.as_path()));
             let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&resource, cx) else {
@@ -2396,7 +2444,7 @@ impl BrowseView {
                         .disabled(!can_forward)
                         .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
                 )
-                .when(picture.is_none(), |h| {
+                .when(navigable, |h| {
                     let definitions = open_results == Some(NavKind::Definitions);
                     let references = open_results == Some(NavKind::References);
                     h.child(
@@ -2426,6 +2474,11 @@ impl BrowseView {
         if let Some(path) = picture {
             return col
                 .child(picture_view(&path, &focus, cx))
+                .into_any_element();
+        }
+        if preview && let Some(text) = entry.and_then(|e| e.content.text()) {
+            return col
+                .child(markdown_view(&tab.uri, shown_text(tab, text, cx), &focus))
                 .into_any_element();
         }
         col = match message {
@@ -2458,16 +2511,21 @@ impl BrowseView {
                             } else {
                                 menu
                             };
+                            let menu = menu
+                                .menu_with_disabled(
+                                    "Copy Path",
+                                    !can_reference,
+                                    Box::new(CopyReference),
+                                )
+                                .separator();
+                            let menu = if navigable {
+                                menu.menu("Go to Definition", Box::new(GoToDefinition))
+                                    .menu("Find References", Box::new(FindReferences))
+                                    .separator()
+                            } else {
+                                menu
+                            };
                             menu.menu_with_disabled(
-                                "Copy Reference",
-                                !can_reference,
-                                Box::new(CopyReference),
-                            )
-                            .separator()
-                            .menu("Go to Definition", Box::new(GoToDefinition))
-                            .menu("Find References", Box::new(FindReferences))
-                            .separator()
-                            .menu_with_disabled(
                                 "Copy",
                                 nothing_selected,
                                 Box::new(gpui_kit::component::input::Copy),
@@ -2483,7 +2541,7 @@ impl BrowseView {
                 // up RAD goes to the definition from there, as ⌘B does.
                 let editor = div()
                     .size_full()
-                    .when(Backend::for_uri(&tab.uri).is_some(), |d| {
+                    .when(navigable, |d| {
                         d.capture_any_mouse_up(cx.listener(
                             |this, ev: &MouseUpEvent, window, cx| {
                                 this.definition_click(ev, window, cx)
@@ -2505,7 +2563,7 @@ impl BrowseView {
         col.into_any_element()
     }
 
-    /// Switches an SVG tab between the picture and its source.
+    /// Switches the active tab between its text and an SVG's picture or a Markdown preview.
     fn toggle_source(&mut self, project: ProjectId, cx: &mut Context<Self>) {
         if let Some(p) = self.projects.get_mut(&project)
             && let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix))
@@ -2516,7 +2574,7 @@ impl BrowseView {
     }
 
     /// The bar at the bottom of the editor column, also under the results panel: the language
-    /// server's state on the left, Copy Reference on the right.
+    /// server's state on the left, Copy Path on the right.
     fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
@@ -2569,7 +2627,7 @@ impl BrowseView {
                         div().flex_none().child(
                             Clipboard::new("copy-reference")
                                 .small()
-                                .label("Copy Reference")
+                                .label("Copy Path")
                                 .tooltip(format!(
                                     "Copy {reference}: the path and the selected lines, for a terminal or an AI prompt"
                                 ))
@@ -2587,7 +2645,6 @@ impl BrowseView {
             .get(&id)
             .and_then(|p| p.active.and_then(|ix| p.tabs.get(ix)));
         let entry = tab.and_then(|t| self.docs.get(&t.uri));
-        let language = tab.map(|t| t.uri.language()).unwrap_or("text");
         let mut col = v_flex()
             .size_full()
             .border_l_1()
@@ -2609,32 +2666,19 @@ impl BrowseView {
                             .text_color(cx.theme().muted_foreground),
                     ),
             );
-        let rows = match (entry, outline::supports(language)) {
-            (None, _) => {
+        // Browse shows the outline only for a file whose language has one.
+        let Some(e) = entry else {
+            return col.into_any_element();
+        };
+        let rows = match &e.outline {
+            None => {
+                let parsing = matches!(e.content, Content::Loading) || e.content.text().is_some();
+                let note = if parsing { "Parsing…" } else { "No outline" };
                 return col
-                    .child(Label::new("No file open").text_xs().px_2())
+                    .child(Label::new(note).text_xs().px_2())
                     .into_any_element();
             }
-            (Some(_), false) => {
-                return col
-                    .child(
-                        Label::new("Outline is available for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell files.")
-                            .text_xs()
-                            .px_2(),
-                    )
-                    .into_any_element();
-            }
-            (Some(e), true) => match &e.outline {
-                None => {
-                    let parsing =
-                        matches!(e.content, Content::Loading) || e.content.text().is_some();
-                    let note = if parsing { "Parsing…" } else { "No outline" };
-                    return col
-                        .child(Label::new(note).text_xs().px_2())
-                        .into_any_element();
-                }
-                Some(rows) => rows.clone(),
-            },
+            Some(rows) => rows.clone(),
         };
         if rows.is_empty() {
             col = col.child(Label::new("No declarations found.").text_xs().px_2());
@@ -2954,11 +2998,21 @@ impl Render for BrowseView {
             ui.sidebar_visible,
             ui.sidebar_width,
         );
-        let show_outline = self
-            .projects
-            .get(&id)
-            .map(|p| p.show_outline)
-            .unwrap_or(true);
+        // Outline and Preview show only for a file that has them.
+        let active = self.active_tab(cx);
+        let has_outline = active.is_some_and(|t| outline::supports(t.uri.language()));
+        let markdown = active.is_some_and(|t| {
+            self.docs
+                .get(&t.uri)
+                .is_some_and(|e| document::has_preview(&t.uri, &e.content))
+        });
+        let preview = markdown && active.is_some_and(|t| !t.source);
+        let show_outline = has_outline
+            && self
+                .projects
+                .get(&id)
+                .map(|p| p.show_outline)
+                .unwrap_or(true);
         // In a narrow window the file tree and the outline give up width, so the editor keeps
         // room.
         let mut sides = vec![(file_panel_width, 160.)];
@@ -3045,16 +3099,34 @@ impl Render for BrowseView {
                     ),
             )
             .child(div().flex_1())
-            .child(
-                Button::new("browse-outline")
-                    .xsmall()
-                    .icon(Icon::new(gpui_kit::assets::IconName::ListTree))
-                    .label("Outline")
-                    .when(show_outline, |b| b.primary())
-                    .when(!show_outline, |b| b.ghost())
-                    .tooltip("Show the file's outline (⌘O)")
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
-            );
+            .when(markdown, |row| {
+                row.child(
+                    Button::new("browse-preview")
+                        .xsmall()
+                        .icon(IconName::Eye)
+                        .label("Preview")
+                        .when(preview, |b| b.primary())
+                        .when(!preview, |b| b.ghost())
+                        .tooltip(if preview {
+                            "Show the Markdown source"
+                        } else {
+                            "Show the formatted Markdown"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_source(id, cx))),
+                )
+            })
+            .when(has_outline, |row| {
+                row.child(
+                    Button::new("browse-outline")
+                        .xsmall()
+                        .icon(Icon::new(gpui_kit::assets::IconName::ListTree))
+                        .label("Outline")
+                        .when(show_outline, |b| b.primary())
+                        .when(!show_outline, |b| b.ghost())
+                        .tooltip("Show the file's outline (⌘O)")
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
+                )
+            });
         v_flex()
             .size_full()
             .key_context(BROWSE_CONTEXT)
@@ -3067,7 +3139,7 @@ impl Render for BrowseView {
                     this.go(History::forward, window, cx)
                 }),
             )
-            // Only a tab that has a reference handles it, so Edit → Copy Reference is off on
+            // Only a tab that has a reference handles it, so Edit → Copy Path is off on
             // dependency sources and Git snapshots.
             .when(can_copy_reference, |d| {
                 d.on_action(
@@ -3078,12 +3150,15 @@ impl Render for BrowseView {
                 this.request_nav(NavKind::Definitions, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
-                if let Some(tab) = this.active_tab(cx) {
+                // Find searches the text, so a Markdown preview or an SVG picture shows it.
+                if let Some(tab) = this.active_tab_mut(cx) {
+                    tab.source = true;
                     let editor = tab.editor.clone();
                     editor.update(cx, |e, cx| {
                         e.focus(window, cx);
                         e.open_search(false, cx);
                     });
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| {
@@ -3092,7 +3167,11 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, _: &CloseFindInProject, window, cx| {
                 this.close_find_in_project(window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
+            // Only a file that has an outline handles it, so View → Toggle Outline is off for
+            // the others.
+            .when(has_outline, |d| {
+                d.on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_outline(cx)))
+            })
             .on_action(
                 cx.listener(|this, _: &ToggleEditMode, window, cx| this.toggle_edit(window, cx)),
             )
@@ -3129,9 +3208,9 @@ mod tests {
     use super::tree::{Entry, FileTree, Row};
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
-        RowIcon, caret_on_target, checker_squares, copy_reference, is_definition_click,
-        language_label, nav_reply_action, numbered_tab, released_uris, result_row_height,
-        reveals_text, saved_active, touch_recent, tree_row_icons,
+        RowIcon, caret_on_target, checker_squares, copy_reference, data_url_picture,
+        is_definition_click, language_label, nav_reply_action, numbered_tab, released_uris,
+        result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavTarget};
@@ -3457,5 +3536,14 @@ mod tests {
         // The user navigated inside the project after asking.
         assert_eq!(nav_reply_action(3, 4, true, true), NavReplyAction::Drop);
         assert_eq!(nav_reply_action(3, 4, false, false), NavReplyAction::Drop);
+    }
+
+    #[test]
+    fn a_data_url_picture_is_decoded() {
+        let picture = data_url_picture("data:image/png;base64,iVBORw0KGgo=").unwrap();
+        assert_eq!(picture.format(), gpui_kit::ImageFormat::Png);
+        assert_eq!(picture.bytes(), b"\x89PNG\r\n\x1a\n");
+        assert!(data_url_picture("data:text/plain;base64,aGk=").is_none());
+        assert!(data_url_picture("https://example.com/a.png").is_none());
     }
 }

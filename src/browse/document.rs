@@ -293,6 +293,28 @@ pub fn shows_image(uri: &DocUri, content: &Content, source: bool) -> bool {
     }
 }
 
+/// Whether Browse can show the document as formatted Markdown (Preview): a Markdown text.
+pub fn has_preview(uri: &DocUri, content: &Content) -> bool {
+    uri.language() == "markdown" && content.text().is_some()
+}
+
+/// The file of a picture that a Markdown file in folder `dir` shows: a path from `dir` without its
+/// `?query` or `#fragment`, an absolute path, or a `file://` URL. `None` for another URL, such as
+/// a web address or a `data:` URL.
+pub fn local_picture(dir: &Path, url: &str) -> Option<PathBuf> {
+    if let Some(path) = url.strip_prefix("file://") {
+        return Some(PathBuf::from(percent_decode(path)));
+    }
+    let is_url = url.split_once(':').is_some_and(|(scheme, _)| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    });
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    (!is_url && !path.is_empty()).then(|| dir.join(percent_decode(path)))
+}
+
 /// The size line of a picture: `1280 × 820 · 245 KB`.
 pub fn image_info(width: u32, height: u32, bytes: u64) -> String {
     let size = match bytes {
@@ -556,6 +578,51 @@ mod tests {
             blob: "abc".into(),
         };
         assert!(!shows_image(&snapshot, &text, false));
+    }
+
+    #[test]
+    fn a_markdown_text_has_a_preview() {
+        let text = Content::Text(Arc::from("# Title"));
+        assert!(has_preview(&DocUri::file("/p/Readme.MD"), &text));
+        assert!(has_preview(&DocUri::file("/p/notes.markdown"), &text));
+        let snapshot = DocUri::Git {
+            worktree: PathBuf::from("/p"),
+            rev: GitRev::Head,
+            path: GitPath(b"docs/a.md".to_vec()),
+            blob: "abc".into(),
+        };
+        assert!(has_preview(&snapshot, &text));
+        assert!(!has_preview(
+            &DocUri::file("/p/Readme.MD"),
+            &Content::Loading
+        ));
+        assert!(!has_preview(&DocUri::file("/p/main.rs"), &text));
+        assert!(!has_preview(&DocUri::file("/p/a.svg"), &text));
+    }
+
+    #[test]
+    fn a_markdown_picture_is_a_file_from_its_folder_unless_it_is_a_url() {
+        let dir = Path::new("/p/docs");
+        let file = |url: &str| local_picture(dir, url);
+        assert_eq!(file("shot.png"), Some(PathBuf::from("/p/docs/shot.png")));
+        assert_eq!(
+            file("./img/a%20b.png"),
+            Some(PathBuf::from("/p/docs/img/a b.png"))
+        );
+        assert_eq!(
+            file("../logo.png#gh-dark-mode-only"),
+            Some(PathBuf::from("/p/docs/../logo.png"))
+        );
+        assert_eq!(file("a.png?raw=true"), Some(PathBuf::from("/p/docs/a.png")));
+        assert_eq!(file("/abs/a.png"), Some(PathBuf::from("/abs/a.png")));
+        assert_eq!(
+            file("file:///tmp/a%20b.png"),
+            Some(PathBuf::from("/tmp/a b.png"))
+        );
+        assert_eq!(file("https://example.com/a.png"), None);
+        assert_eq!(file("HTTP://example.com/a.png"), None);
+        assert_eq!(file("data:image/png;base64,iVBORw0KGgo="), None);
+        assert_eq!(file(""), None);
     }
 
     #[test]

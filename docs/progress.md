@@ -1116,6 +1116,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Not changed: a GPUI `"shift shift"` binding (it would count Shift-clicks, allow a second between taps and replay a lone Shift to the terminal as a key press); `objc2-core-foundation`'s `CGRect` for `Rect` (one more dependency); a palette without its open animation; `cx.get_menus()`; fewer `sync_visibility` calls (the reviews disagreed, and a new terminal starts visible); Rename in a dialog again (the owner checked the inline field in #128); Review's macOS right-click menus (not in these commits).
 - Tests: 342 pass; the test of the search through nested views is gone. The owner checked it in `dist/RAD.app`: manual check #131.
 
+## Markdown Preview, Definition only with a language server, Copy Path (2026-12-04)
+
+- Browse: a Markdown file (`document::has_preview`: Markdown, and its text is loaded) has a Preview button in Browse's top row, before Outline (the owner's choice, after a first try above the editor). Preview shows the file formatted in place of the editor, with unsaved changes. It uses `TextView::markdown` of gpui-component, which `gpui-kit` already brings (GitHub Flavored Markdown, parsed by the `markdown` crate).
+- The tab's `source` flag now means "the tab shows the text". A tab starts with the text; an SVG file starts with its picture. Preview again, ⌘E, a jump into the text, ⌘F and an outline item set it. So ⌘F now also shows an SVG's text.
+- The Definition and References buttons, and Go to Definition and Find References in the editor's right-click menu, show only for a file with a language server (`Backend::for_uri`: Java and Kotlin), as ⌘-click already did.
+- The Outline button and the outline show only for a file whose language has an outline (`outline::supports`). For other files and with no file open, ⌘O and View → Toggle Outline are off, and the outline keeps the project's choice for the next file. The outline's notes "Outline is available for …" and "No file open" are gone.
+- Copy Reference is now Copy Path in the bar under the editor, in Edit and in the right-click menu. The action keeps its name, `CopyReference`. The site still says Copy Reference: change it with the next site update.
+- Pictures (the owner found them missing): `TextView` read a picture's path as a web address. For a file on disk, the preview now gets each picture from `image_source`: a path from the Markdown file's folder (without `?query` or `#fragment`), an absolute path or a `file://` URL (`document::local_picture`). A `data:` URL is decoded by RAD (`data_url_picture`, with the `data-url` crate that gpui-base already uses), because `image_source` replaces the preview's own decoding. A web picture (`https://…`) does not show: RAD's app has no HTTP client (GPUI's `NullHttpClient`).
+- No key or menu item for Preview.
+- Tests: `a_markdown_text_has_a_preview`, `a_markdown_picture_is_a_file_from_its_folder_unless_it_is_a_url`, `a_data_url_picture_is_decoded` (each failed first: the function was missing). Tests: 345 pass. Manual check #132.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

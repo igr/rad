@@ -5323,6 +5323,7 @@ version = "9.0.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "data-url",
  "futures",
  "gpui-kit",
  "gpui-libghostty",

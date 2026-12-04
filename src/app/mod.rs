@@ -304,7 +304,7 @@ fn menus(cx: &App) -> Vec<Menu> {
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
-            MenuItem::action("Copy Reference", CopyReference),
+            MenuItem::action("Copy Path", CopyReference),
             MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
             MenuItem::os_action(
                 "Select All",
