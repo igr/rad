@@ -1184,6 +1184,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - ⇧⌘P (View → Select Project…) opens the chooser's menu from anywhere, also while the terminal has focus. The UI kit's dropdown menu cannot be opened from code, so the chooser is now a `Popover` whose open state RAD holds (`project_menu`); a click and ⇧⌘P open the same menu (`open_project_menu`), and the menu gets the keyboard focus.
 - Tests: ⇧⌘P in `each_shortcut_reaches_its_action` (failed first). Opening the menu is UI only. Manual check #140.
 
+## Tab and session keys (2026-12-04)
+
+- The owner asked to keep only ⇧⌘[ ⇧⌘] for the tab and the session before and after. ⌘⌥← ⌘⌥→ are no longer RAD's keys in Browse and the Terminal view; the editor and the terminal program get them.
+- Tests: `each_shortcut_reaches_its_action` checks that RAD does not bind ⌘⌥← ⌘⌥→ (failed first).
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

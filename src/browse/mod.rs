@@ -829,7 +829,7 @@ impl BrowseView {
         }
     }
 
-    /// ⌘⌥← ⌘⌥→: shows the tab before or after the active one.
+    /// ⇧⌘[ ⇧⌘]: shows the tab before or after the active one.
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
         if let Some(ix) = self

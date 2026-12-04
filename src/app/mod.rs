@@ -107,7 +107,7 @@ pub struct SelectTab {
 }
 
 /// The item after (`forward`) or before `current` among `count` items, going round at the ends
-/// (the editor tabs and the sessions with ⌘⌥← ⌘⌥→ and ⇧⌘[ ⇧⌘]). Without a current item: the
+/// (the editor tabs and the sessions with ⇧⌘[ ⇧⌘]). Without a current item: the
 /// first going forward, the last going back.
 pub fn step_index(current: Option<usize>, count: usize, forward: bool) -> Option<usize> {
     let last = count.checked_sub(1)?;
@@ -203,15 +203,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
         KeyBinding::new("cmd-[", GoBack, browse_input),
         KeyBinding::new("cmd-]", GoForward, browse_input),
-        // The editor tab before and after, as in Zed. The editor keeps ⌘← ⌘→ (line start and end).
-        KeyBinding::new("alt-cmd-left", PreviousTab, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("alt-cmd-right", NextTab, Some(BROWSE_CONTEXT)),
+        // ⇧⌘[ ⇧⌘]: the editor tab before and after.
         KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
         // The same keys for the session before and after in the Sessions list, also while a
         // terminal has focus.
-        KeyBinding::new("alt-cmd-left", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
-        KeyBinding::new("alt-cmd-right", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-l", GoToLine, Some(BROWSE_CONTEXT)),
@@ -633,28 +629,22 @@ mod tests {
         }
         assert!(found("alt-0", &terminal).is_none());
         assert!(found("alt-0", &editor).is_none());
-        // Zed's keys for the tab before and after, and the same keys for the session before and
-        // after.
+        // ⇧⌘[ ⇧⌘]: the tab before and after, and the session before and after. RAD does not take
+        // ⌘⌥← ⌘⌥→, nor ⌘↑ ⌘↓: the editor and the terminal program keep them.
+        let not_rads = ["alt-cmd-left", "alt-cmd-right", "cmd-up", "cmd-down"];
         for names in [&editor[..], &browse_view[..], &search_field[..]] {
-            assert!(does("alt-cmd-left", names, &PreviousTab), "in {names:?}");
-            assert!(does("alt-cmd-right", names, &NextTab), "in {names:?}");
             assert!(does("cmd-{", names, &PreviousTab), "in {names:?}");
             assert!(does("cmd-}", names, &NextTab), "in {names:?}");
-            // The editor keeps ⌘↑ ⌘↓ (the start and the end of the file).
-            assert!(found("cmd-up", names).is_none(), "in {names:?}");
-            assert!(found("cmd-down", names).is_none(), "in {names:?}");
+            for key in not_rads {
+                assert!(found(key, names).is_none(), "{key} in {names:?}");
+            }
         }
         for names in [&terminal[..], &terminal_view[..]] {
-            assert!(
-                does("alt-cmd-left", names, &PreviousSession),
-                "in {names:?}"
-            );
-            assert!(does("alt-cmd-right", names, &NextSession), "in {names:?}");
             assert!(does("cmd-{", names, &PreviousSession), "in {names:?}");
             assert!(does("cmd-}", names, &NextSession), "in {names:?}");
-            // ⌘↑ ⌘↓ go to the terminal program.
-            assert!(found("cmd-up", names).is_none(), "in {names:?}");
-            assert!(found("cmd-down", names).is_none(), "in {names:?}");
+            for key in not_rads {
+                assert!(found(key, names).is_none(), "{key} in {names:?}");
+            }
         }
         for key in ["alt-cmd-left", "cmd-{", "cmd-up"] {
             assert!(found(key, &review).is_none(), "{key} in Review");
