@@ -1,5 +1,6 @@
-//! Review's Tree: Git's text graph of HEAD and the local branches, with the names of origin's
-//! branches on its commits, what Checkout offers for a commit, and one commit's files.
+//! Review's Tree: Git's text graph of HEAD and the local branches, or of one picked branch, with
+//! the names of origin's branches on its commits, what Checkout offers for a commit, and one
+//! commit's files.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -142,11 +143,14 @@ pub struct History {
     pub cut: bool,
     /// The commit that Branch commits compares against, when there is a base.
     pub base_mark: Option<String>,
+    /// What the history shows: HEAD and the local branches, or one picked branch.
+    pub pick: TreePick,
 }
 
 impl History {
-    /// The ref names of commit `id` as this history shows them. A commit that is not in it has
-    /// none (it left every branch), unless the history is cut: then it may be older (`None`).
+    /// The ref names of commit `id` as this history shows them. A commit that is not in HEAD's and
+    /// the local branches' history has none (it left every branch), unless the history is cut:
+    /// then it may be older (`None`). A picked branch's history does not know (`None`).
     pub fn refs_of(&self, id: &str) -> Option<&str> {
         let found = self
             .lines
@@ -155,7 +159,7 @@ impl History {
             .find(|c| c.id == id);
         match found {
             Some(c) => Some(&c.refs),
-            None if self.cut => None,
+            None if self.cut || self.pick != TreePick::HeadAndLocal => None,
             None => Some(""),
         }
     }
@@ -317,14 +321,50 @@ pub fn commit_details(worktree: &Path, commit: &str) -> Result<CommitDetails> {
     })
 }
 
-/// The text graph of HEAD and the local branches, newest first, at most `limit` commits. Origin's
-/// branches only name commits of this graph: a branch that only origin has adds no commits.
-pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result<HistoryOutcome> {
-    if branch::resolve(worktree, "HEAD")?.is_none() {
-        return Ok(HistoryOutcome::Note("No commits yet.".into()));
+/// What the Tree shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TreePick {
+    /// HEAD and the local branches: the picker's first row.
+    #[default]
+    HeadAndLocal,
+    /// One branch, by its full ref name: `refs/heads/main`, `refs/remotes/origin/main`.
+    Branch(String),
+}
+
+impl TreePick {
+    pub fn local(name: &str) -> Self {
+        Self::Branch(format!("refs/heads/{name}"))
     }
+
+    pub fn origin(name: &str) -> Self {
+        Self::Branch(format!("refs/remotes/origin/{name}"))
+    }
+}
+
+/// The text graph of HEAD and the local branches, or of the picked branch alone, newest first,
+/// at most `limit` commits. Origin's branches only name commits of this graph.
+pub fn load_history(
+    worktree: &Path,
+    pick: &TreePick,
+    base: Option<&str>,
+    limit: usize,
+) -> Result<HistoryOutcome> {
+    let revisions = match pick {
+        TreePick::HeadAndLocal => {
+            if branch::resolve(worktree, "HEAD")?.is_none() {
+                return Ok(HistoryOutcome::Note("No commits yet.".into()));
+            }
+            vec!["HEAD", "--branches"]
+        }
+        TreePick::Branch(name) => {
+            if branch::resolve(worktree, name)?.is_none() {
+                return Ok(HistoryOutcome::Note("The branch is gone.".into()));
+            }
+            vec![name.as_str()]
+        }
+    };
     let count = format!("-n{}", limit + 1);
-    let args = [
+    let mut args = vec![
         os("log"),
         os("--graph"),
         os("--date-order"),
@@ -340,10 +380,9 @@ pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result
         os("--decorate-refs=refs/tags/"),
         OsStr::new(&count),
         os(FORMAT),
-        os("HEAD"),
-        os("--branches"),
-        os("--"),
     ];
+    args.extend(revisions.into_iter().map(os));
+    args.push(os("--"));
     let out = git::run(worktree, &args, 16 * 1024 * 1024)?.ok()?;
     let (lines, cut) = parse_history(&String::from_utf8_lossy(&out.stdout), limit);
     let base_mark = branch::find_merge_base(worktree, base)?
@@ -353,6 +392,7 @@ pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result
         lines: lines.into(),
         cut,
         base_mark,
+        pick: pick.clone(),
     }))
 }
 
@@ -571,7 +611,8 @@ pub(crate) mod tests {
             "pull request",
         ]);
         git(&["update-ref", "refs/remotes/origin/pr-1", &pr]);
-        let HistoryOutcome::Ready(history) = load_history(&fx.join("branch"), None, 500).unwrap()
+        let HistoryOutcome::Ready(history) =
+            load_history(&fx.join("branch"), &TreePick::HeadAndLocal, None, 500).unwrap()
         else {
             panic!("no history");
         };
@@ -624,8 +665,55 @@ pub(crate) mod tests {
             "the base mark is the merge base with main"
         );
         assert!(matches!(
-            load_history(&fx.join("unborn"), None, 500).unwrap(),
+            load_history(&fx.join("unborn"), &TreePick::HeadAndLocal, None, 500).unwrap(),
             HistoryOutcome::Note(n) if n == "No commits yet."
+        ));
+    }
+
+    #[test]
+    fn a_picked_branch_shows_alone() {
+        let (_dir, fx) = make_fixture();
+        let dir = fx.join("branch");
+        let git = |args: &[&str]| git_env(&dir, args, &[]);
+        let pr = git(&[
+            "commit-tree",
+            "main^{tree}",
+            "-p",
+            "main",
+            "-m",
+            "pull request",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/pr-1", &pr]);
+        // A tag with the branch's name does not change what the Tree shows.
+        git(&["tag", "main", "main~1"]);
+        let subjects = |pick: &TreePick| -> Vec<String> {
+            let HistoryOutcome::Ready(h) = load_history(&dir, pick, None, 500).unwrap() else {
+                panic!("no history");
+            };
+            h.lines
+                .iter()
+                .filter_map(|l| l.commit.as_ref().map(|c| c.subject.clone()))
+                .collect()
+        };
+        assert_eq!(
+            subjects(&TreePick::local("main")),
+            ["main moves on", "base"]
+        );
+        assert_eq!(
+            subjects(&TreePick::origin("pr-1")),
+            ["pull request", "main moves on", "base"]
+        );
+        let mut all = subjects(&TreePick::HeadAndLocal);
+        all.sort();
+        assert_eq!(all, ["base", "feature 1", "feature 2", "main moves on"]);
+    }
+
+    #[test]
+    fn a_picked_branch_that_is_gone_says_so() {
+        let (_dir, fx) = make_fixture();
+        assert!(matches!(
+            load_history(&fx.join("branch"), &TreePick::origin("gone"), None, 500).unwrap(),
+            HistoryOutcome::Note(n) if n == "The branch is gone."
         ));
     }
 
@@ -647,12 +735,20 @@ pub(crate) mod tests {
             lines: vec![line("aaa", "HEAD -> main"), line("bbb", "")].into(),
             cut,
             base_mark: None,
+            pick: TreePick::HeadAndLocal,
         };
         assert_eq!(history(false).refs_of("aaa"), Some("HEAD -> main"));
         assert_eq!(history(false).refs_of("bbb"), Some(""));
         // A commit that left every branch has no names; in a cut history it may be older.
         assert_eq!(history(false).refs_of("ccc"), Some(""));
         assert_eq!(history(true).refs_of("ccc"), None);
+        // A picked branch shows only its own commits: one outside it may be on another branch.
+        let picked = History {
+            pick: TreePick::origin("pr-1"),
+            ..history(false)
+        };
+        assert_eq!(picked.refs_of("aaa"), Some("HEAD -> main"));
+        assert_eq!(picked.refs_of("ccc"), None);
     }
 
     /// Runs git in `dir` without the user's or the system's config, so commits never sign.

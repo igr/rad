@@ -1231,6 +1231,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner asked for a small gap at the top of Review's Tree. The Tree's list has a top padding of 6 px (`pt_1p5`); GPUI's list counts it in its content, so the gap scrolls away with the commits. Manual check #146.
 
+## Branch picker in the Tree (2026-12-04)
+
+- The owner asked for the Tree to show any branch, local or origin's, without a checkout, from a line above the Tree, and for the Origin panel to go. Spec: `docs/superpowers/specs/2026-12-04-tree-branch-picker-design.md`; plan: `docs/superpowers/plans/2026-12-04-tree-branch-picker.md`.
+- `history::TreePick` is what the Tree shows: `HeadAndLocal` (today's graph, the default) or `Branch` with a full ref name (`TreePick::local`, `TreePick::origin`), so a tag with the same name does not get in the way. `load_history` takes it; a picked branch that no longer resolves gives the note "The branch is gone.".
+- `push::BranchTip` (was `OriginBranch`), `local_branches` and `branch_lists` (`BranchLists`: local and origin's, each newest first, from one `for-each-ref` helper). Without a remote named origin, `fetch_origin` does nothing and `origin_branches` is empty.
+- Review's view: `BranchesState` replaces `OriginState` and lives while the Tree is open. Opening the Tree, selecting another project while it is open, and Refresh fetch, as the Origin panel did. `picks` keeps one pick per worktree until RAD quits; a pick that the new lists no longer have goes. The picker is the kit's searchable `Select` (first use in RAD) on a line above the graph, with "Fetching…" or the failed fetch's reason on its right. Its rows are set in `render` (`set_items` needs the window), only when the lists or the checked-out branch change, and the selection only when it differs from the pick. Nothing changes while the popup is open (the picker then gives its list's focus, not its own): `set_items` keeps the typed letters but shows every row, so the rows wait until it closes.
+- Removed: the Origin panel, its button, View → Toggle Origin (`ToggleOrigin`) and `UiState.review_origin`. A saved state with `review_origin` still loads.
+- From the final review: every picker row is two lines tall (`rems(2.5)`), because the kit's list gives all rows the height of the row it measures, and the first row has one line. `History.pick`: a commit outside a picked branch keeps the ref names its details read (`refs_of` gives `None`). The site's Review card names the picker instead of the Origin panel.
+- Tests: `a_picked_branch_shows_alone`, `a_picked_branch_that_is_gone_says_so`, `local_branches_are_newest_first_with_subject_and_age`, `branch_lists_hold_the_local_and_origins_branches`, `without_origin_nothing_is_fetched_or_listed`, `the_picker_lists_head_and_the_local_branches_then_origins`, `without_origins_branches_there_is_no_origin_group`, `a_pick_stays_only_while_its_branch_is_listed`, `a_saved_origin_panel_still_loads`, and a picked branch in `the_shown_ref_names_come_from_the_tree_as_it_is_now` (each failed first). Manual checks #147–#151; #124, #129 and #141 changed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

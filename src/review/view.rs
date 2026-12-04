@@ -19,6 +19,7 @@ use gpui_kit::component::{
     native_menu::NativeMenu,
     resizable::{h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
+    select::{SearchableVec, Select, SelectEvent, SelectGroup, SelectItem, SelectState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,14 +31,14 @@ use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
 use super::history::{
     self, CheckoutTarget, CommitChanges, CommitDetails, HISTORY_LIMIT, HistoryOutcome, RefKind,
-    TreeCommit, TreeLine,
+    TreeCommit, TreeLine, TreePick,
 };
 use super::message;
 use super::model::{Change, ChangeKind, changes};
-use super::push::{self, OriginBranch};
+use super::push::{self, BranchLists, BranchTip};
 use super::status::{BranchInfo, GitPath};
 use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
-use crate::app::{OpenInBrowse, REVIEW_CONTEXT, ToggleDiffLayout, ToggleOrigin, ToggleTree};
+use crate::app::{OpenInBrowse, REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
 use crate::config::CommitMessage;
@@ -60,9 +61,10 @@ impl<T> Load<T> {
     }
 }
 
-/// Review's Tree: the history of the shown worktree.
+/// Review's Tree: the history of the shown worktree, or of its picked branch.
 struct TreeState {
     worktree: PathBuf,
+    pick: TreePick,
     history: Load<HistoryOutcome>,
     /// A read is running; `again` asks for one more after it (a rebase or fetch changes the Git
     /// folders many times).
@@ -109,10 +111,10 @@ struct CopyCommitId {
     id: String,
 }
 
-/// Review's Origin panel: the branches of the shown worktree's origin.
-struct OriginState {
+/// The branches of the Tree's picker for the shown worktree, while the Tree is open.
+struct BranchesState {
     worktree: PathBuf,
-    branches: Load<Arc<[OriginBranch]>>,
+    lists: Load<Arc<BranchLists>>,
     /// A `git fetch` runs.
     fetching: bool,
     /// Why the last fetch failed.
@@ -121,7 +123,137 @@ struct OriginState {
     _fetch: Option<Task<()>>,
 }
 
-/// Origin and Tree menus: checks out a branch or a tag.
+/// The picker's first row, and the line's text while the picker has no rows.
+const HEAD_AND_LOCAL: &str = "HEAD and local branches";
+
+/// A row of the Tree's branch picker.
+#[derive(Clone)]
+struct PickRow {
+    pick: TreePick,
+    /// The line's text and what the search matches: `main`, `origin/main`, or the first row's text.
+    title: SharedString,
+    /// The name the row shows: without `origin/`.
+    name: SharedString,
+    subject: SharedString,
+    when: SharedString,
+    checked_out: bool,
+}
+
+impl SelectItem for PickRow {
+    type Value = TreePick;
+
+    fn title(&self) -> SharedString {
+        self.title.clone()
+    }
+
+    fn value(&self) -> &TreePick {
+        &self.pick
+    }
+
+    /// Two lines: the name and the age, then the subject. Every row is two lines tall, the first
+    /// row too: the kit's list gives all rows the height of one.
+    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.theme();
+        let colors = crate::config::colors(cx);
+        let muted = theme.muted_foreground;
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .h(rems(2.5))
+            .justify_center()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Label::new(self.name.clone())
+                            .text_sm()
+                            .min_w_0()
+                            .truncate()
+                            .when(self.checked_out, |l| {
+                                l.px_1()
+                                    .rounded(theme.radius)
+                                    .bg(colors.branch_badge)
+                                    .text_color(colors.branch_badge_foreground)
+                            }),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Label::new(self.when.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .flex_none(),
+                    ),
+            )
+            .when(!self.subject.is_empty(), |v| {
+                v.child(
+                    Label::new(self.subject.clone())
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate(),
+                )
+            })
+    }
+}
+
+type Picker = SelectState<SearchableVec<SelectGroup<PickRow>>>;
+
+/// The picker's rows: the Local group starts with HEAD and the local branches, then come the
+/// local branches; origin's branches follow in their own group. The first row is in the Local
+/// group because the kit draws a header for every group, also for one without a title.
+fn picker_groups(
+    local: &[BranchTip],
+    origin: &[BranchTip],
+    checked_out: Option<&str>,
+) -> Vec<SelectGroup<PickRow>> {
+    let row = |pick, title: String, tip: &BranchTip, checked_out| PickRow {
+        pick,
+        title: title.into(),
+        name: tip.name.clone().into(),
+        subject: tip.subject.clone().into(),
+        when: tip.when.clone().into(),
+        checked_out,
+    };
+    let first = PickRow {
+        pick: TreePick::HeadAndLocal,
+        title: HEAD_AND_LOCAL.into(),
+        name: HEAD_AND_LOCAL.into(),
+        subject: SharedString::default(),
+        when: SharedString::default(),
+        checked_out: false,
+    };
+    let local = local.iter().map(|t| {
+        let checked_out = checked_out == Some(t.name.as_str());
+        row(TreePick::local(&t.name), t.name.clone(), t, checked_out)
+    });
+    let mut groups = vec![SelectGroup::new("Local").item(first).items(local)];
+    if !origin.is_empty() {
+        let origin = origin.iter().map(|t| {
+            row(
+                TreePick::origin(&t.name),
+                format!("origin/{}", t.name),
+                t,
+                false,
+            )
+        });
+        groups.push(SelectGroup::new("Origin").items(origin));
+    }
+    groups
+}
+
+/// Whether the picker still lists `pick`: a branch that a fetch removed is no longer listed.
+fn listed(pick: &TreePick, lists: &BranchLists) -> bool {
+    *pick == TreePick::HeadAndLocal
+        || lists
+            .local
+            .iter()
+            .any(|t| TreePick::local(&t.name) == *pick)
+        || lists
+            .origin
+            .iter()
+            .any(|t| TreePick::origin(&t.name) == *pick)
+}
+
+/// The Tree's menu and the commit details: check out a branch or a tag.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
 struct CheckoutRef {
@@ -552,8 +684,8 @@ enum Preview {
     Failed(String),
 }
 
-/// Review's actions on the remote: the bottom row's, and Checkout of the Origin panel, the Tree
-/// and the commit details. One runs at a time.
+/// Review's actions on the remote: the bottom row's, and Checkout of the Tree and the commit
+/// details. One runs at a time.
 #[derive(Clone, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
@@ -641,8 +773,17 @@ pub struct ReviewView {
     tree_list: ListState,
     /// The commit the list shows instead of the mode's rows.
     shown_commit: Option<ShownCommit>,
-    /// The Origin panel, while it is open.
-    origin: Option<OriginState>,
+    /// The branches of the Tree's picker, while the Tree is open.
+    branches: Option<BranchesState>,
+    /// What the Tree shows per worktree, until RAD quits; a worktree without one shows HEAD and
+    /// the local branches.
+    picks: HashMap<PathBuf, TreePick>,
+    /// The Tree's branch picker.
+    picker: Entity<Picker>,
+    /// The picker's own focus. While its popup is open, the picker gives its list's focus.
+    picker_focus: FocusHandle,
+    /// The lists and the checked-out branch that the picker's rows were built from.
+    picker_built: Option<(Arc<BranchLists>, Option<String>)>,
     /// The Pull, Push, Force Push or Checkout that runs, and its worktree.
     remote_action: Option<(RemoteAction, PathBuf)>,
     _remote_task: Option<Task<()>>,
@@ -664,10 +805,23 @@ impl ReviewView {
                 DiffMode::Unified
             })
         });
+        let picker: Entity<Picker> = cx.new(|cx| {
+            SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true)
+        });
+        let picker_focus = picker.read(cx).focus_handle(cx);
         let subs = vec![
             cx.subscribe_in(&session, window, |this, _, ev: &SessionEvent, _, cx| {
                 this.on_session_event(ev, cx)
             }),
+            cx.subscribe(
+                &picker,
+                |this, _, ev: &SelectEvent<SearchableVec<SelectGroup<PickRow>>>, cx| {
+                    if let SelectEvent::Confirm(Some(pick)) = ev {
+                        this.pick_tree(pick.clone(), cx);
+                    }
+                },
+            ),
+            cx.subscribe(&picker, |_, _, _: &DismissEvent, cx| cx.notify()),
             cx.subscribe(&diff, |this, _, ev: &DiffEvent, cx| match ev {
                 DiffEvent::SelectionChanged(range) => {
                     this.picked = range.clone();
@@ -706,7 +860,11 @@ impl ReviewView {
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
-            origin: None,
+            branches: None,
+            picks: HashMap::new(),
+            picker,
+            picker_focus,
+            picker_built: None,
             remote_action: None,
             _remote_task: None,
             _subscriptions: subs,
@@ -738,7 +896,7 @@ impl ReviewView {
                     .map(|w| w.info.root.clone())
                     .collect();
                 // A commit, a checkout or a fetch changes the Git folders: read the Tree or
-                // origin's branches again.
+                // the picker's branches again.
                 let git_changed = |worktree: &PathBuf| {
                     self.worktrees.iter().any(|w| {
                         w.info.root == *worktree
@@ -747,18 +905,18 @@ impl ReviewView {
                     })
                 };
                 let tree_changed = self.tree.as_ref().is_some_and(|t| git_changed(&t.worktree));
-                let origin_changed = self
-                    .origin
+                let branches_changed = self
+                    .branches
                     .as_ref()
-                    .is_some_and(|o| git_changed(&o.worktree));
+                    .is_some_and(|b| git_changed(&b.worktree));
                 for root in touched {
                     self.refresh(&root, cx);
                 }
                 if tree_changed {
                     self.load_tree(cx);
                 }
-                if origin_changed {
-                    self.load_origin(cx);
+                if branches_changed {
+                    self.load_branches(cx);
                 }
             }
             SessionEvent::RefreshRequested { manual } => {
@@ -778,7 +936,7 @@ impl ReviewView {
                     self.clear_selection(cx);
                 }
                 self.sync_tree(cx);
-                self.sync_origin(cx);
+                self.sync_branches(cx);
                 cx.notify();
             }
             SessionEvent::BaseChanged(worktree) => self.base_changed(worktree, cx),
@@ -835,7 +993,7 @@ impl ReviewView {
             self.refresh(&root, cx);
         }
         self.sync_tree(cx);
-        self.sync_origin(cx);
+        self.sync_branches(cx);
         cx.notify();
     }
 
@@ -847,8 +1005,8 @@ impl ReviewView {
         if self.tree.is_some() {
             self.load_tree(cx);
         }
-        if self.origin.is_some() {
-            self.load_origin(cx);
+        if self.branches.is_some() {
+            self.load_branches(cx);
         }
     }
 
@@ -1216,45 +1374,34 @@ impl ReviewView {
             })
     }
 
-    /// Opens or closes the Tree; opening it closes the Origin panel.
+    /// Opens or closes the Tree. Closing it goes back to the mode's list; opening it reads the
+    /// picker's branches and fetches.
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
         self.session
             .update(cx, |s, cx| s.update_ui(cx, |ui| ui.toggle_review_tree()));
-        self.panel_toggled(cx);
-    }
-
-    /// Opens or closes the Origin panel; opening it closes the Tree.
-    fn toggle_origin(&mut self, cx: &mut Context<Self>) {
-        self.session
-            .update(cx, |s, cx| s.update_ui(cx, |ui| ui.toggle_review_origin()));
-        self.panel_toggled(cx);
-    }
-
-    /// Shows the right panel that is now open. Closing the Tree goes back to the mode's list;
-    /// opening the Origin panel fetches.
-    fn panel_toggled(&mut self, cx: &mut Context<Self>) {
         if !self.session.read(cx).ui(cx).review_tree {
             self.leave_commit(cx);
         }
         self.load_tree(cx);
-        self.load_origin(cx);
+        self.load_branches(cx);
         self.fetch_origin(cx);
         cx.notify();
     }
 
-    /// Reads origin's branches of the shown worktree, as the last fetch saw them, while the
-    /// Origin panel is open. The old list of the same worktree stays on screen meanwhile.
-    fn load_origin(&mut self, cx: &mut Context<Self>) {
-        let open = self.session.read(cx).ui(cx).review_origin;
+    /// Reads the local and origin's branches of the shown worktree, as the last fetch saw them,
+    /// while the Tree is open. The old lists of the same worktree stay meanwhile. A pick that the
+    /// new lists no longer have goes, and the Tree shows HEAD and the local branches again.
+    fn load_branches(&mut self, cx: &mut Context<Self>) {
+        let open = self.session.read(cx).ui(cx).review_tree;
         let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
-            self.origin = None;
+            self.branches = None;
             return;
         };
-        let mut origin = match self.origin.take() {
-            Some(o) if o.worktree == root => o,
-            _ => OriginState {
+        let mut branches = match self.branches.take() {
+            Some(b) if b.worktree == root => b,
+            _ => BranchesState {
                 worktree: root.clone(),
-                branches: Load::Loading,
+                lists: Load::Loading,
                 fetching: false,
                 fetch_error: None,
                 _read: None,
@@ -1262,42 +1409,51 @@ impl ReviewView {
             },
         };
         let r = root.clone();
-        origin._read = Some(
+        branches._read = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let read = cx
-                    .background_spawn(async move { push::origin_branches(&r) })
+                    .background_spawn(async move { push::branch_lists(&r) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(o) = this.origin.as_mut().filter(|o| o.worktree == root) {
-                        o.branches = Load::from_result(read.map(Arc::from));
-                        cx.notify();
+                    let Some(b) = this.branches.as_mut().filter(|b| b.worktree == root) else {
+                        return;
+                    };
+                    b.lists = Load::from_result(read.map(Arc::new));
+                    let gone = match (&b.lists, this.picks.get(&root)) {
+                        (Load::Ready(lists), Some(pick)) => !listed(pick, lists),
+                        _ => false,
+                    };
+                    if gone {
+                        this.picks.remove(&root);
+                        this.load_tree(cx);
                     }
+                    cx.notify();
                 });
             }),
         );
-        self.origin = Some(origin);
+        self.branches = Some(branches);
         cx.notify();
     }
 
-    /// Fetches origin's branches for the Origin panel in the background, then reads them again.
-    /// A failed fetch keeps the list and says why.
+    /// Fetches origin's branches for the Tree's picker in the background, then reads the lists
+    /// again. A failed fetch keeps the lists and says why.
     fn fetch_origin(&mut self, cx: &mut Context<Self>) {
-        let Some(origin) = self.origin.as_mut().filter(|o| !o.fetching) else {
+        let Some(branches) = self.branches.as_mut().filter(|b| !b.fetching) else {
             return;
         };
-        origin.fetching = true;
-        let root = origin.worktree.clone();
+        branches.fetching = true;
+        let root = branches.worktree.clone();
         let r = root.clone();
-        origin._fetch = Some(
+        branches._fetch = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let fetched = cx
                     .background_spawn(async move { push::fetch_origin(&r) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    if let Some(o) = this.origin.as_mut().filter(|o| o.worktree == root) {
-                        o.fetching = false;
-                        o.fetch_error = fetched.err().map(|e| format!("{e:#}"));
-                        this.load_origin(cx);
+                    if let Some(b) = this.branches.as_mut().filter(|b| b.worktree == root) {
+                        b.fetching = false;
+                        b.fetch_error = fetched.err().map(|e| format!("{e:#}"));
+                        this.load_branches(cx);
                     }
                 });
             }),
@@ -1305,30 +1461,32 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The Origin panel follows the shown worktree: another worktree's branches are read and
+    /// The picker's branches follow the shown worktree: another worktree's branches are read and
     /// fetched.
-    fn sync_origin(&mut self, cx: &mut Context<Self>) {
-        let open = self.session.read(cx).ui(cx).review_origin;
+    fn sync_branches(&mut self, cx: &mut Context<Self>) {
+        let open = self.session.read(cx).ui(cx).review_tree;
         let shown = self.shown_worktree(cx);
-        let current = self.origin.as_ref().map(|o| &o.worktree);
-        if (open && current != shown.as_ref()) || (!open && self.origin.is_some()) {
-            self.load_origin(cx);
+        let current = self.branches.as_ref().map(|b| &b.worktree);
+        if (open && current != shown.as_ref()) || (!open && self.branches.is_some()) {
+            self.load_branches(cx);
             self.fetch_origin(cx);
         }
     }
 
-    /// Reads the history of the shown worktree while the Tree is open. The old tree of the same
-    /// worktree stays on screen until the new one is read.
+    /// Reads the history of the shown worktree, or of its picked branch, while the Tree is open.
+    /// The old graph of the same worktree and pick stays on screen until the new one is read; a
+    /// new pick starts at the top.
     fn load_tree(&mut self, cx: &mut Context<Self>) {
         let open = self.session.read(cx).ui(cx).review_tree;
         let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
             self.tree = None;
             return;
         };
+        let pick = self.tree_pick(&root);
         if let Some(t) = self
             .tree
             .as_mut()
-            .filter(|t| t.worktree == root && t.reading)
+            .filter(|t| t.worktree == root && t.pick == pick && t.reading)
         {
             t.again = true;
             return;
@@ -1341,21 +1499,26 @@ impl ReviewView {
             .get(&root)
             .cloned();
         let history = match self.tree.take() {
-            Some(t) if t.worktree == root => t.history,
+            Some(t) if t.worktree == root && t.pick == pick => t.history,
             _ => {
                 self.tree_list.reset(0);
                 Load::Loading
             }
         };
         let (r, w) = (root.clone(), root.clone());
+        let (p, shown) = (pick.clone(), pick.clone());
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let read = cx
                 .background_spawn(async move {
-                    history::load_history(&r, base.as_deref(), HISTORY_LIMIT)
+                    history::load_history(&r, &p, base.as_deref(), HISTORY_LIMIT)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(t) = this.tree.as_mut().filter(|t| t.worktree == w) {
+                if let Some(t) = this
+                    .tree
+                    .as_mut()
+                    .filter(|t| t.worktree == w && t.pick == shown)
+                {
                     t.history = match read {
                         Ok(outcome) => Load::Ready(outcome),
                         Err(e) => Load::Failed(format!("{e:#}")),
@@ -1377,12 +1540,31 @@ impl ReviewView {
         });
         self.tree = Some(TreeState {
             worktree: root,
+            pick,
             history,
             reading: true,
             again: false,
             _task: Some(task),
         });
         cx.notify();
+    }
+
+    /// What the Tree shows for `worktree`: its pick, or HEAD and the local branches.
+    fn tree_pick(&self, worktree: &Path) -> TreePick {
+        self.picks.get(worktree).cloned().unwrap_or_default()
+    }
+
+    /// Shows the picked branch in the Tree, or HEAD and the local branches.
+    fn pick_tree(&mut self, pick: TreePick, cx: &mut Context<Self>) {
+        let Some(root) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+            return;
+        };
+        if pick == TreePick::HeadAndLocal {
+            self.picks.remove(&root);
+        } else {
+            self.picks.insert(root, pick);
+        }
+        self.load_tree(cx);
     }
 
     /// The tree follows the shown worktree; a shown commit of another worktree goes away.
@@ -2704,10 +2886,110 @@ impl ReviewView {
         )
     }
 
-    /// The Tree: Git's text graph of the shown worktree, a commit on two lines (author, ref names
-    /// and date; short id and subject). A click shows a commit's files; a right-click offers
+    /// The Tree: the picker's line, then the graph of what it picked.
+    fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(worktree) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+            return self.render_graph(cx);
+        };
+        self.sync_picker(&worktree, window, cx);
+        v_flex()
+            .size_full()
+            .child(self.render_picker_line(cx))
+            .child(div().flex_1().min_h_0().child(self.render_graph(cx)))
+            .into_any_element()
+    }
+
+    /// Gives the picker the rows of the shown worktree's branches and selects the Tree's pick.
+    /// It runs here because the picker's rows need the window. Nothing changes while the popup is
+    /// open: new rows would show every branch under what was typed. They come when it closes. The
+    /// rows are built again only when the lists or the checked-out branch changed, and the
+    /// selection is set only when it is not the pick.
+    fn sync_picker(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.read(cx).focus_handle(cx) != self.picker_focus {
+            return;
+        }
+        let Some(lists) = self
+            .branches
+            .as_ref()
+            .filter(|b| b.worktree == worktree)
+            .and_then(|b| match &b.lists {
+                Load::Ready(lists) => Some(lists.clone()),
+                _ => None,
+            })
+        else {
+            return;
+        };
+        let current = self.checked_out_branch(worktree);
+        let built = self
+            .picker_built
+            .as_ref()
+            .is_some_and(|(l, c)| Arc::ptr_eq(l, &lists) && *c == current);
+        if !built {
+            let groups = picker_groups(&lists.local, &lists.origin, current.as_deref());
+            self.picker.update(cx, |p, cx| {
+                p.set_items(SearchableVec::new(groups), window, cx)
+            });
+            self.picker_built = Some((lists.clone(), current));
+        }
+        let pick = self.tree_pick(worktree);
+        if self.picker.read(cx).selected_value() != Some(&pick) && listed(&pick, &lists) {
+            self.picker
+                .update(cx, |p, cx| p.set_selected_value(&pick, window, cx));
+        }
+    }
+
+    /// The line above the graph: the branch picker, then "Fetching…" or why the last fetch
+    /// failed.
+    fn render_picker_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let status = self.branches.as_ref().and_then(|b| {
+            if b.fetching {
+                let fetching = Label::new("Fetching…")
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .flex_none();
+                return Some(fetching.into_any_element());
+            }
+            let error = SharedString::from(format!("Fetch failed: {}", b.fetch_error.as_ref()?));
+            Some(
+                div()
+                    .id("tree-fetch-error")
+                    .min_w_0()
+                    .max_w(relative(0.5))
+                    .text_xs()
+                    .text_color(theme.warning)
+                    .truncate()
+                    .child(error.clone())
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(error.clone()).build(window, cx)
+                    })
+                    .into_any_element(),
+            )
+        });
+        h_flex()
+            .flex_none()
+            .w_full()
+            .px_1()
+            .py_0p5()
+            .gap_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().min_w_0().child(
+                    Select::new(&self.picker)
+                        .appearance(false)
+                        .xsmall()
+                        .placeholder(HEAD_AND_LOCAL)
+                        .w_full(),
+                ),
+            )
+            .children(status)
+    }
+
+    /// Git's text graph of what the Tree shows, a commit on two lines (author, ref names and
+    /// date; short id and subject). A click shows a commit's files; a right-click offers
     /// Checkout of its branches and tags, Use as Base and Copy Commit Id.
-    fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_graph(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let colors = crate::config::colors(cx);
         let note = |text: String| {
@@ -2898,131 +3180,6 @@ impl ReviewView {
         .into_any_element()
     }
 
-    /// The Origin panel: origin's branches from the last fetch, each with its last commit's age
-    /// and subject. The checked-out branch has the branch badge's colors; a right-click offers
-    /// Checkout.
-    fn render_origin(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let colors = crate::config::colors(cx);
-        let note = |text: String, color: Hsla| {
-            div()
-                .p_2()
-                .child(Label::new(text).text_xs().text_color(color))
-        };
-        let Some(origin) = &self.origin else {
-            let text = "The selected project is not in a Git worktree.";
-            return note(text.into(), theme.muted_foreground).into_any_element();
-        };
-        let branches = match &origin.branches {
-            Load::Loading => {
-                return note("Loading…".into(), theme.muted_foreground).into_any_element();
-            }
-            Load::Failed(e) => return note(e.clone(), theme.muted_foreground).into_any_element(),
-            Load::Ready(branches) => branches.clone(),
-        };
-        let status = if origin.fetching {
-            Some(note("Fetching from origin…".into(), theme.muted_foreground))
-        } else {
-            let error = origin.fetch_error.as_ref();
-            error.map(|e| note(format!("Fetch failed: {e}"), theme.warning))
-        };
-        if branches.is_empty() {
-            let empty = (!origin.fetching)
-                .then(|| note("No branches from origin.".into(), theme.muted_foreground));
-            return v_flex().children(status).children(empty).into_any_element();
-        }
-        let current = self.checked_out_branch(&origin.worktree);
-        let running = self
-            .remote_action
-            .as_ref()
-            .filter(|(_, root)| *root == origin.worktree)
-            .map(|(action, _)| action.clone());
-        let busy = self.remote_action.is_some();
-        let view = cx.entity().downgrade();
-        let rows = uniform_list("origin-branches", branches.len(), move |range, _, _| {
-            range
-                .map(|ix| {
-                    let branch = &branches[ix];
-                    let checked_out = current.as_deref() == Some(branch.name.as_str());
-                    let when = match &running {
-                        Some(a @ RemoteAction::Checkout(CheckoutTarget::Branch(name)))
-                            if *name == branch.name =>
-                        {
-                            a.running().to_string()
-                        }
-                        _ => branch.when.clone(),
-                    };
-                    let (view, name) = (view.clone(), branch.name.clone());
-                    h_flex()
-                        .id(("origin-row", ix))
-                        .w_full()
-                        .h(px(44.))
-                        .px_2()
-                        .rounded(theme.radius)
-                        .hover(|r| r.bg(theme.accent.opacity(0.6)))
-                        .child(
-                            v_flex()
-                                .size_full()
-                                .min_w_0()
-                                .justify_center()
-                                .border_b_1()
-                                .border_color(theme.border.opacity(0.6))
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .child(
-                                            Label::new(branch.name.clone())
-                                                .text_sm()
-                                                .min_w_0()
-                                                .truncate()
-                                                .when(checked_out, |l| {
-                                                    l.px_1()
-                                                        .rounded(theme.radius)
-                                                        .bg(colors.branch_badge)
-                                                        .text_color(colors.branch_badge_foreground)
-                                                }),
-                                        )
-                                        .child(div().flex_1())
-                                        .child(
-                                            Label::new(when)
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .flex_none(),
-                                        ),
-                                )
-                                .child(
-                                    Label::new(branch.subject.clone())
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate(),
-                                ),
-                        )
-                        .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-                            cx.stop_propagation();
-                            // The menu's actions go to the focused element: focus Review first.
-                            let _ = view.update(cx, |this, cx| this.focus.focus(window, cx));
-                            NativeMenu::new()
-                                .menu_with_disabled(
-                                    "Checkout",
-                                    busy || checked_out,
-                                    Box::new(CheckoutRef {
-                                        target: CheckoutTarget::Branch(name.clone()),
-                                    }),
-                                )
-                                .show(ev.position, window, cx);
-                        })
-                        .into_any_element()
-                })
-                .collect::<Vec<_>>()
-        })
-        .size_full();
-        v_flex()
-            .size_full()
-            .children(status)
-            .child(div().flex_1().min_h_0().child(rows))
-            .into_any_element()
-    }
-
     fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         let (Some(sel), change) = (self.selection.as_ref(), self.selected_change.as_ref()) else {
             return v_flex()
@@ -3119,13 +3276,12 @@ impl ReviewView {
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let commit_box = self.render_commit_box(window, cx);
-        let (mode, list_width, tree_open, origin_open, tree_width, available) = {
+        let (mode, list_width, tree_open, tree_width, available) = {
             let ui = self.session.read(cx).ui(cx);
             (
                 ui.review_mode,
                 ui.review_list_width,
                 ui.review_tree,
-                ui.review_origin,
                 ui.review_tree_width,
                 view_width(
                     f32::from(window.viewport_size().width),
@@ -3134,10 +3290,9 @@ impl Render for ReviewView {
                 ),
             )
         };
-        // In a narrow window the list and the right panel (the Tree or Origin) give up width, so
-        // the diff keeps room.
+        // In a narrow window the list and the Tree give up width, so the diff keeps room.
         let mut sides = vec![(list_width, SIDE_MIN)];
-        if tree_open || origin_open {
+        if tree_open {
             sides.push((tree_width, SIDE_MIN));
         }
         let fits = fit_sides(available, &sides);
@@ -3287,11 +3442,7 @@ impl Render for ReviewView {
                             .bg(crate::config::colors(cx).panel_background)
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(div().flex_1().min_h_0().child(if origin_open {
-                                self.render_origin(cx)
-                            } else {
-                                self.render_tree(cx)
-                            })),
+                            .child(div().flex_1().min_h_0().child(self.render_tree(window, cx))),
                     ),
             );
         }
@@ -3301,7 +3452,6 @@ impl Render for ReviewView {
             .key_context(REVIEW_CONTEXT)
             .on_action(cx.listener(Self::toggle_layout))
             .on_action(cx.listener(|this, _: &ToggleTree, _, cx| this.toggle_tree(cx)))
-            .on_action(cx.listener(|this, _: &ToggleOrigin, _, cx| this.toggle_origin(cx)))
             .on_action(
                 cx.listener(|this, _: &OpenInBrowse, window, cx| this.open_in_browse(window, cx)),
             )
@@ -3337,16 +3487,6 @@ impl Render for ReviewView {
                             })),
                     )
                     .child(
-                        Button::new("review-origin")
-                            .xsmall()
-                            .icon(Icon::new(gpui_kit::assets::IconName::Cloud))
-                            .label("Origin")
-                            .when(origin_open, |b| b.primary())
-                            .when(!origin_open, |b| b.ghost())
-                            .tooltip("Show origin's branches; right-click one to check it out")
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_origin(cx))),
-                    )
-                    .child(
                         Button::new("review-tree")
                             .xsmall()
                             .icon(Icon::new(gpui_kit::assets::IconName::GitBranch))
@@ -3379,6 +3519,71 @@ mod tests {
         let push = RemoteAction::Push;
         assert_eq!(push.button_label(Some(&RemoteAction::Push)), "Pushing…");
         assert_eq!(push.button_label(Some(&RemoteAction::ForcePush)), "Push");
+    }
+
+    fn tip(name: &str) -> BranchTip {
+        BranchTip {
+            name: name.into(),
+            subject: format!("{name} subject"),
+            when: "2 days ago".into(),
+        }
+    }
+
+    #[test]
+    fn the_picker_lists_head_and_the_local_branches_then_origins() {
+        let groups = picker_groups(
+            &[tip("main"), tip("feature")],
+            &[tip("main"), tip("pr-1")],
+            Some("feature"),
+        );
+        let titles = |g: &SelectGroup<PickRow>| {
+            g.items
+                .iter()
+                .map(|r| r.title.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            groups
+                .iter()
+                .map(|g| g.title.to_string())
+                .collect::<Vec<_>>(),
+            ["Local", "Origin"]
+        );
+        assert_eq!(
+            titles(&groups[0]),
+            ["HEAD and local branches", "main", "feature"]
+        );
+        assert_eq!(titles(&groups[1]), ["origin/main", "origin/pr-1"]);
+        assert_eq!(groups[0].items[0].pick, TreePick::HeadAndLocal);
+        assert_eq!(groups[0].items[2].pick, TreePick::local("feature"));
+        assert_eq!(groups[1].items[1].pick, TreePick::origin("pr-1"));
+        assert_eq!(groups[1].items[1].name.as_ref(), "pr-1");
+        let marked: Vec<bool> = groups
+            .iter()
+            .flat_map(|g| g.items.iter().map(|r| r.checked_out))
+            .collect();
+        assert_eq!(marked, [false, false, true, false, false]);
+    }
+
+    #[test]
+    fn without_origins_branches_there_is_no_origin_group() {
+        assert_eq!(picker_groups(&[tip("main")], &[], None).len(), 1);
+    }
+
+    #[test]
+    fn a_pick_stays_only_while_its_branch_is_listed() {
+        let lists = BranchLists {
+            local: vec![tip("main")],
+            origin: vec![tip("pr-1")],
+        };
+        assert!(listed(&TreePick::HeadAndLocal, &BranchLists::default()));
+        assert!(listed(&TreePick::local("main"), &lists));
+        assert!(listed(&TreePick::origin("pr-1"), &lists));
+        assert!(!listed(&TreePick::origin("gone"), &lists));
+        assert!(
+            !listed(&TreePick::local("pr-1"), &lists),
+            "origin's pr-1 keeps no local pick"
+        );
     }
 
     /// The tree of four paths, one row per line: folders end with `/` and list their changes.

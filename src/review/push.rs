@@ -1,5 +1,5 @@
-//! Review's Pull, Update, Push and Force Push of the checked-out branch, origin's branches for
-//! the Origin panel, and Checkout of a branch or a tag.
+//! Review's Pull, Update, Push and Force Push of the checked-out branch, the local and origin's
+//! branches for the Tree's picker, and Checkout of a branch or a tag.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -88,45 +88,51 @@ fn has_origin(worktree: &Path) -> Result<bool> {
     Ok(remotes.lines().any(|r| r == "origin"))
 }
 
-/// A branch of origin, as the last fetch saw it.
+/// A branch and its last commit.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OriginBranch {
-    /// The name without `origin/`.
+pub struct BranchTip {
+    /// The name without `refs/heads/` or `origin/`.
     pub name: String,
     pub subject: String,
     /// The last commit's age, such as "2 hours ago".
     pub when: String,
 }
 
-/// Fetches origin's branches and drops the ones origin no longer has (`--prune`).
+/// The branches of the Tree's picker, each list newest first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BranchLists {
+    pub local: Vec<BranchTip>,
+    pub origin: Vec<BranchTip>,
+}
+
+/// Fetches origin's branches and drops the ones origin no longer has (`--prune`). Without a
+/// remote named origin there is nothing to fetch.
 pub fn fetch_origin(worktree: &Path) -> Result<()> {
     if !has_origin(worktree)? {
-        bail!("There is no remote named origin.");
+        return Ok(());
     }
     let fetch = [os("fetch"), os("--quiet"), os("--prune"), os("origin")];
     git::run(worktree, &fetch, 1024 * 1024)?.ok()?;
     Ok(())
 }
 
-/// Origin's branches from the last fetch, newest first (by the date of the last commit),
-/// without `origin/HEAD`.
-pub fn origin_branches(worktree: &Path) -> Result<Vec<OriginBranch>> {
-    if !has_origin(worktree)? {
-        bail!("There is no remote named origin.");
-    }
-    let format =
-        "--format=%(refname:lstrip=3)%1f%(symref)%1f%(subject)%1f%(committerdate:relative)";
+/// The branches under `refs`, newest first (by the date of the last commit), with `lstrip`
+/// parts of their ref names taken off. Symbolic refs, such as `origin/HEAD`, are left out.
+fn branch_tips(worktree: &Path, refs: &str, lstrip: u8) -> Result<Vec<BranchTip>> {
+    let format = format!(
+        "--format=%(refname:lstrip={lstrip})%1f%(symref)%1f%(subject)%1f%(committerdate:relative)"
+    );
     let args = [
         os("for-each-ref"),
         os("--sort=-committerdate"),
-        os(format),
-        os("refs/remotes/origin/"),
+        OsStr::new(&format),
+        OsStr::new(refs),
     ];
     let out = git::run(worktree, &args, 4 * 1024 * 1024)?.ok()?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| match line.split('\x1f').collect::<Vec<_>>()[..] {
-            [name, "", subject, when] => Some(OriginBranch {
+            [name, "", subject, when] => Some(BranchTip {
                 name: name.to_string(),
                 subject: subject.to_string(),
                 when: when.to_string(),
@@ -134,6 +140,27 @@ pub fn origin_branches(worktree: &Path) -> Result<Vec<OriginBranch>> {
             _ => None,
         })
         .collect())
+}
+
+/// The local branches, newest first.
+pub fn local_branches(worktree: &Path) -> Result<Vec<BranchTip>> {
+    branch_tips(worktree, "refs/heads/", 2)
+}
+
+/// Origin's branches from the last fetch, newest first, without `origin/HEAD`. None without a
+/// remote named origin.
+pub fn origin_branches(worktree: &Path) -> Result<Vec<BranchTip>> {
+    if !has_origin(worktree)? {
+        return Ok(Vec::new());
+    }
+    branch_tips(worktree, "refs/remotes/origin/", 3)
+}
+
+pub fn branch_lists(worktree: &Path) -> Result<BranchLists> {
+    Ok(BranchLists {
+        local: local_branches(worktree)?,
+        origin: origin_branches(worktree)?,
+    })
 }
 
 /// Checks out origin's branch `name`: switches to the local branch of that name, or creates it
@@ -667,14 +694,51 @@ mod tests {
     }
 
     #[test]
-    fn without_origin_there_is_nothing_to_fetch_or_list() {
+    fn local_branches_are_newest_first_with_subject_and_age() {
         let (_dir, root) = repo();
-        for err in [
-            fetch_origin(&root).unwrap_err(),
-            origin_branches(&root).unwrap_err(),
+        let b = branch(&root);
+        for (name, date) in [
+            ("a-2019", "2019-01-01T12:00:00+00:00"),
+            ("z-2020", "2020-01-01T12:00:00+00:00"),
         ] {
-            assert!(err.to_string().contains("no remote named origin"), "{err}");
+            git_ok(&root, &["switch", "-qc", name]);
+            git_env(
+                &root,
+                &["commit", "-q", "--allow-empty", "-m", name],
+                &[("GIT_COMMITTER_DATE", date)],
+            );
         }
+        let local = local_branches(&root).unwrap();
+        let names: Vec<&str> = local.iter().map(|t| t.name.as_str()).collect();
+        assert_eq!(names, [b.as_str(), "z-2020", "a-2019"]);
+        assert_eq!(local[1].subject, "z-2020");
+        assert!(local[1].when.ends_with(" ago"), "{}", local[1].when);
+    }
+
+    #[test]
+    fn branch_lists_hold_the_local_and_origins_branches() {
+        let (dir, root) = repo();
+        let b = branch(&root);
+        origin_with_feature(dir.path(), &root);
+        fetch_origin(&root).unwrap();
+        let lists = branch_lists(&root).unwrap();
+        assert_eq!(
+            lists
+                .local
+                .iter()
+                .map(|t| t.name.as_str())
+                .collect::<Vec<_>>(),
+            [b.as_str()]
+        );
+        assert!(lists.origin.iter().any(|t| t.name == "feature/x"));
+    }
+
+    #[test]
+    fn without_origin_nothing_is_fetched_or_listed() {
+        let (_dir, root) = repo();
+        fetch_origin(&root).unwrap();
+        assert!(origin_branches(&root).unwrap().is_empty());
+        assert_eq!(branch_lists(&root).unwrap().local.len(), 1);
     }
 
     #[test]
