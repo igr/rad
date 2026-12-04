@@ -2,11 +2,11 @@
 //! Commit of the files the owner checks.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::ElementExt as _;
+use gpui_kit::base::{ElementExt as _, SelectableText};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -29,8 +29,8 @@ use super::checks::{Checks, checkable};
 use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
 use super::history::{
-    self, CommitChanges, CommitDetails, HISTORY_LIMIT, HistoryOutcome, RefKind, TreeCommit,
-    TreeLine,
+    self, CheckoutTarget, CommitChanges, CommitDetails, HISTORY_LIMIT, HistoryOutcome, RefKind,
+    TreeCommit, TreeLine,
 };
 use super::message;
 use super::model::{Change, ChangeKind, changes};
@@ -117,11 +117,11 @@ struct OriginState {
     _fetch: Option<Task<()>>,
 }
 
-/// Origin menu: checks out origin's branch `name`.
+/// Origin and Tree menus: checks out a branch or a tag.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
-struct CheckoutBranch {
-    name: String,
+struct CheckoutRef {
+    target: CheckoutTarget,
 }
 
 struct WorktreeReview {
@@ -166,26 +166,41 @@ impl WorktreeReview {
     }
 }
 
-/// A ref name as a badge, in the colors of its kind (the Tree and the commit details).
+/// A ref name as a badge, in the colors of its kind (the Tree and the commit details). A branch
+/// of origin is only outlined, in the color of a branch. Every badge has a border, so all are
+/// as high.
 fn ref_badge(
     name: String,
     kind: RefKind,
     theme: &gpui_kit::component::Theme,
     colors: &crate::config::Colors,
 ) -> Div {
+    let badge = div()
+        .px_1()
+        .rounded(theme.radius)
+        .border_1()
+        .text_xs()
+        .truncate();
     let (bg, fg) = match kind {
         RefKind::Head => (colors.head_badge, colors.head_badge_foreground),
         RefKind::Branch => (colors.branch_badge, colors.branch_badge_foreground),
+        RefKind::Remote => {
+            return badge
+                .border_color(colors.branch_badge)
+                .text_color(theme.foreground)
+                .child(name);
+        }
         RefKind::Tag => (theme.secondary, theme.secondary_foreground),
     };
-    div()
-        .px_1()
-        .rounded(theme.radius)
-        .text_xs()
-        .truncate()
-        .bg(bg)
-        .text_color(fg)
-        .child(name)
+    badge.border_color(bg).bg(bg).text_color(fg).child(name)
+}
+
+/// The text of a Checkout menu item or button.
+fn checkout_label(target: &CheckoutTarget) -> String {
+    match target {
+        CheckoutTarget::Branch(name) => format!("Checkout {name}"),
+        CheckoutTarget::Tag(name) => format!("Checkout Tag {name}"),
+    }
 }
 
 fn is_branch(category: Category) -> bool {
@@ -515,8 +530,8 @@ enum Preview {
     Failed(String),
 }
 
-/// Review's actions on the remote: the bottom row's, and Checkout of the Origin panel. One runs
-/// at a time.
+/// Review's actions on the remote: the bottom row's, and Checkout of the Origin panel, the Tree
+/// and the commit details. One runs at a time.
 #[derive(Clone, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
@@ -524,8 +539,8 @@ enum RemoteAction {
     Update,
     Push,
     ForcePush,
-    /// Checks out origin's branch of this name.
-    Checkout(String),
+    /// Checks out a branch, or a tag with a detached HEAD.
+    Checkout(CheckoutTarget),
     /// Creates a branch of this name at the checked-out commit and switches to it.
     NewBranch(String),
 }
@@ -1168,6 +1183,17 @@ impl ReviewView {
             .map(|w| w.info.root.clone())
     }
 
+    /// The branch checked out in `worktree`, from its last status; `None` while HEAD is detached.
+    fn checked_out_branch(&self, worktree: &Path) -> Option<String> {
+        self.worktrees
+            .iter()
+            .find(|w| w.info.root == worktree)
+            .and_then(|w| match &w.status {
+                Load::Ready((b, _)) => b.head.clone(),
+                _ => None,
+            })
+    }
+
     /// Opens or closes the Tree; opening it closes the Origin panel.
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
         self.session
@@ -1450,7 +1476,12 @@ impl ReviewView {
                             RemoteAction::Update => push::update(&root, base.as_deref()),
                             RemoteAction::Push => push::push(&root, false),
                             RemoteAction::ForcePush => push::push(&root, true),
-                            RemoteAction::Checkout(name) => push::checkout(&root, &name),
+                            RemoteAction::Checkout(CheckoutTarget::Branch(name)) => {
+                                push::checkout(&root, &name)
+                            }
+                            RemoteAction::Checkout(CheckoutTarget::Tag(name)) => {
+                                push::checkout_tag(&root, &name)
+                            }
                             RemoteAction::NewBranch(name) => push::new_branch(&root, &name),
                         }
                     })
@@ -2493,8 +2524,9 @@ impl ReviewView {
         .into_any_element()
     }
 
-    /// The block above a shown commit's files: who made it and when, its ref names, its id and
-    /// its whole message. It grows up to half of the panel, then scrolls.
+    /// The block above a shown commit's files: who made it and when, its ref names with a Checkout
+    /// button for each branch and tag, its id and its whole message, which the mouse can select.
+    /// It grows up to half of the panel, then scrolls.
     fn render_commit_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.shown_commit.as_ref()?;
         let theme = cx.theme().clone();
@@ -2546,6 +2578,35 @@ impl ReviewView {
             _ => &d.refs,
         };
         let badges = history::ref_badges(refs);
+        let current = self.checked_out_branch(&c.worktree);
+        // All are off while a Pull, a Push or a Checkout runs; the running one says so.
+        let running = self
+            .remote_action
+            .as_ref()
+            .filter(|(_, root)| *root == c.worktree)
+            .map(|(action, _)| action);
+        let busy = self.remote_action.is_some();
+        let checkouts = history::checkout_targets(refs, current.as_deref())
+            .into_iter()
+            .enumerate()
+            .map(|(ix, target)| {
+                let label = checkout_label(&target);
+                let action = RemoteAction::Checkout(target);
+                let label = if running == Some(&action) {
+                    action.running().to_string()
+                } else {
+                    label
+                };
+                Button::new(("checkout", ix))
+                    .xsmall()
+                    .outline()
+                    .label(label)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_remote(action.clone(), window, cx)
+                    }))
+            })
+            .collect::<Vec<_>>();
         let fields = v_flex()
             .gap_0p5()
             .child(field("Author", text(&d.author)))
@@ -2564,19 +2625,33 @@ impl ReviewView {
                     .into_any_element();
                 v.child(field("Refs", refs))
             })
+            .when(!checkouts.is_empty(), |v| {
+                let buttons = h_flex().flex_wrap().gap_1().children(checkouts);
+                v.child(field("", buttons.into_any_element()))
+            })
             .child(field("Commit Hash", text(&d.id)));
         Some(
             block
                 .child(fields)
                 .child(div().h_px().flex_shrink_0().bg(theme.border))
-                .child(Label::new(d.message.clone()).text_sm())
+                // Read-only, but the mouse selects it and ⌘C copies it (the UI kit's root copies
+                // the window's text selection).
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.foreground)
+                        .child(SelectableText::new(
+                            SharedString::from(format!("commit-message-{}", d.id)),
+                            d.message.clone(),
+                        )),
+                )
                 .into_any_element(),
         )
     }
 
     /// The Tree: Git's text graph of the shown worktree, a commit on two lines (author, ref names
-    /// and date; short id and subject). A click shows a commit's files; a right-click offers Use
-    /// as Base and Copy Commit Id.
+    /// and date; short id and subject). A click shows a commit's files; a right-click offers
+    /// Checkout of its branches and tags, Use as Base and Copy Commit Id.
     fn render_tree(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let colors = crate::config::colors(cx);
@@ -2603,6 +2678,8 @@ impl ReviewView {
         let base_mark = history.base_mark.clone();
         let shown = self.shown_commit.as_ref().map(|c| c.id.clone());
         let worktree = tree.worktree.clone();
+        let current = self.checked_out_branch(&tree.worktree);
+        let busy = self.remote_action.is_some();
         let view = cx.entity().downgrade();
         let (mono, mono_size) = (theme.mono_font_family.clone(), theme.mono_font_size);
         let line_height = px((f32::from(mono_size) * 1.4).ceil().max(18.));
@@ -2637,6 +2714,7 @@ impl ReviewView {
             let (view, menu_view) = (view.clone(), view.clone());
             let (worktree, menu_worktree) = (worktree.clone(), worktree.clone());
             let id = commit.id.clone();
+            let (ref_names, current) = (commit.refs.clone(), current.clone());
             let badges = history::ref_badges(&commit.refs);
             let more = badges.len() > 3;
             let has_refs = !badges.is_empty() || is_base;
@@ -2659,6 +2737,8 @@ impl ReviewView {
                             .flex_none()
                             .px_1()
                             .rounded(theme.radius)
+                            .border_1()
+                            .border_color(colors.base_badge)
                             .text_xs()
                             .bg(colors.base_badge)
                             .text_color(colors.base_badge_foreground)
@@ -2734,16 +2814,26 @@ impl ReviewView {
                     cx.stop_propagation();
                     // The menu's actions go to the focused element: focus Review first.
                     let _ = menu_view.update(cx, |this, cx| this.focus.focus(window, cx));
-                    NativeMenu::new()
-                        .menu(
-                            "Use as Base",
-                            Box::new(UseAsBase {
-                                worktree: menu_worktree.clone(),
-                                id: id.clone(),
-                            }),
-                        )
-                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
-                        .show(ev.position, window, cx);
+                    let targets = history::checkout_targets(&ref_names, current.as_deref());
+                    let mut menu = NativeMenu::new();
+                    for target in &targets {
+                        let action = Box::new(CheckoutRef {
+                            target: target.clone(),
+                        });
+                        menu = menu.menu_with_disabled(checkout_label(target), busy, action);
+                    }
+                    if !targets.is_empty() {
+                        menu = menu.separator();
+                    }
+                    menu.menu(
+                        "Use as Base",
+                        Box::new(UseAsBase {
+                            worktree: menu_worktree.clone(),
+                            id: id.clone(),
+                        }),
+                    )
+                    .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
+                    .show(ev.position, window, cx);
                 })
                 .into_any_element()
         })
@@ -2784,14 +2874,7 @@ impl ReviewView {
                 .then(|| note("No branches from origin.".into(), theme.muted_foreground));
             return v_flex().children(status).children(empty).into_any_element();
         }
-        let current = self
-            .worktrees
-            .iter()
-            .find(|w| w.info.root == origin.worktree)
-            .and_then(|w| match &w.status {
-                Load::Ready((b, _)) => b.head.clone(),
-                _ => None,
-            });
+        let current = self.checked_out_branch(&origin.worktree);
         let running = self
             .remote_action
             .as_ref()
@@ -2805,7 +2888,9 @@ impl ReviewView {
                     let branch = &branches[ix];
                     let checked_out = current.as_deref() == Some(branch.name.as_str());
                     let when = match &running {
-                        Some(a @ RemoteAction::Checkout(name)) if *name == branch.name => {
+                        Some(a @ RemoteAction::Checkout(CheckoutTarget::Branch(name)))
+                            if *name == branch.name =>
+                        {
                             a.running().to_string()
                         }
                         _ => branch.when.clone(),
@@ -2863,7 +2948,9 @@ impl ReviewView {
                                 .menu_with_disabled(
                                     "Checkout",
                                     busy || checked_out,
-                                    Box::new(CheckoutBranch { name: name.clone() }),
+                                    Box::new(CheckoutRef {
+                                        target: CheckoutTarget::Branch(name.clone()),
+                                    }),
                                 )
                                 .show(ev.position, window, cx);
                         })
@@ -3167,8 +3254,8 @@ impl Render for ReviewView {
             .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
             }))
-            .on_action(cx.listener(|this, a: &CheckoutBranch, window, cx| {
-                this.run_remote(RemoteAction::Checkout(a.name.clone()), window, cx)
+            .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
+                this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
             }))
             .child(
                 h_flex()

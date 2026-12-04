@@ -1,5 +1,5 @@
-//! Review's Pull, Update, Push and Force Push of the checked-out branch, and origin's branches
-//! for the Origin panel.
+//! Review's Pull, Update, Push and Force Push of the checked-out branch, origin's branches for
+//! the Origin panel, and Checkout of a branch or a tag.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -164,6 +164,28 @@ pub fn checkout(worktree: &Path, name: &str) -> Result<String> {
     } else {
         format!("Checked out {name}, tracking {tracking}.")
     })
+}
+
+/// Checks out the tag `name`: HEAD is detached at its commit. Refuses uncommitted changes and a
+/// rebase in progress, as Checkout of a branch does. Returns the text to show.
+pub fn checkout_tag(worktree: &Path, name: &str) -> Result<String> {
+    if rebase_in_progress(worktree)? {
+        bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
+    }
+    if has_changes(worktree)? {
+        let current = checked_out_branch(worktree)?;
+        let what = current.as_deref().unwrap_or("HEAD");
+        bail!("{what} has uncommitted changes. Commit or stash them, then check out {name}.");
+    }
+    let tag = format!("refs/tags/{name}");
+    let switch = [
+        os("switch"),
+        os("--quiet"),
+        os("--detach"),
+        OsStr::new(&tag),
+    ];
+    git::run(worktree, &switch, 1024 * 1024)?.ok()?;
+    Ok(format!("Checked out tag {name}. HEAD is detached."))
 }
 
 /// Creates the branch `name` at the checked-out commit and switches to it (`git switch -c`).
@@ -733,7 +755,25 @@ mod tests {
         std::fs::write(root.join("a.txt"), "changed\n").unwrap();
         let err = checkout(&root, "feature/x").unwrap_err().to_string();
         assert!(err.contains("uncommitted changes"), "{err}");
+        git_ok(&root, &["tag", "v1"]);
+        let err = checkout_tag(&root, "v1").unwrap_err().to_string();
+        assert!(err.contains("uncommitted changes"), "{err}");
         assert_eq!(branch(&root), b);
+    }
+
+    #[test]
+    fn checking_out_a_tag_detaches_head_at_its_commit() {
+        let (_dir, root) = repo();
+        let tagged = head(&root, "HEAD");
+        git_ok(&root, &["tag", "-a", "-m", "release", "v1"]);
+        std::fs::write(root.join("a.txt"), "later\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "later"]);
+        assert_eq!(
+            checkout_tag(&root, "v1").unwrap(),
+            "Checked out tag v1. HEAD is detached."
+        );
+        assert!(git_fails(&root, &["symbolic-ref", "-q", "HEAD"]));
+        assert_eq!(head(&root, "HEAD"), tagged);
     }
 
     #[test]

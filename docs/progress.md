@@ -1189,6 +1189,29 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked to keep only ⇧⌘[ ⇧⌘] for the tab and the session before and after. ⌘⌥← ⌘⌥→ are no longer RAD's keys in Browse and the Terminal view; the editor and the terminal program get them.
 - Tests: `each_shortcut_reaches_its_action` checks that RAD does not bind ⌘⌥← ⌘⌥→ (failed first).
 
+## Origin's branches in the Tree (2026-12-04)
+
+- The owner asked for origin's branch names in the Tree, as outline pills, but only on commits that the Tree already shows: a new pull request branch must not add commits.
+- `load_history` and `commit_details` now also decorate with `refs/remotes/origin/` (not `origin/HEAD`). The graph still starts from HEAD and the local branches, so origin's names only label commits of that history.
+- `RefKind::Remote`: a name that starts with `origin/`. The badges come in the order HEAD, local branches, origin's branches, tags (each kind in Git's order), so a tag no longer hides an origin name behind "…" on a tip with three names.
+- Outline pill: a border in `branch_badge` and the theme's text color, no fill. Every badge now has a border (in its own fill color), so all badges are as high.
+- Tests: `ref_names_become_badges`, `the_history_of_the_branch_fixture_shows_the_split` (origin names on history commits only; no pull request branch, other remote or `origin/HEAD`) and `commit_details_show_who_when_the_refs_and_the_whole_message` (each failed first). Manual check #141.
+
+## Checkout in the Tree (2026-12-04)
+
+- The owner asked for Checkout in the Tree's right-click menu and a Checkout button in the commit details (the block above a shown commit's files).
+- `history::checkout_targets` lists what a commit offers: its local branches, origin's branches by name (once with the local branch of the same name), then its tags. Not the checked-out branch, and no tag when HEAD is detached at that commit.
+- A branch uses the Origin panel's Checkout (`push::checkout`: switch to the local branch, or create one that tracks origin's). A tag uses the new `push::checkout_tag`: `git switch --detach refs/tags/<tag>`, with the same refusals (uncommitted changes, a rebase in progress).
+- `RemoteAction::Checkout` and the menu action `CheckoutRef` now carry a `CheckoutTarget` (a branch or a tag), so the Origin panel, the Tree menu and the details buttons share one path. The menu items and the buttons are off while a Pull, Push or Checkout runs; the running button says "Checking out…".
+- Tests: `checkout_offers_each_branch_and_tag_once_but_not_what_is_checked_out`, `checking_out_a_tag_detaches_head_at_its_commit` and `checkout_refuses_uncommitted_changes` (now also for a tag), each failed first. Manual check #142.
+
+## Selectable commit message (2026-12-04)
+
+- The owner asked for the commit message in the commit details to stay read-only but be selectable with the mouse.
+- The message is now the UI kit's `SelectableText` (from `gpui_kit::base`) instead of a `Label`, with the same size and the theme's text color. Its id has the commit id, so another commit starts without a selection.
+- ⌘C needs no code in RAD: the kit's root copies the window's text selection, and a focused input with nothing selected passes ⌘C on to it.
+- No unit test: it is a change of the element only. Manual check #143.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

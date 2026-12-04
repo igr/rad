@@ -1,4 +1,5 @@
-//! Review's Tree: Git's text graph of HEAD and the local branches, and one commit's files.
+//! Review's Tree: Git's text graph of HEAD and the local branches, with the names of origin's
+//! branches on its commits, what Checkout offers for a commit, and one commit's files.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -48,15 +49,19 @@ pub struct Badge {
     pub kind: RefKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// In the order the badges show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RefKind {
     Head,
-    /// A local or a remote-tracking branch.
+    /// A local branch.
     Branch,
+    /// A branch of origin, as the last fetch saw it (`origin/main`).
+    Remote,
     Tag,
 }
 
-/// The badges of a commit's ref names, such as `HEAD -> feature, main, tag: v1`.
+/// The badges of a commit's ref names, such as `HEAD -> feature, main, origin/main, tag: v1`:
+/// HEAD, local branches, origin's branches, then tags, each kind in Git's order.
 pub fn ref_badges(refs: &str) -> Vec<Badge> {
     let mut badges = Vec::new();
     for part in refs.split(", ").filter(|p| !p.is_empty()) {
@@ -71,11 +76,49 @@ pub fn ref_badges(refs: &str) -> Vec<Badge> {
             badges.push(badge(tag, RefKind::Tag));
         } else if part == "HEAD" {
             badges.push(badge(part, RefKind::Head));
+        } else if part.starts_with("origin/") {
+            badges.push(badge(part, RefKind::Remote));
         } else {
             badges.push(badge(part, RefKind::Branch));
         }
     }
+    badges.sort_by_key(|b| b.kind);
     badges
+}
+
+/// A branch or a tag that Checkout switches to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CheckoutTarget {
+    /// A branch by name: the local one, or a new one that tracks origin's.
+    Branch(String),
+    /// HEAD is detached at the tag's commit.
+    Tag(String),
+}
+
+/// What Checkout offers for a commit with these ref names: its local branches, origin's
+/// branches by name (without `origin/`, once when a local branch has the name too), then its
+/// tags. Not the checked-out branch `current`, and no tag when HEAD is detached at this commit.
+pub fn checkout_targets(refs: &str, current: Option<&str>) -> Vec<CheckoutTarget> {
+    let detached_here = refs.split(", ").any(|p| p == "HEAD");
+    let mut targets = Vec::new();
+    for badge in ref_badges(refs) {
+        let target = match badge.kind {
+            RefKind::Head => continue,
+            RefKind::Branch => CheckoutTarget::Branch(badge.name),
+            RefKind::Remote => {
+                let name = badge.name.strip_prefix("origin/").unwrap_or(&badge.name);
+                CheckoutTarget::Branch(name.to_string())
+            }
+            RefKind::Tag if detached_here => continue,
+            RefKind::Tag => CheckoutTarget::Tag(badge.name),
+        };
+        let checked_out =
+            matches!(&target, CheckoutTarget::Branch(name) if current == Some(name.as_str()));
+        if !checked_out && !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,7 +258,8 @@ pub struct CommitDetails {
     pub author_date: String,
     pub committer: String,
     pub committer_date: String,
-    /// As `git log` shows them (`HEAD -> main, tag: v1`): HEAD, local branches and tags.
+    /// As `git log` shows them (`HEAD -> main, tag: v1`): HEAD, local branches, origin's
+    /// branches and tags.
     pub refs: String,
     pub message: String,
 }
@@ -226,10 +270,12 @@ pub fn commit_details(worktree: &Path, commit: &str) -> Result<CommitDetails> {
         os("-s"),
         os("--no-color"),
         os("--no-show-signature"),
-        // The ref names of the Tree: HEAD, local branches and tags.
+        // The ref names of the Tree.
         os("--decorate=short"),
         os("--decorate-refs=HEAD"),
         os("--decorate-refs=refs/heads/"),
+        os("--decorate-refs=refs/remotes/origin/"),
+        os("--decorate-refs-exclude=refs/remotes/origin/HEAD"),
         os("--decorate-refs=refs/tags/"),
         os("--date=format-local:%e %B %Y at %H:%M:%S %Z"),
         os("--format=%H%x1f%an <%ae>%x1f%ad%x1f%cn <%ce>%x1f%cd%x1f%D%x1f%B"),
@@ -257,7 +303,8 @@ pub fn commit_details(worktree: &Path, commit: &str) -> Result<CommitDetails> {
     })
 }
 
-/// The text graph of HEAD and the local branches, newest first, at most `limit` commits.
+/// The text graph of HEAD and the local branches, newest first, at most `limit` commits. Origin's
+/// branches only name commits of this graph: a branch that only origin has adds no commits.
 pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result<HistoryOutcome> {
     if branch::resolve(worktree, "HEAD")?.is_none() {
         return Ok(HistoryOutcome::Note("No commits yet.".into()));
@@ -269,10 +316,13 @@ pub fn load_history(worktree: &Path, base: Option<&str>, limit: usize) -> Result
         os("--date-order"),
         os("--no-color"),
         os("--no-show-signature"),
-        // Ref names: HEAD, local branches and tags, short, whatever log.decorate says.
+        // Ref names: HEAD, local branches, origin's branches (not origin/HEAD) and tags, short,
+        // whatever log.decorate says.
         os("--decorate=short"),
         os("--decorate-refs=HEAD"),
         os("--decorate-refs=refs/heads/"),
+        os("--decorate-refs=refs/remotes/origin/"),
+        os("--decorate-refs-exclude=refs/remotes/origin/HEAD"),
         os("--decorate-refs=refs/tags/"),
         OsStr::new(&count),
         os(FORMAT),
@@ -417,13 +467,14 @@ pub(crate) mod tests {
             name: name.into(),
             kind,
         };
+        // HEAD, local branches, origin's branches, then tags, each in Git's order.
         assert_eq!(
-            ref_badges("HEAD -> feature, main, origin/main, tag: v1"),
+            ref_badges("HEAD -> feature, tag: v1, origin/main, main"),
             [
                 badge("HEAD", RefKind::Head),
                 badge("feature", RefKind::Branch),
                 badge("main", RefKind::Branch),
-                badge("origin/main", RefKind::Branch),
+                badge("origin/main", RefKind::Remote),
                 badge("v1", RefKind::Tag)
             ]
         );
@@ -432,17 +483,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn checkout_offers_each_branch_and_tag_once_but_not_what_is_checked_out() {
+        let branch = |name: &str| CheckoutTarget::Branch(name.into());
+        let tag = |name: &str| CheckoutTarget::Tag(name.into());
+        assert_eq!(
+            checkout_targets(
+                "feature, origin/feature, origin/pr-1, tag: v1",
+                Some("main")
+            ),
+            [branch("feature"), branch("pr-1"), tag("v1")]
+        );
+        assert_eq!(
+            checkout_targets("HEAD -> main, origin/main, tag: v1", Some("main")),
+            [tag("v1")]
+        );
+        assert_eq!(checkout_targets("origin/main", Some("main")), []);
+        // HEAD is detached at this commit: its tags are checked out already.
+        assert_eq!(
+            checkout_targets("HEAD, tag: v1, main", None),
+            [branch("main")]
+        );
+        assert_eq!(checkout_targets("", None), []);
+    }
+
+    #[test]
     fn the_history_of_the_branch_fixture_shows_the_split() {
         let (_dir, fx) = make_fixture();
-        // A remote-tracking ref must not show among the ref names.
+        // Origin's branches name the commits of the history; one that is not in it (a new pull
+        // request branch) adds no commit. Other remotes and origin/HEAD do not show.
         let branch_dir = fx.join("branch");
         let main = branch::resolve(&branch_dir, "main").unwrap().unwrap();
-        let out = std::process::Command::new("git")
-            .args(["update-ref", "refs/remotes/origin/main", &main])
-            .current_dir(&branch_dir)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
+        let git = |args: &[&str]| git_env(&branch_dir, args, &[]);
+        git(&["update-ref", "refs/remotes/origin/main", &main]);
+        git(&["update-ref", "refs/remotes/upstream/main", &main]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ]);
+        let pr = git(&[
+            "commit-tree",
+            "main^{tree}",
+            "-p",
+            "main",
+            "-m",
+            "pull request",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/pr-1", &pr]);
         let HistoryOutcome::Ready(history) = load_history(&fx.join("branch"), None, 500).unwrap()
         else {
             panic!("no history");
@@ -456,6 +543,14 @@ pub(crate) mod tests {
         let mut sorted = subjects.clone();
         sorted.sort();
         assert_eq!(sorted, ["base", "feature 1", "feature 2", "main moves on"]);
+        assert!(
+            history
+                .lines
+                .iter()
+                .filter_map(|l| l.commit.as_ref())
+                .all(|c| !c.refs.contains("pr-1") && !c.refs.contains("HEAD,")),
+            "no pull request branch, no origin/HEAD"
+        );
         assert_eq!(subjects.last(), Some(&"base"));
         let refs = |s: &str| {
             history
@@ -471,11 +566,9 @@ pub(crate) mod tests {
             "{}",
             refs("feature 2")
         );
-        assert_eq!(
-            refs("main moves on"),
-            "main",
-            "short local names, no remote refs"
-        );
+        let names =
+            |s: &str| -> Vec<String> { ref_badges(&refs(s)).into_iter().map(|b| b.name).collect() };
+        assert_eq!(names("main moves on"), ["main", "origin/main"]);
         // Git draws the split on a commit's second line, or on a line of its own.
         assert!(
             history
@@ -522,7 +615,7 @@ pub(crate) mod tests {
     }
 
     /// Runs git in `dir` without the user's or the system's config, so commits never sign.
-    pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) {
+    pub(crate) fn git_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
         let out = std::process::Command::new("git")
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -540,6 +633,7 @@ pub(crate) mod tests {
             "git {args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
     #[test]
@@ -571,13 +665,23 @@ pub(crate) mod tests {
             &["update-ref", "refs/remotes/origin/main", "HEAD"],
             &[],
         );
+        git_env(
+            repo,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/main",
+            ],
+            &[],
+        );
         let id = branch::resolve(repo, "HEAD").unwrap().unwrap();
         let d = commit_details(repo, &id).unwrap();
         assert_eq!(d.id, id);
         assert_eq!(d.author, "Ana Šimić <ana@example.invalid>");
         assert_eq!(d.committer, "Cid Committer <cid@example.invalid>");
-        // As in the Tree: no remote-tracking name.
-        assert_eq!(d.refs, "HEAD -> main, tag: v1");
+        // As in the Tree: origin's branches, but not origin/HEAD.
+        let names: Vec<String> = ref_badges(&d.refs).into_iter().map(|b| b.name).collect();
+        assert_eq!(names, ["HEAD", "main", "origin/main", "v1"]);
         assert_eq!(d.message, message);
         // Local time in the long form, such as "30 November 2026 at 10:45:48 CET".
         for date in [&d.author_date, &d.committer_date] {
