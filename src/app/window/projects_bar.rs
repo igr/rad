@@ -146,8 +146,13 @@ impl RadWindow {
             .cursor_pointer()
             .when(is_selected, |d| d.bg(colors.projects_active))
             .when(!is_selected, |d| d.hover(|d| d.bg(hover)))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.session.update(cx, |s, cx| s.select_project(id, cx));
+                // The click gave keyboard focus to the window; give it back to the view once it
+                // shows the project, as the project chooser does.
+                cx.defer_in(window, |this, window, cx| {
+                    this.focus_current_view(window, cx)
+                });
             }))
             .child(
                 v_flex()

@@ -286,7 +286,6 @@ impl RadWindow {
             for n in notices {
                 window.push_notification(n, cx);
             }
-            this.focus.focus(window, cx);
         });
         this
     }

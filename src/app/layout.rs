@@ -9,7 +9,9 @@ use std::ops::Range;
 
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
-use gpui_kit::{App, AppContext as _, Div, Entity, Pixels, Styled as _, px};
+use gpui_kit::{
+    App, AppContext as _, Div, Entity, Pixels, SharedString, Styled as _, TextRun, Window, font, px,
+};
 
 /// The height of every bottom bar: a small button (24 px), 4 px above and below it, and the
 /// top border.
@@ -25,6 +27,48 @@ pub fn bottom_bar(cx: &App) -> Div {
         .items_center()
         .border_t_1()
         .border_color(cx.theme().border)
+}
+
+/// Which buttons of a bar show their labels in `room` px. `buttons` gives each button's width
+/// without its label and with it; `order` lists the buttons in the order they give up their
+/// labels while the bar is too narrow.
+pub fn fit_labels(room: f32, buttons: &[(f32, f32)], order: &[usize]) -> Vec<bool> {
+    let mut shown = vec![true; buttons.len()];
+    let mut used = buttons.iter().map(|b| b.1).sum::<f32>();
+    for &i in order {
+        if used <= room {
+            break;
+        }
+        shown[i] = false;
+        used -= buttons[i].1 - buttons[i].0;
+    }
+    shown
+}
+
+/// The width of a small button with an icon and `label`, as the kit draws it: an icon button is
+/// 1.5 rem square; a label adds the padding, a gap and its text.
+pub fn small_button_width(label: Option<&str>, window: &Window, cx: &App) -> f32 {
+    let theme = cx.theme();
+    let rem = f32::from(theme.font_size);
+    let Some(text) = label else {
+        return 1.5 * rem;
+    };
+    let run = TextRun {
+        len: text.len(),
+        font: font(theme.font_family.clone()),
+        color: theme.foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let line = window.text_system().shape_line(
+        SharedString::from(text.to_string()),
+        px(0.875 * rem),
+        &[run],
+        None,
+    );
+    // px_2 on each side, a size_3p5 icon and gap_1, then the text in text_sm.
+    (0.5 + 0.875 + 0.25 + 0.5) * rem + f32::from(line.width)
 }
 
 /// The width the middle panel keeps while side panels give up theirs.
@@ -196,6 +240,24 @@ mod tests {
         assert_eq!(view_width(720., false, 220.), 720.);
         assert_eq!(view_width(1280., true, 300.), 980.);
         assert_eq!(view_width(1280., true, 100.), 1120.);
+    }
+
+    #[test]
+    fn a_narrow_bar_drops_labels_in_order_until_its_buttons_fit() {
+        // Each button's width without its label and with it. The second drops its label first,
+        // then the first, then the third; an absent button is (0, 0).
+        let buttons = [(24., 80.), (24., 100.), (0., 0.), (24., 60.)];
+        let order = [1, 2, 0, 3];
+        assert_eq!(fit_labels(240., &buttons, &order), [true, true, true, true]);
+        assert_eq!(
+            fit_labels(239., &buttons, &order),
+            [true, false, true, true]
+        );
+        assert_eq!(
+            fit_labels(163., &buttons, &order),
+            [false, false, false, true]
+        );
+        assert_eq!(fit_labels(100., &buttons, &order), [false; 4]);
     }
 
     #[test]

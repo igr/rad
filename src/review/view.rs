@@ -39,7 +39,9 @@ use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::push::{self, BranchLists, BranchTip};
 use super::status::{BranchInfo, GitPath};
-use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
+use crate::app::layout::{
+    FittedLayout, SIDE_MIN, fit_labels, fit_sides, small_button_width, view_width,
+};
 use crate::app::{
     CopyPath, OpenInBrowse, REVIEW_CONTEXT, RevealInFinder, ToggleDiffLayout, ToggleTree,
 };
@@ -883,6 +885,23 @@ impl RemoteAction {
             (Self::Pull, _, (_, behind)) if behind > 0 => format!("Pull ↓{behind}").into(),
             (Self::Push, _, (ahead, _)) if ahead > 0 => format!("Push ↑{ahead}").into(),
             _ => self.label().into(),
+        }
+    }
+
+    /// What is left of the button's label in a narrow bar: the count of Pull or Push, or "…"
+    /// while the action runs.
+    fn short_label(
+        &self,
+        running: Option<&Self>,
+        ahead_behind: Option<(u32, u32)>,
+    ) -> Option<SharedString> {
+        match (self, running, ahead_behind.unwrap_or_default()) {
+            (_, Some(r), _) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
+                Some("…".into())
+            }
+            (Self::Pull, _, (_, behind)) if behind > 0 => Some(format!("↓{behind}").into()),
+            (Self::Push, _, (ahead, _)) if ahead > 0 => Some(format!("↑{ahead}").into()),
+            _ => None,
         }
     }
 }
@@ -2010,9 +2029,15 @@ impl ReviewView {
     }
 
     /// Review's bottom bar, under the diff as Browse's is under the editor: Pull, Update and New
-    /// Branch on the left; Force Push and Push on the right. They act on the selected project's
-    /// worktree.
-    fn render_bottom_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Branch on the left; Pull Request, Force Push and Push on the right. They act on the
+    /// selected project's worktree. When `width` px is too narrow for all labels, buttons give up
+    /// their labels, New Branch first and Push last; Pull and Push keep their counts.
+    fn render_bottom_bar(
+        &self,
+        width: f32,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let shown = self.shown_worktree(cx);
         // All are off while one runs; only the running one's button of its worktree says "…".
         let running = self
@@ -2036,21 +2061,57 @@ impl ReviewView {
             let name = pull_request_branch(upstream, base.map(String::as_str))?;
             Some(push::pull_request_url(w.github.as_deref()?, name))
         });
-        let button =
-            |id: &'static str, action: RemoteAction, icon: IconName, tooltip: &'static str| {
-                Button::new(id)
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(icon))
-                    .label(action.button_label(running, ahead_behind))
-                    .tooltip(tooltip)
-                    .disabled(off)
-            };
+        let label = |a: &RemoteAction| {
+            (
+                Some(a.button_label(running, ahead_behind)),
+                a.short_label(running, ahead_behind),
+            )
+        };
+        // The labels in the bar's order, each with what is left of it in a narrow bar.
+        let labels = [
+            label(&RemoteAction::Pull),
+            label(&RemoteAction::Update),
+            label(&RemoteAction::NewBranch(String::new())),
+            (pull_request.as_ref().map(|_| "Pull Request".into()), None),
+            label(&RemoteAction::ForcePush),
+            label(&RemoteAction::Push),
+        ];
+        let widths = labels
+            .iter()
+            .map(|(full, short)| match full {
+                Some(full) => (
+                    small_button_width(short.as_deref(), window, cx),
+                    small_button_width(Some(full), window, cx),
+                ),
+                None => (0., 0.),
+            })
+            .collect::<Vec<_>>();
+        // The bar's px_1 on each side, and gap_1 after each button but the last (the spacer is
+        // a child too).
+        let buttons = labels.iter().filter(|l| l.0.is_some()).count();
+        let room = width - 0.25 * f32::from(cx.theme().font_size) * (2 + buttons) as f32;
+        let shown = fit_labels(room, &widths, &[2, 1, 3, 4, 0, 5]);
+        let text = |i: usize| {
+            if shown[i] {
+                labels[i].0.clone()
+            } else {
+                labels[i].1.clone()
+            }
+        };
+        let button = |id: &'static str, i: usize, icon: IconName, tooltip: &'static str| {
+            Button::new(id)
+                .small()
+                .ghost()
+                .icon(Icon::new(icon))
+                .when_some(text(i), |b, l| b.label(l))
+                .tooltip(tooltip)
+                .disabled(off)
+        };
         crate::app::layout::bottom_bar(cx)
             .child(
                 button(
                     "review-pull",
-                    RemoteAction::Pull,
+                    0,
                     IconName::ArrowDownToLine,
                     "Rebase this branch onto its upstream's new commits (git pull --rebase)",
                 )
@@ -2061,7 +2122,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-update",
-                    RemoteAction::Update,
+                    1,
                     IconName::GitPullRequestArrow,
                     "Update the base branch from its remote, then rebase this branch onto it \
                      (git fetch, git rebase)",
@@ -2073,7 +2134,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-new-branch",
-                    RemoteAction::NewBranch(String::new()),
+                    2,
                     IconName::GitBranchPlus,
                     "Create a branch at the checked-out commit and switch to it (git switch -c)",
                 )
@@ -2086,7 +2147,7 @@ impl ReviewView {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::GitPullRequest))
-                        .label("Pull Request")
+                        .when_some(text(3), |b, l| b.label(l))
                         .tooltip("Open GitHub's page that creates a pull request for this branch")
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
@@ -2094,7 +2155,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-force-push",
-                    RemoteAction::ForcePush,
+                    4,
                     IconName::ArrowBigUpDash,
                     "Replace the remote branch with this one (--force-with-lease)",
                 )
@@ -2103,7 +2164,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-push",
-                    RemoteAction::Push,
+                    5,
                     IconName::ArrowUpFromLine,
                     "Push the branch to its upstream, or to origin",
                 )
@@ -2956,16 +3017,32 @@ impl ReviewView {
                                             .font_family(theme.mono_font_family.clone())
                                             .text_color(color)
                                     };
+                                    // All or nothing: in a row too narrow for them, the counts
+                                    // wrap below the empty first child, out of sight.
                                     h.child(
                                         h_flex()
-                                            .flex_none()
-                                            .gap_1()
-                                            .when(added > 0, |h| {
-                                                h.child(count(format!("+{added}"), theme.success))
-                                            })
-                                            .when(deleted > 0, |h| {
-                                                h.child(count(format!("−{deleted}"), theme.danger))
-                                            }),
+                                            .min_w_0()
+                                            .h(px(24.))
+                                            .flex_wrap()
+                                            .overflow_hidden()
+                                            .child(div().h(px(24.)))
+                                            .child(
+                                                h_flex()
+                                                    .flex_none()
+                                                    .gap_1()
+                                                    .when(added > 0, |h| {
+                                                        h.child(count(
+                                                            format!("+{added}"),
+                                                            theme.success,
+                                                        ))
+                                                    })
+                                                    .when(deleted > 0, |h| {
+                                                        h.child(count(
+                                                            format!("−{deleted}"),
+                                                            theme.danger,
+                                                        ))
+                                                    }),
+                                            ),
                                     )
                                 })
                                 .on_click(move |_, _, cx| {
@@ -3592,6 +3669,7 @@ impl Render for ReviewView {
         }
         let fits = fit_sides(available, &sides);
         let (list_fit, tree_fit) = (fits[0], fits.get(1).copied());
+        let middle = available - list_fit.width - tree_fit.map_or(0., |f| f.width);
         let state = self.panels.state(&fits, cx);
         let session = self.session.clone();
         // While a commit of the Tree is shown, no mode is.
@@ -3722,7 +3800,7 @@ impl Render for ReviewView {
                         .size_full()
                         .min_w_0()
                         .child(div().flex_1().min_h_0().child(self.render_preview(cx)))
-                        .child(self.render_bottom_bar(cx)),
+                        .child(self.render_bottom_bar(middle, window, cx)),
                 ),
             );
         if let Some(fit) = tree_fit {
@@ -3854,6 +3932,23 @@ mod tests {
         assert_eq!(
             RemoteAction::ForcePush.button_label(None, Some((2, 1))),
             "Force Push"
+        );
+    }
+
+    #[test]
+    fn without_its_label_a_button_keeps_its_count_or_running_mark() {
+        let (pull, push) = (RemoteAction::Pull, RemoteAction::Push);
+        assert_eq!(pull.short_label(None, Some((2, 1))).as_deref(), Some("↓1"));
+        assert_eq!(push.short_label(None, Some((2, 1))).as_deref(), Some("↑2"));
+        assert_eq!(push.short_label(None, Some((0, 1))), None);
+        assert_eq!(RemoteAction::Update.short_label(None, Some((2, 1))), None);
+        assert_eq!(
+            pull.short_label(Some(&push), Some((2, 1))).as_deref(),
+            Some("↓1")
+        );
+        assert_eq!(
+            push.short_label(Some(&push), Some((2, 1))).as_deref(),
+            Some("…")
         );
     }
 

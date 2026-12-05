@@ -1267,6 +1267,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `app::OpenWithDefaultApp` (GPUI's `open_with_system`, which runs `open`) is in the menu of a file in Browse's tree. New Shell in a project's menu (`RadWindow::new_shell_in`) opens and selects the project, then starts a shell; not for a project of another window.
 - Tests: `numstat_reads_counts_and_renames_and_skips_binary_files`, `count_lines_fills_in_the_staged_and_unstaged_changes`, `numstat_records_after_the_raw_ones_give_line_counts`, and counts in `branch_commits_use_the_merge_base_not_the_base_tip` and the commit files test. The menus and the row are UI only: manual checks #157–#160.
 
+## Fixes from the GUI run (2026-12-05)
+
+- The GUI run of #153–#160 (batch S5) found three problems; batches S6 and S7 checked the fixes (#161–#163).
+- Review's bottom row was cut at the Tree's edge when the diff column was narrow. `layout::fit_labels` takes labels away, in a fixed order, until the buttons fit the column's width; `layout::small_button_width` measures a label with the window's text system and the kit's small-button sizes. `RemoteAction::short_label` keeps the count (or "…" while the action runs) of a button without its label.
+- ⌘T in Review started a shell right after RAD started: the window's setup focused the view, then the window itself. It no longer focuses the window. A click on an open project's row gave the focus to the window too; now the row refocuses the view, as the project chooser does.
+- In a narrow list, a row's line counts were cut at the list's edge. The counts are now in a wrapping box after an empty first child: when they do not fit, they wrap out of sight, so they show whole or not at all.
+- Tests: `a_narrow_bar_drops_labels_in_order_until_its_buttons_fit`, `without_its_label_a_button_keeps_its_count_or_running_mark`. The focus and the wrapping box have no unit test; the GUI batches checked them.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
