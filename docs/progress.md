@@ -1275,7 +1275,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - In a narrow list, a row's line counts were cut at the list's edge. The counts are now in a wrapping box after an empty first child: when they do not fit, they wrap out of sight, so they show whole or not at all.
 - Tests: `a_narrow_bar_drops_labels_in_order_until_its_buttons_fit`, `without_its_label_a_button_keeps_its_count_or_running_mark`. The focus and the wrapping box have no unit test; the GUI batches checked them.
 
+## Review menu (2026-12-05)
+
+- The menu bar is the same in every view; GPUI greys out an item whose action the focused view does not handle. Terminal had its own menu, and Browse's commands are in Edit, View, Navigate and Language, but Review's buttons had no menu items. The owner chose a Review menu (`app::review_menu`), before Terminal.
+- It has Uncommitted and Branch Commits (`ShowUncommitted`, `ShowBranchCommits`), Toggle Tree and Toggle Split Diff (moved from View), Open in Browse (also in Navigate), Commit (`CommitChecked`), Pull, Update, Push, Force Push… (`PullBranch`, `UpdateBranch`, `PushBranch`, `ForcePushBranch`), New Branch… (`NewBranch`) and Create Pull Request on GitHub (`CreatePullRequest`).
+- `ReviewView` handles the Git and Commit actions only while their buttons are on, as Browse does for Copy Path: `can_commit_now` (also used by ⌘Enter in the message box), `remote_ready` and `pull_request_url` decide both the buttons and the menu items.
+- Open in Browse (and ⌘↓) is handled only while a file is selected, as its button over the diff shows only then.
+- Test: `the_review_menu_has_the_modes_the_panels_and_the_git_commands`. Manual check #164 passed in GUI batches S8 and S9: they read each item's state through accessibility with the menu open, in Browse, in Review with and without a checked file and a message, and while a Pull ran.
+- Side note of S8 and S9, not from this change: the first diff after the start draws its rows about 160 pt wide; the next redraw (a view switch or a toggle) fills the panel. Not fixed; the cause is not confirmed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream), scroll-restore check for Back/Forward on long files.
+3. The first diff after the start is drawn narrow until the next redraw (side note of #164).

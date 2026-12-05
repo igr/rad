@@ -43,7 +43,9 @@ use crate::app::layout::{
     FittedLayout, SIDE_MIN, fit_labels, fit_sides, small_button_width, view_width,
 };
 use crate::app::{
-    CopyPath, OpenInBrowse, REVIEW_CONTEXT, RevealInFinder, ToggleDiffLayout, ToggleTree,
+    CommitChecked, CopyPath, CreatePullRequest, ForcePushBranch, NewBranch, OpenInBrowse,
+    PullBranch, PushBranch, REVIEW_CONTEXT, RevealInFinder, ShowBranchCommits, ShowUncommitted,
+    ToggleDiffLayout, ToggleTree, UpdateBranch,
 };
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
@@ -2045,22 +2047,15 @@ impl ReviewView {
             .as_ref()
             .filter(|(_, root)| shown.as_ref() == Some(root))
             .map(|(action, _)| action);
-        let off = self.remote_action.is_some() || shown.is_none();
-        let w = shown
+        let off = !self.remote_ready(cx);
+        let ahead_behind = shown
             .as_ref()
-            .and_then(|root| self.worktrees.iter().find(|w| &w.info.root == root));
-        let branch = w.and_then(|w| match &w.status {
-            Load::Ready((b, _)) => Some(b),
-            _ => None,
-        });
-        let ahead_behind = branch.and_then(|b| b.ahead_behind);
-        let store = self.session.read(cx).store(cx);
-        let base = shown.as_ref().and_then(|root| store.review_base.get(root));
-        let pull_request = w.and_then(|w| {
-            let upstream = branch?.upstream.as_deref();
-            let name = pull_request_branch(upstream, base.map(String::as_str))?;
-            Some(push::pull_request_url(w.github.as_deref()?, name))
-        });
+            .and_then(|root| self.worktrees.iter().find(|w| &w.info.root == root))
+            .and_then(|w| match &w.status {
+                Load::Ready((b, _)) => b.ahead_behind,
+                _ => None,
+            });
+        let pull_request = self.pull_request_url(cx);
         let label = |a: &RemoteAction| {
             (
                 Some(a.button_label(running, ahead_behind)),
@@ -2469,17 +2464,47 @@ impl ReviewView {
 
     /// ⌘Enter in the commit message: commits, as the Commit button does when it is enabled.
     fn commit_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_commit_now(cx) {
+            self.write(true, window, cx);
+        }
+    }
+
+    /// Commit can run: Uncommitted mode shows the message box, a file is checked, the message is
+    /// not blank and no Stage or Commit runs.
+    fn can_commit_now(&self, cx: &App) -> bool {
+        if self.session.read(cx).ui(cx).review_mode == ReviewMode::BranchCommits
+            || self.shown_commit.is_some()
+        {
+            return false;
+        }
         let Some((root, list)) = self.shown_list(cx) else {
-            return;
+            return false;
         };
         let (some_checked, _) = self.checks.any_picked(&root, list);
         let blank = self
             .messages
             .get(&root)
             .is_none_or(|(m, _)| commit::is_blank(&m.read(cx).value()));
-        if commit::can_commit(self.writing.is_some(), some_checked, blank) {
-            self.write(true, window, cx);
-        }
+        commit::can_commit(self.writing.is_some(), some_checked, blank)
+    }
+
+    /// Pull, Update, Push, Force Push and New Branch can start: a worktree shows and none of them
+    /// runs.
+    fn remote_ready(&self, cx: &App) -> bool {
+        self.remote_action.is_none() && self.shown_worktree(cx).is_some()
+    }
+
+    /// GitHub's page that creates a pull request for the shown worktree's branch: when `origin`
+    /// is on GitHub and the upstream is a branch of `origin` other than the base.
+    fn pull_request_url(&self, cx: &App) -> Option<String> {
+        let root = self.shown_worktree(cx)?;
+        let w = self.worktrees.iter().find(|w| w.info.root == root)?;
+        let Load::Ready((branch, _)) = &w.status else {
+            return None;
+        };
+        let base = self.session.read(cx).store(cx).review_base.get(&root);
+        let name = pull_request_branch(branch.upstream.as_deref(), base.map(String::as_str))?;
+        Some(push::pull_request_url(w.github.as_deref()?, name))
     }
 
     /// The message box with Stage and Commit, under the list. Only in Uncommitted mode, for the
@@ -3819,6 +3844,9 @@ impl Render for ReviewView {
                     ),
             );
         }
+        let (can_commit, remote_ready) = (self.can_commit_now(cx), self.remote_ready(cx));
+        let pull_request = self.pull_request_url(cx);
+        let can_open = self.selection.is_some() && self.selected_change.is_some();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -3829,9 +3857,47 @@ impl Render for ReviewView {
                     this.toggle_panel(false, window, cx)
                 }),
             )
-            .on_action(
-                cx.listener(|this, _: &OpenInBrowse, window, cx| this.open_in_browse(window, cx)),
-            )
+            // Review's menu. An item is on only while its button is.
+            .when(can_open, |d| {
+                d.on_action(
+                    cx.listener(|this, _: &OpenInBrowse, window, cx| {
+                        this.open_in_browse(window, cx)
+                    }),
+                )
+            })
+            .on_action(cx.listener(|this, _: &ShowUncommitted, _, cx| {
+                this.leave_commit(cx);
+                this.set_mode(ReviewMode::Uncommitted, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowBranchCommits, _, cx| {
+                this.leave_commit(cx);
+                this.set_mode(ReviewMode::BranchCommits, cx)
+            }))
+            .when(can_commit, |d| {
+                d.on_action(cx.listener(|this, _: &CommitChecked, window, cx| {
+                    this.commit_from_message(window, cx)
+                }))
+            })
+            .when(remote_ready, |d| {
+                d.on_action(cx.listener(|this, _: &PullBranch, window, cx| {
+                    this.run_remote(RemoteAction::Pull, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &UpdateBranch, window, cx| {
+                    this.run_remote(RemoteAction::Update, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &PushBranch, window, cx| {
+                    this.run_remote(RemoteAction::Push, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ForcePushBranch, window, cx| {
+                    this.confirm_force_push(window, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &NewBranch, window, cx| this.ask_new_branch(window, cx)),
+                )
+            })
+            .when_some(pull_request, |d, url| {
+                d.on_action(move |_: &CreatePullRequest, _, cx| cx.open_url(&url))
+            })
             .on_action(cx.listener(|this, a: &UseAsBase, _, cx| {
                 this.use_as_base(a.worktree.clone(), a.id.clone(), cx)
             }))

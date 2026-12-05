@@ -521,6 +521,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 162 | Quit RAD in Review and start it again. Press ⌘T. Click a project row in the Projects bar and press ⌘T | ⌘T opens or closes the Tree each time; no shell starts | **Passed** (2026-12-05, batches S6 and S7) |
 | 163 | In a 720 px window with the Tree open (Review's list is 160 px), look at the line counts in the list | A row shows its counts whole or not at all, never "+2" without its "−1" | **Passed** (2026-12-05, batch S7): b.txt and a.txt show none, gone.txt shows "−1" |
 
+## Review menu (added 2026-12-05)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 164 | Open the Review menu in Browse, then in Review (Uncommitted, no file checked), after you check a file and type a message, and while a Pull runs. Choose Branch Commits, Uncommitted, Toggle Tree, Toggle Split Diff, Commit, Pull and New Branch… | In Browse all items are grey. In Review the modes, Toggle Tree and Toggle Split Diff are on, and Open in Browse while a file is selected; Commit is on only with a checked file and a message; the Git commands are grey while one runs; Create Pull Request on GitHub shows on only when the Pull Request button shows. Each item does what its button does. View has no Toggle Tree or Toggle Split Diff | **Passed** (2026-12-05, batches S8 and S9): every state as expected, read with the menu open; a Pull ran 15 s, and the Git items were off meanwhile |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

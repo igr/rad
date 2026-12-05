@@ -67,6 +67,15 @@ actions!(
         SelectProject,
         ToggleDiffLayout,
         OpenInBrowse,
+        ShowUncommitted,
+        ShowBranchCommits,
+        CommitChecked,
+        PullBranch,
+        UpdateBranch,
+        PushBranch,
+        ForcePushBranch,
+        NewBranch,
+        CreatePullRequest,
         RestartLanguageServer,
         ReimportProject,
         ShowLanguageLog,
@@ -373,8 +382,6 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Toggle Outline", ToggleOutline),
             MenuItem::action("Toggle Preview", TogglePreview),
             MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
-            MenuItem::action("Toggle Tree", ToggleTree),
-            MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
             MenuItem::separator(),
             MenuItem::action("Increase Font Size", IncreaseFontSize),
             MenuItem::action("Decrease Font Size", DecreaseFontSize),
@@ -395,6 +402,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Previous Tab", PreviousTab),
             MenuItem::action("Next Tab", NextTab),
         ]),
+        review_menu(),
         terminal_menu(agents),
         Menu::new("Language").items([
             MenuItem::action("Language Settings…", OpenLanguageSettings),
@@ -413,6 +421,29 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]
+}
+
+/// The Review menu: its modes, panels and the commands of its buttons. Review handles an item
+/// only while its button is on, so the others are grey.
+fn review_menu() -> Menu {
+    Menu::new("Review").items([
+        MenuItem::action("Uncommitted", ShowUncommitted),
+        MenuItem::action("Branch Commits", ShowBranchCommits),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Tree", ToggleTree),
+        MenuItem::action("Toggle Split Diff", ToggleDiffLayout),
+        MenuItem::action("Open in Browse", OpenInBrowse),
+        MenuItem::separator(),
+        MenuItem::action("Commit", CommitChecked),
+        MenuItem::separator(),
+        MenuItem::action("Pull", PullBranch),
+        MenuItem::action("Update", UpdateBranch),
+        MenuItem::action("Push", PushBranch),
+        MenuItem::action("Force Push…", ForcePushBranch),
+        MenuItem::separator(),
+        MenuItem::action("New Branch…", NewBranch),
+        MenuItem::action("Create Pull Request on GitHub", CreatePullRequest),
+    ])
 }
 
 /// The Terminal menu. Its Agent submenu shows or hides the built-in agents.
@@ -534,6 +565,34 @@ mod tests {
                 "-",
                 "Agent [✓ Claude (rad::ToggleClaude), Codex (rad::ToggleCodex), \
                  ✓ OpenCode (rad::ToggleOpenCode)]",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_review_menu_has_the_modes_the_panels_and_the_git_commands() {
+        let menu = review_menu();
+        assert_eq!(menu.name, "Review");
+        let items: Vec<String> = menu.items.iter().map(menu_text).collect();
+        assert_eq!(
+            items,
+            [
+                "Uncommitted (rad::ShowUncommitted)",
+                "Branch Commits (rad::ShowBranchCommits)",
+                "-",
+                "Toggle Tree (rad::ToggleTree)",
+                "Toggle Split Diff (rad::ToggleDiffLayout)",
+                "Open in Browse (rad::OpenInBrowse)",
+                "-",
+                "Commit (rad::CommitChecked)",
+                "-",
+                "Pull (rad::PullBranch)",
+                "Update (rad::UpdateBranch)",
+                "Push (rad::PushBranch)",
+                "Force Push… (rad::ForcePushBranch)",
+                "-",
+                "New Branch… (rad::NewBranch)",
+                "Create Pull Request on GitHub (rad::CreatePullRequest)",
             ]
         );
     }
