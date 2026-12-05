@@ -496,6 +496,15 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 155 | In the Tree right-click a pushed commit, then click Open on GitHub. Do the same in a project whose `origin` is not on GitHub | The browser opens the commit's page on GitHub. In the other project the menu has no Open on GitHub | Not run yet |
 | 156 | Right-click a file and a folder in Browse's file tree, a changed file and a deleted file in Review's list, and a project in the Projects bar. Click Reveal in Finder, then Copy Path and paste each into a terminal | Each menu has Reveal in Finder and Copy Path. Finder opens with the file, folder or project folder selected. Copy Path pastes `src/app/mod.rs` (Browse and Review, from the project and repository folders) and the full folder path (a project). For the deleted file, Reveal in Finder is off | Not run yet |
 
+## Line counts, Copy Message, Open with Default App, New Shell (added 2026-12-05)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 157 | In Review, change a file (add 3 lines, delete 1), stage another changed file, add an untracked file and a PNG. Switch to Branch commits, then click a commit in the Tree | Each changed file shows "+3 −1" style counts at the right of its row, green then red; a count of 0 does not show. The untracked file and the PNG show none. Branch commits and a commit's files show their counts too | Not run yet |
+| 158 | In the Tree right-click a commit with a message of several lines, click Copy Message and paste into a terminal | The whole message pastes, subject and body | Not run yet |
+| 159 | In Browse's file tree right-click a PDF, an image and a folder | The PDF and the image have Open with Default App, which opens them in Preview (or their default app). A folder has no Open with Default App | Not run yet |
+| 160 | In the Projects bar right-click a project open in this window, then a closed project, then (with two windows) a project open in the other window. Click New Shell in the first two | New Shell starts a shell in the Terminal view in that project; the closed project opens and is selected first. The project of the other window has Show Window and no New Shell | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

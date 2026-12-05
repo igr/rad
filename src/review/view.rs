@@ -115,6 +115,14 @@ struct CopyCommitId {
     id: String,
 }
 
+/// Tree menu: copies the commit's whole message.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct CopyCommitMessage {
+    worktree: PathBuf,
+    id: String,
+}
+
 /// Tree menu: opens the commit's page on GitHub.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -879,6 +887,21 @@ impl RemoteAction {
     }
 }
 
+/// Copies the whole message of a commit, which Git reads in the background.
+fn copy_message(a: &CopyCommitMessage, cx: &mut App) {
+    let (worktree, id) = (a.worktree.clone(), a.id.clone());
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let details = cx
+            .background_spawn(async move { history::commit_details(&worktree, &id) })
+            .await;
+        match details {
+            Ok(d) => cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(d.message))),
+            Err(e) => log::warn!("Copy Message: {e:#}"),
+        }
+    })
+    .detach();
+}
+
 /// The branch on origin that a pull request would come from: the upstream `origin/<name>`,
 /// unless it is the base branch.
 fn pull_request_branch<'a>(upstream: Option<&'a str>, base: Option<&str>) -> Option<&'a str> {
@@ -1186,7 +1209,9 @@ impl ReviewView {
                 let result = cx
                     .background_spawn(async move {
                         let status = git::status(&r)?;
-                        let list: Arc<[Change]> = changes(&status).into();
+                        let mut list = changes(&status);
+                        git::count_lines(&r, &mut list);
+                        let list: Arc<[Change]> = list.into();
                         let branch = (mode == ReviewMode::BranchCommits).then(|| {
                             branch::branch_diff(&r, b.as_deref()).map_err(|e| format!("{e:#}"))
                         });
@@ -2878,6 +2903,7 @@ impl ReviewView {
                                 _ => theme.info,
                             };
                             let mode = change.mode_change.clone();
+                            let lines = change.lines;
                             let letter = change.kind.letter();
                             let file = worktree.join(change.path.as_path());
                             base.pl(tree_indent(depth))
@@ -2921,6 +2947,25 @@ impl ReviewView {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .truncate(),
+                                    )
+                                })
+                                .when_some(lines, |h, (added, deleted)| {
+                                    let count = |text: String, color: Hsla| {
+                                        Label::new(text)
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(color)
+                                    };
+                                    h.child(
+                                        h_flex()
+                                            .flex_none()
+                                            .gap_1()
+                                            .when(added > 0, |h| {
+                                                h.child(count(format!("+{added}"), theme.success))
+                                            })
+                                            .when(deleted > 0, |h| {
+                                                h.child(count(format!("−{deleted}"), theme.danger))
+                                            }),
                                     )
                                 })
                                 .on_click(move |_, _, cx| {
@@ -3405,7 +3450,14 @@ impl ReviewView {
                                 id: id.clone(),
                             }),
                         )
-                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }));
+                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
+                        .menu(
+                            "Copy Message",
+                            Box::new(CopyCommitMessage {
+                                worktree: menu_worktree.clone(),
+                                id: id.clone(),
+                            }),
+                        );
                     if let Some(web) = &github {
                         let url = push::commit_url(web, &id);
                         menu = menu.menu("Open on GitHub", Box::new(OpenOnGitHub { url }));
@@ -3708,6 +3760,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
             }))
+            .on_action(cx.listener(|_, a: &CopyCommitMessage, _, cx| copy_message(a, cx)))
             .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
@@ -4116,6 +4169,7 @@ mod tests {
             submodule_note: None,
             old_blob: Some("old".into()),
             new_blob: Some("new".into()),
+            lines: None,
         };
         let file = Some(DocUri::File(PathBuf::from("/w/src/A.java")));
         let git = |rev, path: &[u8], blob: &str| {

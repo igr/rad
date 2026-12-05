@@ -35,8 +35,8 @@ use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, GoBack, GoForward, GoToDefinition, GoToLine, NextTab,
-    PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, SelectTab,
-    ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
+    OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
+    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -1999,6 +1999,16 @@ impl BrowseView {
                     }
                     let copied = copy_reference(&menu_path, &root, "", 0..0);
                     el.context_menu(move |menu, _, _| {
+                        let menu = if is_dir {
+                            menu
+                        } else {
+                            let path = menu_path.clone();
+                            menu.menu(
+                                "Open with Default App",
+                                Box::new(OpenWithDefaultApp { path }),
+                            )
+                            .separator()
+                        };
                         crate::app::path_items(menu, &menu_path, copied.clone())
                     })
                     .into_any_element()

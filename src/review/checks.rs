@@ -185,6 +185,7 @@ mod tests {
             submodule_note: None,
             old_blob: None,
             new_blob: None,
+            lines: None,
         }
     }
 

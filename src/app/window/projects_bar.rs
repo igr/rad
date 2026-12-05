@@ -313,6 +313,21 @@ impl RadWindow {
         self.apply_view(view, window, cx);
     }
 
+    /// New Shell in a project's menu: opens and selects the project here, then starts a shell
+    /// in the Terminal view.
+    fn new_shell_in(&mut self, id: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .session
+            .update(cx, |s, cx| s.open_project(id, cx))
+            .is_some()
+        {
+            return;
+        }
+        self.apply_view(ViewKind::Terminal, window, cx);
+        self.terminal
+            .update(cx, |t, cx| t.start(id, None, window, cx));
+    }
+
     fn open_group(&mut self, id: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| s.open_group(id, cx));
         let view = self.session.read(cx).ui(cx).active_view;
@@ -454,9 +469,17 @@ impl RadWindow {
                     let _ = weak.update(cx, |this, cx| this.request_remove_project(id, window, cx));
                 })
             };
+            // Not for a project open in another window: Show Window brings that one forward.
+            let new_shell = elsewhere.is_none().then(|| {
+                let weak = weak.clone();
+                PopupMenuItem::new("New Shell").on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.new_shell_in(id, window, cx));
+                })
+            });
             let (sub_weak, sub_groups) = (weak.clone(), groups.clone());
             let menu = first
                 .into_iter()
+                .chain(new_shell)
                 .fold(menu, |menu, item| menu.item(item))
                 .submenu("Move to Group", window, cx, move |sub, _, _| {
                     let move_to = |group: Option<GroupId>, label: SharedString| {

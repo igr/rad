@@ -94,6 +94,7 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
     let args = [
         os("diff"),
         os("--raw"),
+        os("--numstat"),
         os("-z"),
         os("--no-abbrev"),
         os("--find-renames"),
@@ -193,12 +194,18 @@ pub fn branch_patch(
     git::run_patch(worktree, &args, false, limit, None)
 }
 
-/// Parses `git diff --raw -z --no-abbrev` output into Branch commits rows, sorted by path.
+/// Parses `git diff --raw -z --no-abbrev` output into Branch commits rows, sorted by path. With
+/// `--numstat` too, its records come after the raw ones and give the rows their line counts.
 pub fn parse_raw(raw: &[u8]) -> Result<Vec<Change>> {
     let mut fields = raw.split(|b| *b == 0);
     let mut out = Vec::new();
+    let mut lines = std::collections::HashMap::new();
     while let Some(meta) = fields.next() {
         if meta.is_empty() {
+            continue;
+        }
+        if meta[0] != b':' {
+            lines.extend(git::numstat_record(meta, &mut fields));
             continue;
         }
         let meta = std::str::from_utf8(meta).map_err(|_| anyhow!("raw diff record is not text"))?;
@@ -245,7 +252,11 @@ pub fn parse_raw(raw: &[u8]) -> Result<Vec<Change>> {
             submodule_note: None,
             old_blob: blob(old_id, old_mode),
             new_blob: blob(new_id, new_mode),
+            lines: None,
         });
+    }
+    for change in &mut out {
+        change.lines = lines.get(&change.path).copied();
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(out)
@@ -349,6 +360,31 @@ mod tests {
     }
 
     #[test]
+    fn numstat_records_after_the_raw_ones_give_line_counts() {
+        let (a, b) = ("1".repeat(40), "2".repeat(40));
+        let mut raw = Vec::new();
+        for field in [
+            format!(":100644 100644 {a} {b} M"),
+            "src/a.txt".into(),
+            format!(":100644 100644 {a} {b} R090"),
+            "old.txt".into(),
+            "new.txt".into(),
+            "3\t1\tsrc/a.txt".into(),
+            "2\t0\t".into(),
+            "old.txt".into(),
+            "new.txt".into(),
+        ] {
+            raw.extend_from_slice(field.as_bytes());
+            raw.push(0);
+        }
+        let list = parse_raw(&raw).unwrap();
+        assert_eq!(list.len(), 2);
+        let by = |p: &str| list.iter().find(|c| c.path.display() == p).unwrap();
+        assert_eq!(by("src/a.txt").lines, Some((3, 1)));
+        assert_eq!(by("new.txt").lines, Some((2, 0)));
+    }
+
+    #[test]
     fn branch_commits_use_the_merge_base_not_the_base_tip() {
         let (_dir, fx) = make_fixture();
         let root = fx.join("branch");
@@ -379,6 +415,9 @@ mod tests {
                 .map(|p| p.display()),
             Some("rename-me.txt".to_string())
         );
+        assert_eq!(row(&d, "change.txt").lines, Some((2, 1)));
+        assert_eq!(row(&d, "added.txt").lines, Some((1, 0)));
+        assert_eq!(row(&d, "delete-me.txt").lines, Some((0, 1)));
         let text = patch_text(&root, &d, "change.txt");
         assert!(text.contains("+two committed"), "{text}");
         assert!(text.contains("+four committed"), "{text}");

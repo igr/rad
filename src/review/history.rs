@@ -241,6 +241,7 @@ pub fn commit_changes(worktree: &Path, commit: &str) -> Result<CommitChanges> {
     let args = [
         os("diff"),
         os("--raw"),
+        os("--numstat"),
         os("-z"),
         os("--no-abbrev"),
         os("--find-renames"),
@@ -494,6 +495,11 @@ pub(crate) mod tests {
                 ),
             ]
         );
+        let change = feature_1
+            .changes
+            .iter()
+            .find(|c| c.path.display() == "change.txt");
+        assert_eq!(change.unwrap().lines, Some((1, 1)));
         let renamed = feature_1
             .changes
             .iter()

@@ -1260,6 +1260,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `app::RevealInFinder` and `app::CopyPath` are app-wide actions, so the kit's menus (Browse's file tree and the Projects bar, through `app::path_items`) and Review's macOS menu (its list) share them. Reveal in Finder is off for a path that is gone.
 - Tests: `parses_upstream_and_ahead_behind`, `status_counts_the_commits_ahead_of_and_behind_the_upstream`, `github_web_url_reads_every_remote_url_form`, `origin_web_url_comes_from_origins_url`, `pull_request_and_commit_urls`, `pull_and_push_count_the_commits_they_would_move`, `a_pull_request_comes_from_a_branch_on_origin_that_is_not_the_base`. The menus and buttons are UI only: manual checks #153–#156.
 
+## Line counts, Copy Message, Open with Default App, New Shell (2026-12-05)
+
+- The owner asked for four more. `Change.lines` holds the lines added and deleted. `git::count_lines` runs `git diff --numstat -z` (with `--cached` for the staged files) only for a category that has files, and a failed run leaves the counts out. Branch commits and a commit's files add `--numstat` to their `git diff --raw`, and `branch::parse_raw` reads the numstat records after the raw ones (`git::numstat_record`; a rename's new path comes in the second field after the record). Review's row shows "+N" and "−N" at its right when they are not 0.
+- The Tree's commit menu has Copy Message (`CopyCommitMessage`): `history::commit_details` reads the message in the background, then RAD copies it.
+- `app::OpenWithDefaultApp` (GPUI's `open_with_system`, which runs `open`) is in the menu of a file in Browse's tree. New Shell in a project's menu (`RadWindow::new_shell_in`) opens and selects the project, then starts a shell; not for a project of another window.
+- Tests: `numstat_reads_counts_and_renames_and_skips_binary_files`, `count_lines_fills_in_the_staged_and_unstaged_changes`, `numstat_records_after_the_raw_ones_give_line_counts`, and counts in `branch_commits_use_the_merge_base_not_the_base_tip` and the commit files test. The menus and the row are UI only: manual checks #157–#160.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

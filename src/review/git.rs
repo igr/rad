@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
+use super::model::Change;
 use super::status::{self, GitPath, Status};
 
 /// Bytes kept from one patch before it is reported as too large.
@@ -352,6 +353,61 @@ pub fn status(worktree: &Path) -> Result<Status> {
     Ok(status::parse(&out.stdout)?)
 }
 
+/// Fills in the lines added and deleted of the staged and the unstaged changes (`git diff
+/// --numstat`). Untracked and conflicted files get none, and so does every file when Git fails.
+pub fn count_lines(worktree: &Path, list: &mut [Change]) {
+    for (category, cached) in [(Category::Staged, true), (Category::Unstaged, false)] {
+        if !list.iter().any(|c| c.category == category) {
+            continue;
+        }
+        let mut args = vec![
+            os("diff"),
+            os("--numstat"),
+            os("-z"),
+            os("--no-ext-diff"),
+            os("--no-textconv"),
+            os("--find-renames"),
+        ];
+        if cached {
+            args.push(os("--cached"));
+        }
+        let Ok(out) = run(worktree, &args, 64 * 1024 * 1024).and_then(|o| o.ok()) else {
+            continue;
+        };
+        let lines = numstat(&out.stdout);
+        for change in list.iter_mut().filter(|c| c.category == category) {
+            change.lines = lines.get(&change.path).copied();
+        }
+    }
+}
+
+/// Lines added and deleted per path, from `git diff --numstat -z`. Binary files have none.
+pub fn numstat(out: &[u8]) -> std::collections::HashMap<GitPath, (u32, u32)> {
+    let mut fields = out.split(|b| *b == 0);
+    let mut lines = std::collections::HashMap::new();
+    while let Some(record) = fields.next() {
+        lines.extend(numstat_record(record, &mut fields));
+    }
+    lines
+}
+
+/// One `--numstat -z` record: its path and its lines added and deleted. A rename's record has
+/// no path; its old and new paths come in the next two fields. `None` for a binary file.
+pub(crate) fn numstat_record<'a>(
+    record: &'a [u8],
+    fields: &mut impl Iterator<Item = &'a [u8]>,
+) -> Option<(GitPath, (u32, u32))> {
+    let mut parts = record.splitn(3, |b| *b == b'\t');
+    let (added, deleted, path) = (parts.next()?, parts.next()?, parts.next()?);
+    let path = if path.is_empty() {
+        fields.nth(1)?
+    } else {
+        path
+    };
+    let count = |n: &[u8]| std::str::from_utf8(n).ok()?.parse().ok();
+    Some((GitPath(path.to_vec()), (count(added)?, count(deleted)?)))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Category {
     Conflicted,
@@ -491,6 +547,55 @@ pub fn show_blob(worktree: &Path, spec: &[u8], limit: usize) -> Result<Vec<u8>> 
 pub(crate) mod tests {
     use super::*;
     use crate::review::model::{ChangeKind, changes};
+
+    #[test]
+    fn numstat_reads_counts_and_renames_and_skips_binary_files() {
+        let mut out = Vec::new();
+        for field in [
+            "3\t1\tsrc/a b.txt",
+            "-\t-\tlogo.png",
+            "2\t0\t",
+            "old name.txt",
+            "new name.txt",
+            "0\t4\ttab\there.txt",
+        ] {
+            out.extend_from_slice(field.as_bytes());
+            out.push(0);
+        }
+        out.extend_from_slice(b"1\t1\tcaf\xE9.txt\0");
+        let lines = numstat(&out);
+        let get = |p: &[u8]| lines.get(&GitPath(p.to_vec())).copied();
+        assert_eq!(get(b"src/a b.txt"), Some((3, 1)));
+        assert_eq!(get(b"new name.txt"), Some((2, 0)));
+        assert_eq!(get(b"tab\there.txt"), Some((0, 4)));
+        assert_eq!(get(b"caf\xE9.txt"), Some((1, 1)));
+        assert_eq!(get(b"logo.png"), None);
+        assert_eq!(get(b"old name.txt"), None);
+        assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn count_lines_fills_in_the_staged_and_unstaged_changes() {
+        use crate::review::commit::tests::{git_ok, repo};
+        let (_dir, root) = repo();
+        std::fs::write(root.join("a.txt"), "a base\none\ntwo\n").unwrap();
+        std::fs::write(root.join("b.txt"), "b changed\n").unwrap();
+        git_ok(&root, &["add", "b.txt"]);
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        let mut list = changes(&status(&root).unwrap());
+        count_lines(&root, &mut list);
+        let lines = |path: &str, category: Category| {
+            list.iter()
+                .find(|c| c.path.display() == path && c.category == category)
+                .unwrap()
+                .lines
+        };
+        assert_eq!(lines("a.txt", Category::Unstaged), Some((2, 0)));
+        assert_eq!(lines("b.txt", Category::Staged), Some((1, 1)));
+        assert_eq!(lines("b.txt", Category::Unstaged), Some((0, 1)));
+        assert_eq!(lines("new.txt", Category::Untracked), None);
+    }
 
     pub(crate) fn make_fixture() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();

@@ -112,6 +112,13 @@ pub struct RevealInFinder {
     pub path: std::path::PathBuf,
 }
 
+/// Browse's file tree: opens `path` in its default app (`open`).
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct OpenWithDefaultApp {
+    pub path: std::path::PathBuf,
+}
+
 /// Right-click menus of files and projects: copies `text`, a path.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = rad, no_json)]
@@ -282,6 +289,7 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &DecreaseFontSize, cx| crate::config::change_font_size(Some(-1.), cx));
     cx.on_action(|_: &ResetFontSize, cx| crate::config::change_font_size(None, cx));
     cx.on_action(|a: &RevealInFinder, cx| cx.reveal_path(&a.path));
+    cx.on_action(|a: &OpenWithDefaultApp, cx| cx.open_with_system(&a.path));
     cx.on_action(|a: &CopyPath, cx| {
         cx.write_to_clipboard(ClipboardItem::new_string(a.text.clone()))
     });
