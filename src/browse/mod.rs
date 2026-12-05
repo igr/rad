@@ -187,10 +187,27 @@ pub struct BrowseView {
     projects: HashMap<ProjectId, ProjectBrowse>,
     loading: HashMap<DocUri, Task<()>>,
     focus: FocusHandle,
-    /// The file tree, the editor and the outline.
+    /// The file tree, and the rest of the view.
     panels: FittedLayout,
+    /// The editor and the outline, above the bottom bar.
+    outline_panels: FittedLayout,
+    definition: DefinitionProbe,
     _subscriptions: Vec<Subscription>,
 }
+
+/// Go to Definition asked ahead at the caret of the open file, so the Definition button shows
+/// only where it leads to a definition.
+#[derive(Default)]
+struct DefinitionProbe {
+    /// The file, the caret and the text of the last question.
+    asked: Option<(DocUri, usize, Arc<str>)>,
+    /// The answer to it: a definition that is not the declaration under the caret.
+    leads: bool,
+    _task: Option<Task<()>>,
+}
+
+/// The probe asks once the caret rests this long.
+const DEFINITION_PROBE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl BrowseView {
     pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -218,6 +235,8 @@ impl BrowseView {
             loading: HashMap::new(),
             focus: cx.focus_handle(),
             panels: FittedLayout::default(),
+            outline_panels: FittedLayout::default(),
+            definition: DefinitionProbe::default(),
             _subscriptions: subs,
         }
     }
@@ -1318,6 +1337,58 @@ impl BrowseView {
         self.handle_nav_task(kind, task, request, window, cx);
     }
 
+    /// Asks a ready language server for the definition at the caret once the caret rests. Until
+    /// the answer comes, the button keeps the last answer in the same file. Each frame calls it,
+    /// so it skips text with unsaved changes, which it would have to copy.
+    fn probe_definition(&mut self, cx: &mut Context<Self>) {
+        let request = self
+            .active_tab(cx)
+            .is_some_and(|t| {
+                !t.dirty
+                    && matches!(
+                        self.language.read(cx).status_for(&t.uri),
+                        LanguageStatus::Ready(_)
+                    )
+            })
+            .then(|| self.cursor_request(cx))
+            .flatten();
+        let Some((project, uri, text, caret, _)) = request else {
+            self.definition = DefinitionProbe::default();
+            return;
+        };
+        if let Some((u, c, t)) = &self.definition.asked
+            && *u == uri
+            && *c == caret
+            && Arc::ptr_eq(t, &text)
+        {
+            return;
+        }
+        if self
+            .definition
+            .asked
+            .as_ref()
+            .is_none_or(|(u, ..)| *u != uri)
+        {
+            self.definition.leads = false;
+        }
+        self.definition.asked = Some((uri.clone(), caret, text.clone()));
+        self.definition._task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DEFINITION_PROBE_DELAY).await;
+            let Ok(task) = this.update(cx, |this, cx| {
+                this.language.update(cx, |l, cx| {
+                    l.probe_definition(project, &uri, text.clone(), caret, cx)
+                })
+            }) else {
+                return;
+            };
+            let leads = leads_to_definition(&uri, &text, caret, &task.await);
+            let _ = this.update(cx, |this, cx| {
+                this.definition.leads = leads;
+                cx.notify();
+            });
+        }));
+    }
+
     /// `request`: the project, the document, its text, the caret and the generation of the request.
     fn handle_nav_task(
         &mut self,
@@ -1657,6 +1728,19 @@ fn caret_on_target(uri: &DocUri, text: &str, caret: usize, target: &NavTarget) -
     let start = index.lsp_offset(text, target.range.start, target.encoding);
     let end = index.lsp_offset(text, target.range.end, target.encoding);
     (start..=end).contains(&caret)
+}
+
+/// Go to Definition's answer at `caret` leads to a definition: there is one, and it is not the
+/// declaration that holds the caret (there Definition shows its references).
+fn leads_to_definition(uri: &DocUri, text: &str, caret: usize, result: &NavResult) -> bool {
+    match result {
+        NavResult::Targets(targets) => match targets.as_slice() {
+            [] => false,
+            [one] => !caret_on_target(uri, text, caret, one),
+            _ => true,
+        },
+        NavResult::Unavailable(_) => false,
+    }
 }
 
 /// Go to File lists at most this many recent files.
@@ -1999,17 +2083,16 @@ impl BrowseView {
                     }
                     let copied = copy_reference(&menu_path, &root, "", 0..0);
                     el.context_menu(move |menu, _, _| {
-                        let menu = if is_dir {
-                            menu
-                        } else {
-                            let path = menu_path.clone();
-                            menu.menu(
-                                "Open with Default App",
-                                Box::new(OpenWithDefaultApp { path }),
-                            )
-                            .separator()
-                        };
-                        crate::app::path_items(menu, &menu_path, copied.clone())
+                        crate::app::path_items(menu, &menu_path, copied.clone()).when(
+                            !is_dir,
+                            |menu| {
+                                let path = menu_path.clone();
+                                menu.menu(
+                                    "Open with Default App",
+                                    Box::new(OpenWithDefaultApp { path }),
+                                )
+                            },
+                        )
                     })
                     .into_any_element()
                 })
@@ -2468,17 +2551,20 @@ impl BrowseView {
                 .when(navigable, |h| {
                     let definitions = open_results == Some(NavKind::Definitions);
                     let references = open_results == Some(NavKind::References);
-                    h.child(
-                        Button::new("definition")
-                            .xsmall()
-                            .label("Definition")
-                            .when(definitions, |b| b.primary())
-                            .when(!definitions, |b| b.ghost())
-                            .tooltip("Go to Definition (⌘B)")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.click_nav(NavKind::Definitions, w, cx)
-                            })),
-                    )
+                    // Only where it leads to a definition; while its panel is open, also to close it.
+                    h.when(definitions || self.definition.leads, |h| {
+                        h.child(
+                            Button::new("definition")
+                                .xsmall()
+                                .label("Definition")
+                                .when(definitions, |b| b.primary())
+                                .when(!definitions, |b| b.ghost())
+                                .tooltip("Go to Definition (⌘B)")
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.click_nav(NavKind::Definitions, w, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("references")
                             .xsmall()
@@ -2617,8 +2703,8 @@ impl BrowseView {
         }
     }
 
-    /// The bar at the bottom of the editor column, also under the results panel: the language
-    /// server's state on the left, Copy Path on the right.
+    /// The bar at the bottom of the editor column, also under the results panel and the outline:
+    /// the language server's state on the left, Copy Path on the right.
     fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
@@ -2993,6 +3079,7 @@ impl Render for BrowseView {
         {
             self.ensure_project(window, cx);
         }
+        self.probe_definition(cx);
         let Some(id) = self.selected(cx) else {
             return v_flex()
                 .size_full()
@@ -3074,8 +3161,8 @@ impl Render for BrowseView {
             .is_some_and(|p| p.left == LeftMode::Search);
         let fits = fit_sides(available, &sides);
         let (files_fit, outline_fit) = (fits[0], fits.get(1).copied());
-        let state = self.panels.state(&fits, cx);
-        let session = self.session.clone();
+        let state = self.panels.state(&fits[..1], cx);
+        let outline_state = self.outline_panels.state(&fits[1..], cx);
         let center = v_flex()
             .size_full()
             .min_w_0()
@@ -3086,9 +3173,39 @@ impl Render for BrowseView {
                     .min_h_0()
                     .child(self.render_editor(id, window, cx)),
             )
-            .children(self.render_results(id, cx))
-            .children(self.render_bottom_bar(id, cx));
-        let mut layout = h_resizable("browse-layout")
+            .children(self.render_results(id, cx));
+        // A drag saves the widths both side panels have after it, also in a narrow window:
+        // saving only the dragged one would fit the other again and move it.
+        let editor_and_outline = match outline_fit {
+            Some(fit) => {
+                let session = self.session.clone();
+                h_resizable("browse-outline-layout")
+                    .with_state(&outline_state)
+                    .on_resize(move |state, _, cx| {
+                        let sizes = state.read(cx).sizes().clone();
+                        session.update(cx, |s, cx| {
+                            s.update_ui(cx, |ui| {
+                                ui.file_panel_width = files_fit.width;
+                                if let Some(w) = sizes.get(1) {
+                                    ui.outline_width = f32::from(*w);
+                                }
+                            })
+                        });
+                    })
+                    .child(resizable_panel().child(center))
+                    .child(
+                        resizable_panel()
+                            .size(px(outline_width))
+                            .size_range(fit.range(140.0..520.0))
+                            .fixed()
+                            .child(side_panel(self.render_outline(id, cx), cx)),
+                    )
+                    .into_any_element()
+            }
+            None => center.into_any_element(),
+        };
+        let session = self.session.clone();
+        let layout = h_resizable("browse-layout")
             .with_state(&state)
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
@@ -3097,8 +3214,8 @@ impl Render for BrowseView {
                         if let Some(w) = sizes.first() {
                             ui.file_panel_width = f32::from(*w);
                         }
-                        if sizes.len() == 3 {
-                            ui.outline_width = f32::from(sizes[2]);
+                        if let Some(fit) = outline_fit {
+                            ui.outline_width = fit.width;
                         }
                     })
                 });
@@ -3110,16 +3227,16 @@ impl Render for BrowseView {
                     .fixed()
                     .child(side_panel(self.render_left(id, cx), cx)),
             )
-            .child(resizable_panel().child(center));
-        if let Some(fit) = outline_fit {
-            layout = layout.child(
-                resizable_panel()
-                    .size(px(outline_width))
-                    .size_range(fit.range(140.0..520.0))
-                    .fixed()
-                    .child(side_panel(self.render_outline(id, cx), cx)),
+            // The outline ends above the bottom bar, which runs under the editor and the outline.
+            .child(
+                resizable_panel().child(
+                    v_flex()
+                        .size_full()
+                        .min_w_0()
+                        .child(div().flex_1().min_h_0().child(editor_and_outline))
+                        .children(self.render_bottom_bar(id, cx)),
+                ),
             );
-        }
         let top_row = h_flex()
             .gap_2()
             .px_2()
@@ -3274,11 +3391,11 @@ mod tests {
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
         RowIcon, caret_on_target, checker_squares, copy_reference, data_url_picture,
-        is_definition_click, language_label, nav_reply_action, numbered_tab, released_uris,
-        result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
+        is_definition_click, language_label, leads_to_definition, nav_reply_action, numbered_tab,
+        released_uris, result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
-    use crate::language::{LanguageStatus, NavTarget};
+    use crate::language::{LanguageStatus, NavResult, NavTarget};
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
     use gpui_kit::{Bounds, Modifiers, MouseButton, point, px, size};
     use std::path::{Path, PathBuf};
@@ -3303,6 +3420,34 @@ mod tests {
         assert!(!caret_on_target(&here, text, 0, &target(&here)));
         let other = DocUri::File(PathBuf::from("/p/B.java"));
         assert!(!caret_on_target(&here, text, run, &target(&other)));
+    }
+
+    #[test]
+    fn definition_leads_somewhere_only_from_a_name_that_is_not_its_declaration() {
+        let text = "class A {\n  void run() {}\n}\n";
+        let here = DocUri::File(PathBuf::from("/p/A.java"));
+        let other = DocUri::File(PathBuf::from("/p/B.java"));
+        let target = |uri: &DocUri| NavTarget {
+            uri: uri.clone(),
+            range: lsp_types::Range::new(
+                lsp_types::Position::new(1, 7),
+                lsp_types::Position::new(1, 10),
+            ),
+            encoding: PositionEncoding::Utf16,
+            snippet: None,
+            scope: None,
+        };
+        let run = text.find("run").unwrap();
+        let leads = |caret, result: NavResult| leads_to_definition(&here, text, caret, &result);
+        assert!(!leads(run, NavResult::Targets(vec![target(&here)])));
+        assert!(leads(0, NavResult::Targets(vec![target(&here)])));
+        assert!(leads(run, NavResult::Targets(vec![target(&other)])));
+        assert!(leads(
+            run,
+            NavResult::Targets(vec![target(&here), target(&other)])
+        ));
+        assert!(!leads(run, NavResult::Targets(Vec::new())));
+        assert!(!leads(run, NavResult::Unavailable("starting".into())));
     }
 
     #[test]

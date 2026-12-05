@@ -527,6 +527,25 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 164 | Open the Review menu in Browse, then in Review (Uncommitted, no file checked), after you check a file and type a message, and while a Pull runs. Choose Branch Commits, Uncommitted, Toggle Tree, Toggle Split Diff, Commit, Pull and New Branch… | In Browse all items are grey. In Review the modes, Toggle Tree and Toggle Split Diff are on, and Open in Browse while a file is selected; Commit is on only with a checked file and a message; the Git commands are grey while one runs; Create Pull Request on GitHub shows on only when the Pull Request button shows. Each item does what its button does. View has no Toggle Tree or Toggle Split Diff | **Passed** (2026-12-05, batches S8 and S9): every state as expected, read with the menu open; a Pull ran 15 s, and the Git items were off meanwhile |
 
+## Right-click menu order and button icons (added 2026-12-05)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 165 | Right-click a file, then a folder, in Browse's file tree. In Review, right-click the selected file, another file and a deleted file in the list; choose Open in Browse for the other file. Look at the buttons over the diff, then click Split | Browse: Copy Path, a separator, Reveal in Finder, Open with Default App; the folder has no Open with Default App. Review: Copy Path, a separator, Open in Browse, which is off for the deleted file. Open in Browse selects the file and shows it in Browse. Open in Browse has a file icon; Split has a two-column icon, and after the click Unified has a two-row icon | **Passed** (2026-12-05, batch S10): both menus in that order, Open in Browse grey for gone.txt, new.txt opened in Browse and was selected in Review; the icons as expected |
+| 166 | In the Projects bar right-click an open project, then a closed one. In Browse right-click a file and a folder in the file tree | The project menu starts with Copy Path, a separator, Reveal in Finder and a separator; then Close (open project) or Open and Open in New Window (closed project), New Shell, Move to Group ▸, a separator, Remove…. Browse's menus are as in #165 | **Passed** (2026-12-05, batch S11): both project menus and both Browse menus in that order |
+
+## Definition button (added 2026-12-05)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 167 | In a Rust file with a ready server, put the caret on a keyword, on a function's declaration, on a call of it, on a call of a function in another file, and on an empty line; wait a second each time. Click Definition on the call into the other file | Definition shows only on the two calls; References always shows. Definition opens the other file at the declaration, and there the button is gone | **Passed** (2026-12-05, batch S13): Definition showed on the calls of `helper` and `double`, not on `mod`, on `helper`'s declaration or on the empty line; References always showed. Definition opened util.rs with `double` selected and no Definition button; Back returned to main.rs, with the button |
+
+## Bottom bars under the side panels (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 168 | In Browse, open a file that has an outline (a YAML file, say) with the outline shown, then hide and show the outline. In Review, open and close the Tree. Drag the edges of the file tree, the outline, the list and the Tree | The outline and the Tree end above the bottom bar, which runs to the right edge of the window. Opening the Tree does not change Review's bottom row. The drags resize the panels as before, and the bottom bar follows the left panel's edge | **Passed** (2026-12-06, batch S14): the outline and the Tree end at the bar's top border, which runs to the window's right edge; Review's bottom row is the same, pixel for pixel, with the Tree open and closed; after the drags the saved widths match the panels |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

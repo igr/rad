@@ -482,7 +482,13 @@ impl RadWindow {
                 })
             });
             let (sub_weak, sub_groups) = (weak.clone(), groups.clone());
-            let menu = first
+            let menu = match &root {
+                Some(root) => {
+                    crate::app::path_items(menu, root, root.display().to_string()).separator()
+                }
+                None => menu,
+            };
+            first
                 .into_iter()
                 .chain(new_shell)
                 .fold(menu, |menu, item| menu.item(item))
@@ -503,13 +509,8 @@ impl RadWindow {
                     });
                     sub.item(move_to(None, "No Group".into()))
                 })
-                .separator();
-            match &root {
-                Some(root) => crate::app::path_items(menu, root, root.display().to_string())
-                    .separator()
-                    .item(remove),
-                None => menu.item(remove),
-            }
+                .separator()
+                .item(remove)
         }
     }
 

@@ -1284,8 +1284,30 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Test: `the_review_menu_has_the_modes_the_panels_and_the_git_commands`. Manual check #164 passed in GUI batches S8 and S9: they read each item's state through accessibility with the menu open, in Browse, in Review with and without a checked file and a message, and while a Pull ran.
 - Side note of S8 and S9, not from this change: the first diff after the start draws its rows about 160 pt wide; the next redraw (a view switch or a toggle) fills the panel. Not fixed; the cause is not confirmed.
 
+## Right-click menu order, two button icons (2026-12-05)
+
+- The owner set the order of the right-click menus. Browse's file tree: Copy Path, a separator, Reveal in Finder, then Open with Default App (files only). Review's list: Copy Path, a separator, Open in Browse; Reveal in Finder is no longer there. A project in the Projects bar: Copy Path, a separator, Reveal in Finder, a separator, then the project's items (Close or Open, New Shell, Move to Group, Remove…). `app::path_items` gives Copy Path, the separator and Reveal in Finder to Browse's tree and the Projects bar.
+- Open in Browse in Review's list sends `OpenRowInBrowse` with the row's worktree and `Change`. Review selects the row, unless it is selected already, and runs `open_in_browse`, so a picked line counts only for the selected row. The right-click focuses Review first, as in the Tree's commit menu, because the native menu sends its action to the focused element. The item is off when `browse_target` finds no file on the row's new side (a deleted file or a submodule).
+- Over the diff, Open in Browse has the `FileCode` icon, and the split toggle has `Columns2` ("Split") or `Rows2` ("Unified"). Both were already in `ExtraIcons`.
+- UI only. Manual checks #165 and #166 (the Projects bar) passed in GUI batches S10 and S11.
+
+## The Definition button only where it leads to a definition (2026-12-05)
+
+- The owner asked to hide the Definition button when it has nothing to show: on a declaration it opened the references. Browse's render calls `probe_definition`: 300 ms after the caret of the active tab rests, it asks `LanguageManager::probe_definition`, only while the file's server is ready and the text has no unsaved changes. `leads_to_definition` reads the answer: no target, or only the declaration that holds the caret, hides the button. Until a new answer comes, the button keeps the last answer for the same file; another file starts without it. While the Definitions panel is open, the button stays, so it can close the panel.
+- The probe is keyed by the file, the caret and the text (`Arc::ptr_eq`), so a frame without a change asks nothing. A new question drops the waiting one.
+- `navigation` got an `explain` flag: the probe skips the Kotlin note of an empty Java answer, which walks the build folder.
+- ⌘B, ⌘-click and Go to Definition in the editor's menu still list the references on a declaration.
+- Test: `definition_leads_somewhere_only_from_a_name_that_is_not_its_declaration`. Manual check #167 passed in GUI batch S13.
+
+## Bottom bars under the side panels (2026-12-06)
+
+- The owner asked that Browse's outline and Review's Tree end above the bottom bar, so the Tree does not narrow Review's bottom row. The bar now runs under the right panel too.
+- Each view has two resizable groups: the left panel and the rest (`panels`), and in the rest the middle and the right panel (`outline_panels`, `tree_panels`), above the bottom bar. A drag in either group saves the widths both side panels then have, as one group did before.
+- Review fits its bottom row's labels to the width of the diff and the Tree together.
+- UI only. Manual check #168 passed in GUI batch S14.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream), scroll-restore check for Back/Forward on long files.
-3. The first diff after the start is drawn narrow until the next redraw (side note of #164).
+3. The first diff after the start is drawn narrow until the next redraw (side note of #164; seen again in S10).

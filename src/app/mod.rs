@@ -135,7 +135,8 @@ pub struct CopyPath {
     pub text: String,
 }
 
-/// Adds Reveal in Finder (off when `path` is gone) and Copy Path, which copies `copied`.
+/// Adds Copy Path, which copies `copied`, a separator, and Reveal in Finder (off when `path` is
+/// gone).
 pub fn path_items(
     menu: gpui_kit::component::menu::PopupMenu,
     path: &std::path::Path,
@@ -144,8 +145,9 @@ pub fn path_items(
     let reveal = Box::new(RevealInFinder {
         path: path.to_path_buf(),
     });
-    menu.menu_with_disabled("Reveal in Finder", reveal, !path.exists())
-        .menu("Copy Path", Box::new(CopyPath { text: copied }))
+    menu.menu("Copy Path", Box::new(CopyPath { text: copied }))
+        .separator()
+        .menu_with_disabled("Reveal in Finder", reveal, !path.exists())
 }
 
 /// The item after (`forward`) or before `current` among `count` items, going round at the ends

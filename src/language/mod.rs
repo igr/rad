@@ -1147,7 +1147,36 @@ impl LanguageManager {
         offset: usize,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
-        self.navigation(project, uri, text, offset, "textDocument/definition", cx)
+        self.navigation(
+            project,
+            uri,
+            text,
+            offset,
+            "textDocument/definition",
+            true,
+            cx,
+        )
+    }
+
+    /// Go to Definition asked ahead for Browse's Definition button. Nobody reads its answer, so an
+    /// empty one does not look for Kotlin sources to explain itself.
+    pub fn probe_definition(
+        &mut self,
+        project: ProjectId,
+        uri: &DocUri,
+        text: Arc<str>,
+        offset: usize,
+        cx: &mut Context<Self>,
+    ) -> Task<NavResult> {
+        self.navigation(
+            project,
+            uri,
+            text,
+            offset,
+            "textDocument/definition",
+            false,
+            cx,
+        )
     }
 
     pub fn references(
@@ -1158,9 +1187,18 @@ impl LanguageManager {
         offset: usize,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
-        self.navigation(project, uri, text, offset, "textDocument/references", cx)
+        self.navigation(
+            project,
+            uri,
+            text,
+            offset,
+            "textDocument/references",
+            true,
+            cx,
+        )
     }
 
+    /// `explain`: an empty Java definition says when Kotlin sources may be the cause.
     #[allow(clippy::too_many_arguments)]
     fn navigation(
         &mut self,
@@ -1169,6 +1207,7 @@ impl LanguageManager {
         text: Arc<str>,
         offset: usize,
         method: &'static str,
+        explain: bool,
         cx: &mut Context<Self>,
     ) -> Task<NavResult> {
         let (key, conn, mut params) = match self.position_request(project, uri, text, offset, cx) {
@@ -1226,7 +1265,7 @@ impl LanguageManager {
                 .read_with(cx, |this: &Self, _| this.servers.get(&key).map(|s| s.encoding).unwrap_or_default())
                 .unwrap_or_default();
             let mut targets = parse_locations(&value, encoding, &scope);
-            if targets.is_empty() && is_java && method == "textDocument/definition" {
+            if explain && targets.is_empty() && is_java && method == "textDocument/definition" {
                 let hint = mixed_hint.clone();
                 let hint = cx.background_spawn(async move { hint() }).await;
                 if !hint.is_empty() {

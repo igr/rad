@@ -44,8 +44,8 @@ use crate::app::layout::{
 };
 use crate::app::{
     CommitChecked, CopyPath, CreatePullRequest, ForcePushBranch, NewBranch, OpenInBrowse,
-    PullBranch, PushBranch, REVIEW_CONTEXT, RevealInFinder, ShowBranchCommits, ShowUncommitted,
-    ToggleDiffLayout, ToggleTree, UpdateBranch,
+    PullBranch, PushBranch, REVIEW_CONTEXT, ShowBranchCommits, ShowUncommitted, ToggleDiffLayout,
+    ToggleTree, UpdateBranch,
 };
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
@@ -132,6 +132,14 @@ struct CopyCommitMessage {
 #[action(namespace = review, no_json)]
 struct OpenOnGitHub {
     url: String,
+}
+
+/// List menu: opens the row's file in Browse, as a click on the row and Open in Browse do.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct OpenRowInBrowse {
+    worktree: PathBuf,
+    change: Change,
 }
 
 /// The branches of the Tree's branch list for the shown worktree, while the Tree is open.
@@ -955,8 +963,10 @@ pub struct ReviewView {
     results: HashMap<PathBuf, Result<String, String>>,
     /// The scroll position of the shown result: a Generate error shows its end.
     result_scroll: ScrollHandle,
-    /// The list, the diff and the Tree.
+    /// The list, and the rest of the view.
     panels: FittedLayout,
+    /// The diff and the Tree, above the bottom bar.
+    tree_panels: FittedLayout,
     _preview_task: Option<Task<()>>,
     _write_task: Option<Task<()>>,
     /// The worktree whose commit message the `commit_message` command is writing.
@@ -1052,6 +1062,7 @@ impl ReviewView {
             results: HashMap::new(),
             result_scroll: ScrollHandle::new(),
             panels: FittedLayout::default(),
+            tree_panels: FittedLayout::default(),
             _preview_task: None,
             _write_task: None,
             generating: None,
@@ -2030,7 +2041,8 @@ impl ReviewView {
         field.update(cx, |i, cx| i.focus(window, cx));
     }
 
-    /// Review's bottom bar, under the diff as Browse's is under the editor: Pull, Update and New
+    /// Review's bottom bar, under the diff and the Tree as Browse's is under the editor and the
+    /// outline: Pull, Update and New
     /// Branch on the left; Pull Request, Force Push and Push on the right. They act on the
     /// selected project's worktree. When `width` px is too narrow for all labels, buttons give up
     /// their labels, New Branch first and Push last; Pull and Push keep their counts.
@@ -2208,6 +2220,21 @@ impl ReviewView {
         });
         self.session
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
+    }
+
+    fn open_row_in_browse(
+        &mut self,
+        a: &OpenRowInBrowse,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selected = self.selection.as_ref().is_some_and(|s| {
+            s.worktree == a.worktree && s.category == a.change.category && s.path == a.change.path
+        });
+        if !selected {
+            self.select(a.worktree.clone(), a.change.clone(), cx);
+        }
+        self.open_in_browse(window, cx);
     }
 
     /// Collapses or expands a folder of a category's tree.
@@ -2991,7 +3018,7 @@ impl ReviewView {
                             let mode = change.mode_change.clone();
                             let lines = change.lines;
                             let letter = change.kind.letter();
-                            let file = worktree.join(change.path.as_path());
+                            let menu = (view.clone(), worktree.clone(), list.clone());
                             base.pl(tree_indent(depth))
                                 .rounded(theme.radius)
                                 .when(selected, |d| d.bg(theme.accent))
@@ -3078,15 +3105,23 @@ impl ReviewView {
                                 })
                                 .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                     cx.stop_propagation();
-                                    let reveal = Box::new(RevealInFinder { path: file.clone() });
+                                    let (view, worktree, list) = &menu;
+                                    // Open in Browse goes to the focused element: focus Review first.
+                                    let _ =
+                                        view.update(cx, |this, cx| this.focus.focus(window, cx));
+                                    let change = list[index].clone();
+                                    let no_file =
+                                        browse_target(worktree, &change, DiffSide::Modified)
+                                            .is_none();
                                     let copy = Box::new(CopyPath { text: path.clone() });
+                                    let open = Box::new(OpenRowInBrowse {
+                                        worktree: worktree.clone(),
+                                        change,
+                                    });
                                     NativeMenu::new()
-                                        .menu_with_disabled(
-                                            "Reveal in Finder",
-                                            !file.exists(),
-                                            reveal,
-                                        )
                                         .menu("Copy Path", copy)
+                                        .separator()
+                                        .menu_with_disabled("Open in Browse", no_file, open)
                                         .show(ev.position, window, cx);
                                 })
                                 .into_any_element()
@@ -3625,6 +3660,7 @@ impl ReviewView {
                     .child(
                         Button::new("open-in-browse")
                             .xsmall()
+                            .icon(Icon::new(IconName::FileCode))
                             .label("Open in Browse")
                             .tooltip("Open the picked line (or file) in Browse. Click a line number in the diff to pick a line. HEAD and index sides open read-only snapshots.")
                             .on_click(cx.listener(|this, _, window, cx| this.open_in_browse(window, cx))),
@@ -3633,6 +3669,7 @@ impl ReviewView {
                         Button::new("toggle-split")
                             .xsmall()
                             .ghost()
+                            .icon(Icon::new(if split { IconName::Rows2 } else { IconName::Columns2 }))
                             .label(if split { "Unified" } else { "Split" })
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(&ToggleDiffLayout, window, cx))),
                     ),
@@ -3694,9 +3731,10 @@ impl Render for ReviewView {
         }
         let fits = fit_sides(available, &sides);
         let (list_fit, tree_fit) = (fits[0], fits.get(1).copied());
-        let middle = available - list_fit.width - tree_fit.map_or(0., |f| f.width);
-        let state = self.panels.state(&fits, cx);
-        let session = self.session.clone();
+        // The bottom bar runs under the diff and the Tree.
+        let bar_width = available - list_fit.width;
+        let state = self.panels.state(&fits[..1], cx);
+        let tree_state = self.tree_panels.state(&fits[1..], cx);
         // While a commit of the Tree is shown, no mode is.
         let current = (self.shown_commit.is_none()).then_some(mode);
         let modes = [
@@ -3786,19 +3824,61 @@ impl Render for ReviewView {
                             .build(window, cx)
                     })
             });
-        let mut layout = h_resizable("review-layout")
+        let preview = div().size_full().min_w_0().child(self.render_preview(cx));
+        // A drag saves the widths both side panels have after it, also in a narrow window:
+        // saving only the dragged one would fit the other again and move it.
+        let diff_and_tree = match tree_fit {
+            Some(fit) => {
+                let session = self.session.clone();
+                h_resizable("review-tree-layout")
+                    .with_state(&tree_state)
+                    .on_resize(move |state, _, cx| {
+                        let sizes = state.read(cx).sizes().clone();
+                        session.update(cx, |s, cx| {
+                            s.update_ui(cx, |ui| {
+                                ui.review_list_width = list_fit.width;
+                                if let Some(w) = sizes.get(1) {
+                                    ui.review_tree_width = f32::from(*w);
+                                }
+                            })
+                        });
+                    })
+                    .child(resizable_panel().child(preview))
+                    .child(
+                        resizable_panel()
+                            .size(px(tree_width))
+                            .size_range(fit.range(220.0..700.0))
+                            .fixed()
+                            .child(
+                                v_flex()
+                                    .size_full()
+                                    .bg(crate::config::colors(cx).panel_background)
+                                    .border_l_1()
+                                    .border_color(cx.theme().border)
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(self.render_tree(window, cx)),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
+            }
+            None => preview.into_any_element(),
+        };
+        let session = self.session.clone();
+        let layout = h_resizable("review-layout")
             .with_state(&state)
             .on_resize(move |state, _, cx| {
                 let sizes = state.read(cx).sizes().clone();
-                // The widths the panels have after the drag, also in a narrow window: saving
-                // only the dragged one would fit the others again and move them.
                 session.update(cx, |s, cx| {
                     s.update_ui(cx, |ui| {
                         if let Some(w) = sizes.first() {
                             ui.review_list_width = f32::from(*w);
                         }
-                        if sizes.len() == 3 {
-                            ui.review_tree_width = f32::from(sizes[2]);
+                        if let Some(fit) = tree_fit {
+                            ui.review_tree_width = fit.width;
                         }
                     })
                 });
@@ -3819,31 +3899,16 @@ impl Render for ReviewView {
                             .children(commit_box),
                     ),
             )
+            // The Tree ends above the bottom bar, so opening it does not narrow the bar.
             .child(
                 resizable_panel().child(
                     v_flex()
                         .size_full()
                         .min_w_0()
-                        .child(div().flex_1().min_h_0().child(self.render_preview(cx)))
-                        .child(self.render_bottom_bar(middle, window, cx)),
+                        .child(div().flex_1().min_h_0().child(diff_and_tree))
+                        .child(self.render_bottom_bar(bar_width, window, cx)),
                 ),
             );
-        if let Some(fit) = tree_fit {
-            layout = layout.child(
-                resizable_panel()
-                    .size(px(tree_width))
-                    .size_range(fit.range(220.0..700.0))
-                    .fixed()
-                    .child(
-                        v_flex()
-                            .size_full()
-                            .bg(crate::config::colors(cx).panel_background)
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .child(div().flex_1().min_h_0().child(self.render_tree(window, cx))),
-                    ),
-            );
-        }
         let (can_commit, remote_ready) = (self.can_commit_now(cx), self.remote_ready(cx));
         let pull_request = self.pull_request_url(cx);
         let can_open = self.selection.is_some() && self.selected_change.is_some();
@@ -3906,6 +3971,7 @@ impl Render for ReviewView {
             }))
             .on_action(cx.listener(|_, a: &CopyCommitMessage, _, cx| copy_message(a, cx)))
             .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
+            .on_action(cx.listener(Self::open_row_in_browse))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
             }))
