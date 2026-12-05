@@ -414,6 +414,7 @@ impl RadWindow {
         let here = ws.is_open(id, cx);
         let elsewhere = ws.window_of(id, cx).filter(|key| *key != ws.key);
         let current = ws.store(cx).project(id).and_then(|p| p.group);
+        let root = ws.store(cx).project(id).map(|p| p.root.clone());
         let groups: Vec<(GroupId, SharedString)> = ws
             .store(cx)
             .sorted_groups()
@@ -454,7 +455,7 @@ impl RadWindow {
                 })
             };
             let (sub_weak, sub_groups) = (weak.clone(), groups.clone());
-            first
+            let menu = first
                 .into_iter()
                 .fold(menu, |menu, item| menu.item(item))
                 .submenu("Move to Group", window, cx, move |sub, _, _| {
@@ -474,8 +475,13 @@ impl RadWindow {
                     });
                     sub.item(move_to(None, "No Group".into()))
                 })
-                .separator()
-                .item(remove)
+                .separator();
+            match &root {
+                Some(root) => crate::app::path_items(menu, root, root.display().to_string())
+                    .separator()
+                    .item(remove),
+                None => menu.item(remove),
+            }
         }
     }
 

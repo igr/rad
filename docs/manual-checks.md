@@ -487,6 +487,15 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 151 | In the Tree click a commit that has a branch badge. Then pick an origin branch that does not have that commit | The commit's details still show its ref names | Not run yet |
 | 152 | In the Projects bar unfold a group that has projects, with a project outside any group too | Each project of the group starts where the group's name starts, right of the group's icon. A project outside any group starts at the left edge, as before | Not run yet |
 
+## GitHub links, ahead and behind counts, Reveal in Finder (added 2026-12-05)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 153 | In Review, on a branch that tracks `origin/<branch>`, make 2 commits. Then push a commit to that branch from another clone and press ⌘R (the Tree fetches) | Push reads "Push ↑2" and Pull reads "Pull ↓1". After Pull and Push both read "Pull" and "Push" again. While one runs, its button says "Pulling…" or "Pushing…" | Not run yet |
+| 154 | In a project whose `origin` is on GitHub, check out a new branch, push it, and look at the bottom row. Click Pull Request. Then check out `main`, and open a project whose `origin` is not on GitHub | Pull Request shows before Force Push once the branch has its upstream on `origin`, and opens GitHub's "Open a pull request" page for that branch. On `main`, on a branch without an upstream, and in the other project it does not show | Not run yet |
+| 155 | In the Tree right-click a pushed commit, then click Open on GitHub. Do the same in a project whose `origin` is not on GitHub | The browser opens the commit's page on GitHub. In the other project the menu has no Open on GitHub | Not run yet |
+| 156 | Right-click a file and a folder in Browse's file tree, a changed file and a deleted file in Review's list, and a project in the Projects bar. Click Reveal in Finder, then Copy Path and paste each into a terminal | Each menu has Reveal in Finder and Copy Path. Finder opens with the file, folder or project folder selected. Copy Path pastes `src/app/mod.rs` (Browse and Review, from the project and repository folders) and the full folder path (a project). For the deleted file, Reveal in Finder is off | Not run yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

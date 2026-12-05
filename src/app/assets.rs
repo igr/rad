@@ -47,6 +47,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUpFromLine,
         ArrowDownToLine,
         GitPullRequestArrow,
+        GitPullRequest,
         Pencil,
         ArrowBigUpDash,
         Package,

@@ -105,6 +105,33 @@ pub struct SelectTab {
     pub number: usize,
 }
 
+/// Right-click menus of files and projects: shows `path` in Finder.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct RevealInFinder {
+    pub path: std::path::PathBuf,
+}
+
+/// Right-click menus of files and projects: copies `text`, a path.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct CopyPath {
+    pub text: String,
+}
+
+/// Adds Reveal in Finder (off when `path` is gone) and Copy Path, which copies `copied`.
+pub fn path_items(
+    menu: gpui_kit::component::menu::PopupMenu,
+    path: &std::path::Path,
+    copied: String,
+) -> gpui_kit::component::menu::PopupMenu {
+    let reveal = Box::new(RevealInFinder {
+        path: path.to_path_buf(),
+    });
+    menu.menu_with_disabled("Reveal in Finder", reveal, !path.exists())
+        .menu("Copy Path", Box::new(CopyPath { text: copied }))
+}
+
 /// The item after (`forward`) or before `current` among `count` items, going round at the ends
 /// (the editor tabs and the sessions with ⇧⌘[ ⇧⌘]). Without a current item: the
 /// first going forward, the last going back.
@@ -254,6 +281,10 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &IncreaseFontSize, cx| crate::config::change_font_size(Some(1.), cx));
     cx.on_action(|_: &DecreaseFontSize, cx| crate::config::change_font_size(Some(-1.), cx));
     cx.on_action(|_: &ResetFontSize, cx| crate::config::change_font_size(None, cx));
+    cx.on_action(|a: &RevealInFinder, cx| cx.reveal_path(&a.path));
+    cx.on_action(|a: &CopyPath, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string(a.text.clone()))
+    });
     palette::watch_double_shift(cx);
     // A note about the project list (for example a failed save) shows once, in the front window.
     let projects = cx.global::<AppProjects>().0.clone();

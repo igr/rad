@@ -69,6 +69,10 @@ pub struct BranchInfo {
     /// `None` on an unborn branch (`# branch.oid (initial)`).
     pub oid: Option<String>,
     pub head: Option<String>,
+    /// The upstream branch, such as `origin/main`.
+    pub upstream: Option<String>,
+    /// Commits ahead of and behind the upstream; `None` when it is gone.
+    pub ahead_behind: Option<(u32, u32)>,
 }
 
 impl BranchInfo {
@@ -153,6 +157,15 @@ pub fn parse(output: &[u8]) -> Result<Status, ParseError> {
                     }
                     "branch.head" => {
                         status.branch.head = (value != "(detached)").then_some(value);
+                    }
+                    "branch.upstream" => status.branch.upstream = Some(value),
+                    "branch.ab" => {
+                        status.branch.ahead_behind = value.split_once(' ').and_then(|(a, b)| {
+                            Some((
+                                a.strip_prefix('+')?.parse().ok()?,
+                                b.strip_prefix('-')?.parse().ok()?,
+                            ))
+                        });
                     }
                     _ => {}
                 }
@@ -280,6 +293,29 @@ mod tests {
             status.entries[2].path.display(),
             "untracked dir/new file.txt"
         );
+    }
+
+    #[test]
+    fn parses_upstream_and_ahead_behind() {
+        let mut out = Vec::new();
+        out.extend(rec("# branch.oid abc123"));
+        out.extend(rec("# branch.head feature"));
+        out.extend(rec("# branch.upstream origin/feature"));
+        out.extend(rec("# branch.ab +3 -2"));
+        let branch = parse(&out).unwrap().branch;
+        assert_eq!(branch.upstream.as_deref(), Some("origin/feature"));
+        assert_eq!(branch.ahead_behind, Some((3, 2)));
+
+        // Git prints no `branch.ab` when the upstream branch is gone.
+        let mut out = Vec::new();
+        out.extend(rec("# branch.head feature"));
+        out.extend(rec("# branch.upstream origin/gone"));
+        let branch = parse(&out).unwrap().branch;
+        assert_eq!(branch.upstream.as_deref(), Some("origin/gone"));
+        assert_eq!(branch.ahead_behind, None);
+
+        let branch = parse(&rec("# branch.ab +x -1")).unwrap().branch;
+        assert_eq!(branch.ahead_behind, None);
     }
 
     #[test]

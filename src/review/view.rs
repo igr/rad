@@ -27,7 +27,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::branch::{self, BranchOutcome};
+use super::branch::{self, BranchOutcome, DEFAULT_BASES};
 use super::checks::{Checks, checkable};
 use super::commit;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
@@ -40,7 +40,9 @@ use super::model::{Change, ChangeKind, changes};
 use super::push::{self, BranchLists, BranchTip};
 use super::status::{BranchInfo, GitPath};
 use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
-use crate::app::{OpenInBrowse, REVIEW_CONTEXT, ToggleDiffLayout, ToggleTree};
+use crate::app::{
+    CopyPath, OpenInBrowse, REVIEW_CONTEXT, RevealInFinder, ToggleDiffLayout, ToggleTree,
+};
 use crate::browse::document::{DocUri, GitRev};
 use crate::browse::{BrowseView, Reveal};
 use crate::config::CommitMessage;
@@ -111,6 +113,13 @@ struct UseAsBase {
 #[action(namespace = review, no_json)]
 struct CopyCommitId {
     id: String,
+}
+
+/// Tree menu: opens the commit's page on GitHub.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct OpenOnGitHub {
+    url: String,
 }
 
 /// The branches of the Tree's branch list for the shown worktree, while the Tree is open.
@@ -391,6 +400,8 @@ struct WorktreeReview {
     status: Load<(BranchInfo, Arc<[Change]>)>,
     /// The branch comparison of the current mode; not computed in Uncommitted mode.
     branch: Load<BranchOutcome>,
+    /// Origin's GitHub page, such as `https://github.com/owner/repo`.
+    github: Option<String>,
     refreshing: bool,
     /// Another refresh was requested while one was running.
     pending: bool,
@@ -849,16 +860,31 @@ impl RemoteAction {
     }
 
     /// The text of this action's button in the bottom bar, while `running` runs. New Branch asks
-    /// for a name first, so its button ends with "…".
-    fn button_label(&self, running: Option<&Self>) -> &'static str {
-        match (self, running) {
-            (_, Some(r)) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
-                self.running()
+    /// for a name first, so its button ends with "…". Pull and Push count the commits they would
+    /// move, from the branch's commits `ahead_behind` its upstream.
+    fn button_label(
+        &self,
+        running: Option<&Self>,
+        ahead_behind: Option<(u32, u32)>,
+    ) -> SharedString {
+        match (self, running, ahead_behind.unwrap_or_default()) {
+            (_, Some(r), _) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
+                self.running().into()
             }
-            (Self::NewBranch(_), _) => "New Branch…",
-            _ => self.label(),
+            (Self::NewBranch(_), ..) => "New Branch…".into(),
+            (Self::Pull, _, (_, behind)) if behind > 0 => format!("Pull ↓{behind}").into(),
+            (Self::Push, _, (ahead, _)) if ahead > 0 => format!("Push ↑{ahead}").into(),
+            _ => self.label().into(),
         }
     }
+}
+
+/// The branch on origin that a pull request would come from: the upstream `origin/<name>`,
+/// unless it is the base branch.
+fn pull_request_branch<'a>(upstream: Option<&'a str>, base: Option<&str>) -> Option<&'a str> {
+    let name = upstream?.strip_prefix("origin/")?;
+    let base = base.map(|b| b.strip_prefix("origin/").unwrap_or(b));
+    (base != Some(name) && !DEFAULT_BASES.contains(&name)).then_some(name)
 }
 
 pub struct ReviewView {
@@ -1106,6 +1132,7 @@ impl ReviewView {
                         projects,
                         status: Load::Loading,
                         branch: Load::Loading,
+                        github: None,
                         refreshing: false,
                         pending: false,
                         _task: None,
@@ -1163,7 +1190,7 @@ impl ReviewView {
                         let branch = (mode == ReviewMode::BranchCommits).then(|| {
                             branch::branch_diff(&r, b.as_deref()).map_err(|e| format!("{e:#}"))
                         });
-                        anyhow::Ok((status.branch, list, branch))
+                        anyhow::Ok((status.branch, list, branch, push::origin_web_url(&r)))
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -1176,9 +1203,10 @@ impl ReviewView {
                     };
                     w.refreshing = false;
                     match result {
-                        Ok((info, list, branch)) => {
+                        Ok((info, list, branch, github)) => {
                             this.checks.retain_listed(&root, &list);
                             w.status = Load::Ready((info, list));
+                            w.github = github;
                             if let Some(branch) = branch.filter(|_| current) {
                                 w.branch = match branch {
                                     Ok(outcome) => Load::Ready(outcome),
@@ -1968,13 +1996,28 @@ impl ReviewView {
             .filter(|(_, root)| shown.as_ref() == Some(root))
             .map(|(action, _)| action);
         let off = self.remote_action.is_some() || shown.is_none();
+        let w = shown
+            .as_ref()
+            .and_then(|root| self.worktrees.iter().find(|w| &w.info.root == root));
+        let branch = w.and_then(|w| match &w.status {
+            Load::Ready((b, _)) => Some(b),
+            _ => None,
+        });
+        let ahead_behind = branch.and_then(|b| b.ahead_behind);
+        let store = self.session.read(cx).store(cx);
+        let base = shown.as_ref().and_then(|root| store.review_base.get(root));
+        let pull_request = w.and_then(|w| {
+            let upstream = branch?.upstream.as_deref();
+            let name = pull_request_branch(upstream, base.map(String::as_str))?;
+            Some(push::pull_request_url(w.github.as_deref()?, name))
+        });
         let button =
             |id: &'static str, action: RemoteAction, icon: IconName, tooltip: &'static str| {
                 Button::new(id)
                     .small()
                     .ghost()
                     .icon(Icon::new(icon))
-                    .label(action.button_label(running))
+                    .label(action.button_label(running, ahead_behind))
                     .tooltip(tooltip)
                     .disabled(off)
             };
@@ -2012,6 +2055,17 @@ impl ReviewView {
                 .on_click(cx.listener(|this, _, window, cx| this.ask_new_branch(window, cx))),
             )
             .child(div().flex_1())
+            .when_some(pull_request, |bar, url| {
+                bar.child(
+                    Button::new("review-pull-request")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::GitPullRequest))
+                        .label("Pull Request")
+                        .tooltip("Open GitHub's page that creates a pull request for this branch")
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .child(
                 button(
                     "review-force-push",
@@ -2825,6 +2879,7 @@ impl ReviewView {
                             };
                             let mode = change.mode_change.clone();
                             let letter = change.kind.letter();
+                            let file = worktree.join(change.path.as_path());
                             base.pl(tree_indent(depth))
                                 .rounded(theme.radius)
                                 .when(selected, |d| d.bg(theme.accent))
@@ -2873,6 +2928,19 @@ impl ReviewView {
                                         (worktree.clone(), list[index].clone());
                                     let _ = view
                                         .update(cx, |this, cx| this.select(worktree, change, cx));
+                                })
+                                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                                    cx.stop_propagation();
+                                    let reveal = Box::new(RevealInFinder { path: file.clone() });
+                                    let copy = Box::new(CopyPath { text: path.clone() });
+                                    NativeMenu::new()
+                                        .menu_with_disabled(
+                                            "Reveal in Finder",
+                                            !file.exists(),
+                                            reveal,
+                                        )
+                                        .menu("Copy Path", copy)
+                                        .show(ev.position, window, cx);
                                 })
                                 .into_any_element()
                         }
@@ -3178,6 +3246,11 @@ impl ReviewView {
         let worktree = tree.worktree.clone();
         let current = self.checked_out_branch(&tree.worktree);
         let busy = self.remote_action.is_some();
+        let github = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == tree.worktree)
+            .and_then(|w| w.github.clone());
         let view = cx.entity().downgrade();
         let (mono, mono_size) = (theme.mono_font_family.clone(), theme.mono_font_size);
         let line_height = px((f32::from(mono_size) * 1.4).ceil().max(18.));
@@ -3213,6 +3286,7 @@ impl ReviewView {
             let (worktree, menu_worktree) = (worktree.clone(), worktree.clone());
             let id = commit.id.clone();
             let (ref_names, current) = (commit.refs.clone(), current.clone());
+            let github = github.clone();
             let badges = history::ref_badges(&commit.refs);
             let more = badges.len() > 3;
             let has_refs = !badges.is_empty() || is_base;
@@ -3323,15 +3397,20 @@ impl ReviewView {
                     if !targets.is_empty() {
                         menu = menu.separator();
                     }
-                    menu.menu(
-                        "Use as Base",
-                        Box::new(UseAsBase {
-                            worktree: menu_worktree.clone(),
-                            id: id.clone(),
-                        }),
-                    )
-                    .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
-                    .show(ev.position, window, cx);
+                    menu = menu
+                        .menu(
+                            "Use as Base",
+                            Box::new(UseAsBase {
+                                worktree: menu_worktree.clone(),
+                                id: id.clone(),
+                            }),
+                        )
+                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }));
+                    if let Some(web) = &github {
+                        let url = push::commit_url(web, &id);
+                        menu = menu.menu("Open on GitHub", Box::new(OpenOnGitHub { url }));
+                    }
+                    menu.show(ev.position, window, cx);
                 })
                 .into_any_element()
         })
@@ -3629,6 +3708,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
             }))
+            .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
             }))
@@ -3692,15 +3772,57 @@ mod tests {
     fn a_bottom_bar_button_says_when_its_kind_of_action_runs() {
         let new_branch = RemoteAction::NewBranch(String::new());
         let creating = RemoteAction::NewBranch("feature/y".into());
-        assert_eq!(new_branch.button_label(None), "New Branch…");
-        assert_eq!(new_branch.button_label(Some(&creating)), "Creating…");
+        assert_eq!(new_branch.button_label(None, None), "New Branch…");
+        assert_eq!(new_branch.button_label(Some(&creating), None), "Creating…");
         assert_eq!(
-            new_branch.button_label(Some(&RemoteAction::Push)),
+            new_branch.button_label(Some(&RemoteAction::Push), None),
             "New Branch…"
         );
         let push = RemoteAction::Push;
-        assert_eq!(push.button_label(Some(&RemoteAction::Push)), "Pushing…");
-        assert_eq!(push.button_label(Some(&RemoteAction::ForcePush)), "Push");
+        assert_eq!(
+            push.button_label(Some(&RemoteAction::Push), None),
+            "Pushing…"
+        );
+        assert_eq!(
+            push.button_label(Some(&RemoteAction::ForcePush), None),
+            "Push"
+        );
+    }
+
+    #[test]
+    fn pull_and_push_count_the_commits_they_would_move() {
+        let (pull, push) = (RemoteAction::Pull, RemoteAction::Push);
+        assert_eq!(pull.button_label(None, Some((2, 1))), "Pull ↓1");
+        assert_eq!(push.button_label(None, Some((2, 1))), "Push ↑2");
+        assert_eq!(pull.button_label(None, Some((2, 0))), "Pull");
+        assert_eq!(push.button_label(None, Some((0, 1))), "Push");
+        assert_eq!(push.button_label(None, None), "Push");
+        assert_eq!(push.button_label(Some(&push), Some((2, 1))), "Pushing…");
+        assert_eq!(
+            RemoteAction::ForcePush.button_label(None, Some((2, 1))),
+            "Force Push"
+        );
+    }
+
+    #[test]
+    fn a_pull_request_comes_from_a_branch_on_origin_that_is_not_the_base() {
+        assert_eq!(
+            pull_request_branch(Some("origin/fix/x"), None),
+            Some("fix/x")
+        );
+        assert_eq!(pull_request_branch(Some("origin/main"), None), None);
+        assert_eq!(pull_request_branch(Some("origin/master"), None), None);
+        assert_eq!(pull_request_branch(Some("origin/dev"), Some("dev")), None);
+        assert_eq!(
+            pull_request_branch(Some("origin/dev"), Some("origin/dev")),
+            None
+        );
+        assert_eq!(
+            pull_request_branch(Some("origin/fix"), Some("dev")),
+            Some("fix")
+        );
+        assert_eq!(pull_request_branch(Some("fork/fix"), None), None);
+        assert_eq!(pull_request_branch(None, None), None);
     }
 
     fn tip(name: &str) -> BranchTip {

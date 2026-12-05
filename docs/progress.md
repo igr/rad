@@ -1253,6 +1253,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - In the Projects bar's full list, a project in a group starts where the group's name starts (40 px), past the group row's chevron and icon, not under the icon (24 px). `render_list_row` indents 32 px per level instead of 16. Manual check #152.
 
+## GitHub links, ahead and behind counts, Reveal in Finder (2026-12-05)
+
+- The owner picked three small additions. `status::BranchInfo` now has `upstream` and `ahead_behind`, from the `# branch.upstream` and `# branch.ab` lines that `git status --branch` already prints, so the counts need no new Git call. `RemoteAction::button_label` gives "Pull ↓N" and "Push ↑N" when N > 0.
+- `push::origin_web_url` reads `remote.origin.url` and `github_web_url` turns any of Git's URL forms (scp, `ssh://`, `https://` with a user or token, `git://`) into `https://github.com/<owner>/<repo>`; other hosts and local paths give `None`. Each status refresh reads it into `WorktreeReview.github`. `pull_request_url` (the branch percent-encoded with `document::percent_encode`, factored out of `file_uri`) and `commit_url` build the pages. The Pull Request button shows when `pull_request_branch` finds an upstream `origin/<name>` that is not the base; the Tree's commit menu has Open on GitHub (`OpenOnGitHub`).
+- `app::RevealInFinder` and `app::CopyPath` are app-wide actions, so the kit's menus (Browse's file tree and the Projects bar, through `app::path_items`) and Review's macOS menu (its list) share them. Reveal in Finder is off for a path that is gone.
+- Tests: `parses_upstream_and_ahead_behind`, `status_counts_the_commits_ahead_of_and_behind_the_upstream`, `github_web_url_reads_every_remote_url_form`, `origin_web_url_comes_from_origins_url`, `pull_request_and_commit_urls`, `pull_and_push_count_the_commits_they_would_move`, `a_pull_request_comes_from_a_branch_on_origin_that_is_not_the_base`. The menus and buttons are UI only: manual checks #153–#156.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

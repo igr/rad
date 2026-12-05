@@ -23,6 +23,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     label::Label,
+    menu::ContextMenuExt as _,
     resizable::{h_resizable, resizable_panel},
     text::TextView,
     v_flex,
@@ -1903,6 +1904,7 @@ impl BrowseView {
             return div().into_any_element();
         };
         let rows = p.tree.rows();
+        let root = p.tree.root.clone();
         let selected = p.tree.selected.clone();
         let dark = cx.theme().mode.is_dark();
         let view = cx.entity().downgrade();
@@ -1929,7 +1931,8 @@ impl BrowseView {
                     let is_dir = row.entry.is_dir;
                     let is_selected = selected.as_ref() == Some(&path);
                     let (chevron, icon) = tree_row_icons(&row, dark);
-                    h_flex()
+                    let menu_path = path.clone();
+                    let el = h_flex()
                         .id(("tree-row", ix))
                         .w_full()
                         .h(px(22.))
@@ -1990,7 +1993,15 @@ impl BrowseView {
                                     }
                                 });
                             })
-                        })
+                        });
+                    if row.note.is_some() {
+                        return el.into_any_element();
+                    }
+                    let copied = copy_reference(&menu_path, &root, "", 0..0);
+                    el.context_menu(move |menu, _, _| {
+                        crate::app::path_items(menu, &menu_path, copied.clone())
+                    })
+                    .into_any_element()
                 })
                 .collect::<Vec<_>>()
         })

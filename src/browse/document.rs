@@ -172,15 +172,22 @@ pub fn file_uri(path: &Path) -> Option<lsp_types::Uri> {
     if !path.is_absolute() {
         return None;
     }
-    let mut s = String::from("file://");
-    for b in path.as_os_str().as_bytes() {
+    format!("file://{}", percent_encode(path.as_os_str().as_bytes()))
+        .parse()
+        .ok()
+}
+
+/// Percent-encodes everything but letters, digits and `-_.~/`.
+pub fn percent_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len());
+    for b in bytes {
         if b.is_ascii_alphanumeric() || URI_SAFE.contains(b) {
             s.push(*b as char);
         } else {
             s.push_str(&format!("%{b:02X}"));
         }
     }
-    s.parse().ok()
+    s
 }
 
 pub fn percent_decode(s: &str) -> String {

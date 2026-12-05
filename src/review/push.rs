@@ -1,5 +1,5 @@
 //! Review's Pull, Update, Push and Force Push of the checked-out branch, the local and origin's
-//! branches for the Tree's picker, and Checkout of a branch or a tag.
+//! branches for the Tree's picker, Checkout of a branch or a tag, and origin's GitHub pages.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow, bail};
 
 use super::branch::{DEFAULT_BASES, check_base, resolve};
 use super::git::{self, os};
+use crate::browse::document::percent_encode;
 
 /// The checked-out branch; `None` when HEAD is detached. Not `--short`: it gives `heads/main`
 /// when a tag is also named `main`.
@@ -86,6 +87,41 @@ pub fn push(worktree: &Path, force: bool) -> Result<String> {
 fn has_origin(worktree: &Path) -> Result<bool> {
     let remotes = git::run(worktree, &[os("remote")], 64 * 1024)?.ok()?.text();
     Ok(remotes.lines().any(|r| r == "origin"))
+}
+
+/// The GitHub page of origin, such as `https://github.com/owner/repo`; `None` when origin is
+/// not on GitHub.
+pub fn origin_web_url(worktree: &Path) -> Option<String> {
+    github_web_url(&config(worktree, "remote.origin.url").ok()??)
+}
+
+/// The GitHub page of a remote URL in any of Git's forms: `git@github.com:owner/repo.git`,
+/// `ssh://`, `https://` (a user name or token is dropped) and `git://`.
+fn github_web_url(remote: &str) -> Option<String> {
+    let (host, path) = match remote.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        // The scp form, `[user@]host:path`, has no slash before its colon.
+        None => remote
+            .split_once(':')
+            .filter(|(host, _)| !host.contains('/'))?,
+    };
+    let host = host.rsplit('@').next()?.split(':').next()?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let (owner, repo) = path.strip_suffix(".git").unwrap_or(path).split_once('/')?;
+    (!owner.is_empty() && !repo.is_empty() && !repo.contains('/'))
+        .then(|| format!("https://github.com/{owner}/{repo}"))
+}
+
+/// GitHub's page that opens a pull request for `branch`.
+pub fn pull_request_url(web: &str, branch: &str) -> String {
+    format!("{web}/pull/new/{}", percent_encode(branch.as_bytes()))
+}
+
+pub fn commit_url(web: &str, id: &str) -> String {
+    format!("{web}/commit/{id}")
 }
 
 /// A branch and its last commit.
@@ -898,6 +934,18 @@ mod tests {
     }
 
     #[test]
+    fn status_counts_the_commits_ahead_of_and_behind_the_upstream() {
+        let (dir, root) = repo();
+        theirs(dir.path(), &root, "a.txt");
+        std::fs::write(root.join("b.txt"), "mine\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "mine"]);
+        git_ok(&root, &["fetch", "-q"]);
+        let info = git::status(&root).unwrap().branch;
+        assert_eq!(info.upstream, Some(format!("origin/{}", branch(&root))));
+        assert_eq!(info.ahead_behind, Some((1, 1)));
+    }
+
+    #[test]
     fn pull_rebases_local_commits_onto_new_ones() {
         let (dir, root) = repo();
         let (other, _) = theirs(dir.path(), &root, "a.txt");
@@ -1116,5 +1164,60 @@ mod tests {
         let err = new_branch(&root, "x").unwrap_err().to_string();
         assert!(err.contains("rebase is in progress"), "{err}");
         assert!(root.join(".git/rebase-merge").exists());
+    }
+
+    #[test]
+    fn github_web_url_reads_every_remote_url_form() {
+        let web = Some("https://github.com/igr/rad".to_string());
+        for remote in [
+            "git@github.com:igr/rad.git",
+            "github.com:igr/rad",
+            "ssh://git@github.com/igr/rad.git",
+            "ssh://git@github.com:22/igr/rad",
+            "https://github.com/igr/rad.git",
+            "https://github.com/igr/rad/",
+            "https://x-access-token:secret@github.com/igr/rad.git",
+            "git://github.com/igr/rad.git",
+        ] {
+            assert_eq!(github_web_url(remote), web, "{remote}");
+        }
+        for remote in [
+            "git@gitlab.com:igr/rad.git",
+            "https://github.com.evil.example/igr/rad",
+            "/srv/git/rad.git",
+            "../rad.git",
+            "./a:b/igr/rad",
+            "https://github.com/igr",
+            "https://github.com/igr/rad/extra",
+        ] {
+            assert_eq!(github_web_url(remote), None, "{remote}");
+        }
+    }
+
+    #[test]
+    fn origin_web_url_comes_from_origins_url() {
+        let (_dir, root) = repo();
+        assert_eq!(origin_web_url(&root), None);
+        git_ok(
+            &root,
+            &["remote", "add", "origin", "git@github.com:igr/rad.git"],
+        );
+        assert_eq!(
+            origin_web_url(&root).as_deref(),
+            Some("https://github.com/igr/rad")
+        );
+    }
+
+    #[test]
+    fn pull_request_and_commit_urls() {
+        let web = "https://github.com/igr/rad";
+        assert_eq!(
+            pull_request_url(web, "fix/tree#2"),
+            "https://github.com/igr/rad/pull/new/fix/tree%232"
+        );
+        assert_eq!(
+            commit_url(web, "abc123"),
+            "https://github.com/igr/rad/commit/abc123"
+        );
     }
 }
