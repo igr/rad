@@ -125,13 +125,14 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
 .install p { text-align: center; margin: 14px 0 0; color: var(--muted); font-size: 15px; }
 .install p code { font: 14px ui-monospace, "SF Mono", Menlo, monospace; }
 
-.features { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.features { display: grid; gap: 20px; max-width: 820px; margin: 0 auto; }
 .card {
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
-  padding: 24px 24px 18px; border-top: 4px solid var(--accent);
+  padding: 22px 28px 16px; border-top: 4px solid var(--accent);
 }
-.card h3 { margin: 0 0 4px; font-size: 22px; }
-.card .what { color: var(--accent); font-weight: 600; margin: 0 0 12px; font-size: 15px; }
+.card .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0 0 12px; }
+.card h3 { margin: 0; font-size: 22px; }
+.card .what { color: var(--accent); font-weight: 600; margin: 0; font-size: 15px; }
 .card ul { margin: 0; padding-left: 18px; }
 .card li { margin: 0 0 8px; }
 .card.browse { --accent: var(--pink); }
@@ -147,12 +148,12 @@ footer { padding: 40px 0 56px; text-align: center; color: var(--muted); font-siz
 footer a { color: var(--text); }
 
 @media (max-width: 860px) {
-  .features { grid-template-columns: 1fr; }
   nav .links { gap: 14px; }
 }
 @media (max-width: 560px) {
   .wrap { padding: 0 16px; }
   .install { padding: 18px; }
+  .card { padding: 18px 20px 12px; }
   .command { font-size: 14px; padding: 12px; }
   .command .prompt { display: none; }
   /* The whole command stays visible: it wraps instead of scrolling. */
@@ -238,8 +239,10 @@ footer a { color: var(--text); }
     <p class="sub">Everything stays on your Mac, in your own Git repositories.</p>
     <div class="features">
       <div class="card browse">
-        <h3>Browse</h3>
-        <p class="what">Read the code</p>
+        <div class="head">
+          <h3>Browse</h3>
+          <p class="what">Read the code</p>
+        </div>
         <ul>
           <li>File tree with Git colors, and compact folders such as <code>src/main/java</code> on one row</li>
           <li>Go to File <kbd>⌘K</kbd>: type a name, pick a recent file, or paste a <code>file:line</code></li>
@@ -254,8 +257,10 @@ footer a { color: var(--text); }
         </ul>
       </div>
       <div class="card terminal">
-        <h3>Terminal</h3>
-        <p class="what">Ask the agents</p>
+        <div class="head">
+          <h3>Terminal</h3>
+          <p class="what">Ask the agents</p>
+        </div>
         <ul>
           <li>Real terminal sessions (Ghostty) for each project, in your login shell</li>
           <li>Start Claude, Codex or OpenCode with one click, or resume a past Claude or Codex session; add your own commands</li>
@@ -265,8 +270,10 @@ footer a { color: var(--text); }
         </ul>
       </div>
       <div class="card review">
-        <h3>Review</h3>
-        <p class="what">Decide what goes in</p>
+        <div class="head">
+          <h3>Review</h3>
+          <p class="what">Decide what goes in</p>
+        </div>
         <ul>
           <li>Uncommitted changes, or the commits of the branch against a base you choose, in a tree of folders</li>
           <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source</li>
