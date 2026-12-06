@@ -329,11 +329,10 @@ struct AgentRow {
     agent: Agent,
     enabled: bool,
     command: Entity<InputState>,
-    hooks: bool,
 }
 
-/// Agent Settings: for Claude, Codex and OpenCode, whether the Terminal view shows the agent and
-/// the command that starts it; for Claude and Codex also the hook setting.
+/// Agent Settings: for each agent, whether the Terminal view shows it and the command that starts
+/// it.
 pub struct AgentSettingsView {
     config_dir: PathBuf,
     rows: Vec<AgentRow>,
@@ -351,7 +350,6 @@ impl AgentSettingsView {
                     agent,
                     enabled: settings.enabled,
                     command: input(window, cx, &settings.command, agent.program()),
-                    hooks: settings.hooks == Some(true),
                 }
             })
             .collect();
@@ -368,8 +366,7 @@ impl AgentSettingsView {
         let mut agents = Agents::default();
         for row in &self.rows {
             let command = row.command.read(cx).value();
-            *agents.get_mut(row.agent) =
-                AgentSettings::new(row.agent, row.enabled, &command, row.hooks);
+            *agents.get_mut(row.agent) = AgentSettings::new(row.agent, row.enabled, &command);
         }
         match crate::config::update_agents(&self.config_dir, &agents) {
             Ok(()) => {
@@ -393,15 +390,6 @@ impl Render for AgentSettingsView {
             .iter()
             .enumerate()
             .map(|(i, row)| {
-                let hooks = row.agent.has_hooks().then(|| {
-                    Checkbox::new(("agent-hooks", i))
-                        .label("Pass hook information")
-                        .checked(row.hooks)
-                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
-                            this.rows[i].hooks = *on;
-                            cx.notify();
-                        }))
-                });
                 v_flex()
                     .gap_2()
                     .child(
@@ -414,16 +402,11 @@ impl Render for AgentSettingsView {
                             })),
                     )
                     .child(
-                        v_flex()
+                        h_flex()
                             .pl_6()
                             .gap_2()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(div().w(px(80.)).child(Label::new("Command").text_sm()))
-                                    .child(div().flex_1().child(Input::new(&row.command).small())),
-                            )
-                            .children(hooks),
+                            .child(div().w(px(80.)).child(Label::new("Command").text_sm()))
+                            .child(div().flex_1().child(Input::new(&row.command).small())),
                     )
             })
             .collect();

@@ -30,6 +30,7 @@ pub enum Agent {
     Claude,
     Codex,
     OpenCode,
+    Antigravity,
 }
 
 /// A session of an agent that can be resumed.
@@ -41,7 +42,12 @@ pub struct PastSession {
 }
 
 impl Agent {
-    pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
+    pub const ALL: [Agent; 4] = [
+        Agent::Claude,
+        Agent::Codex,
+        Agent::OpenCode,
+        Agent::Antigravity,
+    ];
 
     /// The program that starts the agent when its settings name no other command.
     pub fn program(self) -> &'static str {
@@ -49,6 +55,7 @@ impl Agent {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
             Agent::OpenCode => "opencode",
+            Agent::Antigravity => "agy",
         }
     }
 
@@ -58,17 +65,14 @@ impl Agent {
             Agent::Claude => "Claude",
             Agent::Codex => "Codex",
             Agent::OpenCode => "OpenCode",
+            Agent::Antigravity => "Antigravity",
         }
     }
 
-    /// Whether RAD lists the agent's past sessions. OpenCode keeps them in its own database.
+    /// Whether RAD lists the agent's past sessions. OpenCode and Antigravity keep them in their
+    /// own databases.
     pub fn lists_sessions(self) -> bool {
-        self != Agent::OpenCode
-    }
-
-    /// Whether the agent has the hook setting. OpenCode has none.
-    pub fn has_hooks(self) -> bool {
-        self != Agent::OpenCode
+        !matches!(self, Agent::OpenCode | Agent::Antigravity)
     }
 
     /// The command that starts a new session with `program`, the agent's command from its
@@ -88,6 +92,7 @@ impl Agent {
             Agent::Claude => format!("{program} --resume {id}"),
             Agent::Codex => format!("{program} resume {id}"),
             Agent::OpenCode => format!("{program} --session {id}"),
+            Agent::Antigravity => format!("{program} --conversation {id}"),
         };
         ShellCommand {
             name: past.title.clone(),
@@ -101,7 +106,7 @@ impl Agent {
         match self {
             Agent::Claude => claude_sessions(&home.join(".claude"), folder, limit),
             Agent::Codex => codex_sessions(&home.join(".codex"), folder, limit),
-            Agent::OpenCode => Vec::new(),
+            Agent::OpenCode | Agent::Antigravity => Vec::new(),
         }
     }
 }
@@ -690,7 +695,6 @@ mod tests {
 
     #[test]
     fn opencode_is_built_in_without_a_list_of_sessions() {
-        assert_eq!(Agent::ALL, [Agent::Claude, Agent::Codex, Agent::OpenCode]);
         assert_eq!(
             Agent::OpenCode.command("opencode"),
             ShellCommand {
@@ -707,6 +711,43 @@ mod tests {
             Agent::OpenCode
                 .sessions(home.path(), folder, LISTED)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn antigravity_is_built_in_without_a_list_of_sessions() {
+        assert_eq!(
+            Agent::ALL,
+            [
+                Agent::Claude,
+                Agent::Codex,
+                Agent::OpenCode,
+                Agent::Antigravity
+            ]
+        );
+        assert_eq!(
+            Agent::Antigravity.command("agy"),
+            ShellCommand {
+                name: "Antigravity".into(),
+                command: "agy".into(),
+                icon: Some("agy".into()),
+            }
+        );
+        assert!(!Agent::Antigravity.lists_sessions());
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            Agent::Antigravity
+                .sessions(home.path(), Path::new("/work/rad"), LISTED)
+                .is_empty()
+        );
+        let past = PastSession {
+            id: "0a-1".into(),
+            title: "Fix it".into(),
+            modified: UNIX_EPOCH,
+        };
+        assert_eq!(
+            Agent::Antigravity.resume("agy", &past).command,
+            "agy --conversation 0a-1"
         );
     }
 
@@ -800,7 +841,6 @@ mod tests {
             Agent::OpenCode.resume("oc", &past).command,
             "oc --session 0a-1"
         );
-        assert_eq!(Agent::ALL.map(Agent::has_hooks), [true, true, false]);
     }
 
     #[test]

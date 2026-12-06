@@ -1381,6 +1381,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `agents_are_on_with_their_own_commands_and_no_hooks`, `agents_read_each_setting_and_note_bad_values`, `an_empty_command_is_the_agents_own`, `the_old_show_keys_are_ignored`, `update_agents_writes_the_section_and_keeps_the_rest`, `update_agents_refuses_a_file_it_cannot_read`, `a_custom_command_starts_and_resumes_the_agent`, `extra_commands_skip_only_the_agents_own_commands`, `the_terminal_menu_opens_agent_settings`, `an_agent_that_is_off_does_not_hide_an_entry_with_its_command`.
 - Manual check #183 passed in GUI check S28: two windows, a Save on an invalid `config.json`, and a start and a resume with a custom command. Check #115 (not run yet) now uses Agent Settings… in place of the old submenu.
 
+## Antigravity agent (2026-12-06)
+
+- The owner asked to add the Antigravity CLI (`agy`) to the agents, and to remove the hook setting from all agents for now: the hook feature is parked, and it will bring its own setting.
+- Antigravity is the fourth built-in agent, after OpenCode: its button "Antigravity" runs `agy` in the project folder. Its icon is the Gemini star of Material Icon Theme 5.40.0 (`gemini-ai.svg`, MIT), shipped as `assets/icons/agy.svg`, because an agent's icon has its program's name. The light theme uses the same file.
+- No folder: agy keeps its conversations in a SQLite database (`~/.gemini/antigravity-cli/conversation_summaries.db`), and the owner chose not to let RAD read it. agy resumes inside itself (`agy -c`, `agy --conversation <id>`).
+- `config.json` `agents.antigravity` holds `enabled` (default `true`) and `command` (default `agy`). A file without it gets it at the end of `agents`. Agent Settings… has a fourth block.
+- "Pass hook information" and the `hooks` key are gone. RAD ignores an old `hooks` key: it does not read it or remove it. Save in Agent Settings writes the agents without it.
+- Tests: `antigravity_is_built_in_without_a_list_of_sessions`, `antigravity_is_on_with_agy`, `an_agents_section_without_antigravity_gets_it_added`, `an_old_hooks_key_is_ignored`. `agents_are_on_with_their_own_commands` (was `agents_are_on_with_their_own_commands_and_no_hooks`), `missing_settings_are_added_with_the_values_in_use` and `rad_icons_are_found_by_name` check the new values.
+- Manual check #184 passed in GUI check S29: an old `config.json` with `hooks`, the star in both themes, the dialog with four blocks, a Save without `hooks`, and a start with a custom command.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

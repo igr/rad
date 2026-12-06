@@ -675,6 +675,7 @@ impl TerminalPanel {
             Agent::Claude => ("past-claude", "more-claude"),
             Agent::Codex => ("past-codex", "more-codex"),
             Agent::OpenCode => ("past-opencode", "more-opencode"),
+            Agent::Antigravity => ("past-antigravity", "more-antigravity"),
         };
         let mut rows: Vec<AnyElement> = list
             .iter()
@@ -732,7 +733,7 @@ impl TerminalPanel {
         let mut col = v_flex().flex_shrink_0().gap_1().p_2();
         if let Some(project) = selected_project.and_then(|id| ws.store(cx).project(id)) {
             let project_id = project.id;
-            // Terminal, Claude, Codex and OpenCode are built in; then the commands of config.json.
+            // Terminal and the agents are built in; then the commands of config.json.
             let agents = crate::config::agents(cx);
             let extra = cx
                 .try_global::<ShellCommands>()

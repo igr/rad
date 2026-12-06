@@ -450,7 +450,7 @@ fn review_menu() -> Menu {
     ])
 }
 
-/// The Terminal menu. Agent Settings… opens the settings of Claude, Codex and OpenCode.
+/// The Terminal menu. Agent Settings… opens the settings of the agents.
 fn terminal_menu() -> Menu {
     Menu::new("Terminal").items([
         MenuItem::action("New Shell in Selected Project", NewShell),

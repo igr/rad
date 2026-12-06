@@ -156,6 +156,8 @@ mod tests {
             icon("opencode", false).as_deref(),
             Some("rad/icons/opencode_light.svg")
         );
+        assert_eq!(icon("agy", true).as_deref(), Some("rad/icons/agy.svg"));
+        assert_eq!(icon("agy", false).as_deref(), Some("rad/icons/agy.svg"));
         for missing in ["nosuch", "../claude", "", "icons/claude"] {
             assert_eq!(icon(missing, true), None, "{missing}");
             assert_eq!(icon(missing, false), None, "{missing}");
