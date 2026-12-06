@@ -85,6 +85,29 @@ impl FsChange {
     pub fn touches(&self, root: &Path) -> bool {
         self.overflow || self.paths.iter().any(|p| p.starts_with(root))
     }
+
+    /// Drops the paths in the object stores and reflogs of these worktrees. Git's housekeeping
+    /// (`git gc`, `git maintenance`, which a commit can start in the background) rewrites them
+    /// for seconds at a time, and they alone change nothing that RAD shows.
+    fn drop_housekeeping<'a>(&mut self, worktrees: impl IntoIterator<Item = &'a WorktreeInfo>) {
+        let dirs: Vec<PathBuf> = worktrees
+            .into_iter()
+            .flat_map(|w| {
+                [
+                    w.common_dir.join("objects"),
+                    w.common_dir.join("logs"),
+                    w.git_dir.join("logs"),
+                ]
+            })
+            .collect();
+        let keep = |p: &PathBuf| !dirs.iter().any(|d| p.starts_with(d));
+        self.paths.retain(keep);
+        self.created.retain(keep);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.paths.is_empty() && !self.overflow
+    }
 }
 
 /// A window's key while RAD runs. It is not saved: `projects.json` keeps the windows in order.
@@ -269,7 +292,6 @@ impl Projects {
             }
             change.paths.sort();
             change.paths.dedup();
-            let change = Arc::new(change);
             let alive = this
                 .update(cx, |this, cx| this.apply_fs_change(change, cx))
                 .is_ok();
@@ -279,7 +301,14 @@ impl Projects {
         }
     }
 
-    fn apply_fs_change(&mut self, change: Arc<FsChange>, cx: &mut Context<Self>) {
+    fn apply_fs_change(&mut self, mut change: FsChange, cx: &mut Context<Self>) {
+        change.drop_housekeeping(self.runtime.values().filter_map(|rt| match &rt.discovery {
+            Discovery::Git(info) => Some(info),
+            _ => None,
+        }));
+        if change.is_empty() {
+            return;
+        }
         // A project root that appears or disappears changes its runtime state.
         let mut rediscover = Vec::new();
         for project in self.store.all_open() {
@@ -307,7 +336,7 @@ impl Projects {
         if branch_changed {
             cx.notify();
         }
-        cx.emit(ProjectsEvent::FsChanged(change));
+        cx.emit(ProjectsEvent::FsChanged(Arc::new(change)));
     }
 
     fn ensure_watcher(&mut self) {
@@ -847,5 +876,66 @@ mod tests {
         assert_eq!(window_order(&[a, b, c], &[b, a]), vec![2, 0, 1]);
         assert_eq!(window_order(&[a, b, c], &[]), vec![0, 1, 2]);
         assert_eq!(window_order(&[a, b], &[WindowKey(9), a]), vec![1, 0]);
+    }
+
+    fn worktree(root: &str, git_dir: &str, common_dir: &str) -> WorktreeInfo {
+        WorktreeInfo {
+            root: root.into(),
+            git_dir: git_dir.into(),
+            common_dir: common_dir.into(),
+        }
+    }
+
+    fn change_of(paths: &[&str]) -> FsChange {
+        FsChange {
+            paths: paths.iter().map(PathBuf::from).collect(),
+            ..FsChange::default()
+        }
+    }
+
+    #[test]
+    fn git_housekeeping_alone_is_no_change() {
+        let mut change = change_of(&[
+            "/r/.git/objects/pack/tmp_pack_x",
+            "/r/.git/objects/ab/cdef",
+            "/r/.git/logs/refs/heads/main",
+        ]);
+        change.drop_housekeeping(&[worktree("/r", "/r/.git", "/r/.git")]);
+        assert!(change.is_empty(), "{change:?}");
+    }
+
+    #[test]
+    fn refs_the_index_and_files_still_count_next_to_housekeeping() {
+        let mut change = change_of(&[
+            "/r/.git/index",
+            "/r/.git/objects/ab/cdef",
+            "/r/.git/refs/heads/main",
+            "/r/src/main.rs",
+        ]);
+        change.drop_housekeeping(&[worktree("/r", "/r/.git", "/r/.git")]);
+        assert_eq!(
+            change.paths,
+            ["/r/.git/index", "/r/.git/refs/heads/main", "/r/src/main.rs"].map(PathBuf::from)
+        );
+        assert!(!change.is_empty());
+    }
+
+    #[test]
+    fn a_linked_worktree_drops_the_shared_objects_and_its_own_reflog() {
+        let mut change = change_of(&[
+            "/r/.git/objects/ab/cdef",
+            "/r/.git/worktrees/w/HEAD",
+            "/r/.git/worktrees/w/logs/HEAD",
+        ]);
+        change.drop_housekeeping(&[worktree("/w", "/r/.git/worktrees/w", "/r/.git")]);
+        assert_eq!(change.paths, [PathBuf::from("/r/.git/worktrees/w/HEAD")]);
+    }
+
+    #[test]
+    fn an_overflow_is_never_dropped() {
+        let mut change = change_of(&["/r/.git/objects/ab/cdef"]);
+        change.overflow = true;
+        change.drop_housekeeping(&[worktree("/r", "/r/.git", "/r/.git")]);
+        assert!(!change.is_empty());
     }
 }

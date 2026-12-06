@@ -1391,6 +1391,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `antigravity_is_built_in_without_a_list_of_sessions`, `antigravity_is_on_with_agy`, `an_agents_section_without_antigravity_gets_it_added`, `an_old_hooks_key_is_ignored`. `agents_are_on_with_their_own_commands` (was `agents_are_on_with_their_own_commands_and_no_hooks`), `missing_settings_are_added_with_the_values_in_use` and `rad_icons_are_found_by_name` check the new values.
 - Manual check #184 passed in GUI check S29: an old `config.json` with `hooks`, the star in both themes, the dialog with four blocks, a Save without `hooks`, and a start with a custom command.
 
+## Git's housekeeping no longer refreshes Review (2026-12-06)
+
+- The owner saw "refreshing…" flash on a repository's row in Review for 40 to 50 seconds after a commit and a push.
+- Cause: RAD watches each project folder, and `.git` is in it. A commit starts `git maintenance run --auto --detach`. When the repository has enough loose objects or packs, Git's housekeeping (`git gc`) then rewrites `.git/objects` in the background, for seconds or tens of seconds. RAD read Git again for each 250 ms batch of those writes, and each read showed "refreshing…". On a copy of this repository with 2,366 loose objects, the housekeeping took 5 seconds and made 6 batches, all in `.git/objects`; 4 of them had nothing else.
+- Now RAD drops the file changes in the object store (`objects/`) and the reflogs (`logs/`) of each Git folder before Review, Browse and the language servers get them. A batch with nothing else is not a change. A new object or reflog entry comes with a change to a ref, the index or `HEAD`, which RAD still sees.
+- Tests: `git_housekeeping_alone_is_no_change`, `refs_the_index_and_files_still_count_next_to_housekeeping`, `a_linked_worktree_drops_the_shared_objects_and_its_own_reflog`, `an_overflow_is_never_dropped`.
+- Manual check #185 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
