@@ -2047,10 +2047,10 @@ impl ReviewView {
     }
 
     /// Review's bottom bar, under the diff and the Tree as Browse's is under the editor and the
-    /// outline: Pull, Update and New
-    /// Branch on the left; Pull Request, Force Push and Push on the right. They act on the
-    /// selected project's worktree. When `width` px is too narrow for all labels, buttons give up
-    /// their labels, New Branch first and Push last; Pull and Push keep their counts.
+    /// outline: Refresh, Pull, Update and New Branch on the left; Pull Request, Force Push and
+    /// Push on the right. They act on the selected project's worktree. When `width` px is too
+    /// narrow for all labels, buttons give up their labels, Refresh first and Push last; Pull and
+    /// Push keep their counts.
     fn render_bottom_bar(
         &self,
         width: f32,
@@ -2081,6 +2081,7 @@ impl ReviewView {
         };
         // The labels in the bar's order, each with what is left of it in a narrow bar.
         let labels = [
+            (Some("Refresh".into()), None),
             label(&RemoteAction::Pull),
             label(&RemoteAction::Update),
             label(&RemoteAction::NewBranch(String::new())),
@@ -2102,7 +2103,7 @@ impl ReviewView {
         // a child too).
         let buttons = labels.iter().filter(|l| l.0.is_some()).count();
         let room = width - 0.25 * f32::from(cx.theme().font_size) * (2 + buttons) as f32;
-        let shown = fit_labels(room, &widths, &[2, 1, 3, 4, 0, 5]);
+        let shown = fit_labels(room, &widths, &[0, 3, 2, 4, 5, 1, 6]);
         let text = |i: usize| {
             if shown[i] {
                 labels[i].0.clone()
@@ -2120,10 +2121,23 @@ impl ReviewView {
                 .disabled(off)
         };
         crate::app::layout::bottom_bar(cx)
+            // Not off while a Git command runs: it also reloads the changes and the Tree.
+            .child(
+                Button::new("review-refresh")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .when_some(text(0), |b, l| b.label(l))
+                    .tooltip("Reload the changes and the Tree, and fetch from origin (⌘R)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_all(cx);
+                        this.fetch_origin(cx);
+                    })),
+            )
             .child(
                 button(
                     "review-pull",
-                    0,
+                    1,
                     IconName::ArrowDownToLine,
                     "Rebase this branch onto its upstream's new commits (git pull --rebase)",
                 )
@@ -2134,7 +2148,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-update",
-                    1,
+                    2,
                     IconName::GitPullRequestArrow,
                     "Update the base branch from its remote, then rebase this branch onto it \
                      (git fetch, git rebase)",
@@ -2146,7 +2160,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-new-branch",
-                    2,
+                    3,
                     IconName::GitBranchPlus,
                     "Create a branch at the checked-out commit and switch to it (git switch -c)",
                 )
@@ -2159,7 +2173,7 @@ impl ReviewView {
                         .small()
                         .ghost()
                         .icon(Icon::new(IconName::GitPullRequest))
-                        .when_some(text(3), |b, l| b.label(l))
+                        .when_some(text(4), |b, l| b.label(l))
                         .tooltip("Open GitHub's page that creates a pull request for this branch")
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
@@ -2167,7 +2181,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-force-push",
-                    4,
+                    5,
                     IconName::ArrowBigUpDash,
                     "Replace the remote branch with this one (--force-with-lease)",
                 )
@@ -2176,7 +2190,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-push",
-                    5,
+                    6,
                     IconName::ArrowUpFromLine,
                     "Push the branch to its upstream, or to origin",
                 )
@@ -4006,17 +4020,6 @@ impl Render for ReviewView {
                     .children(branch_chip)
                     .children(base_chip)
                     .child(div().flex_1())
-                    .child(
-                        Button::new("review-refresh")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::RefreshCw))
-                            .label("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_all(cx);
-                                this.fetch_origin(cx);
-                            })),
-                    )
                     .child(
                         Button::new("review-branches")
                             .xsmall()

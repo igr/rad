@@ -857,14 +857,13 @@ impl TerminalPanel {
                 );
             }
         }
-        // Open folders and many sessions can be taller than the window.
+        // Open folders and many sessions can be taller than the window. No right border: the
+        // divider next to it draws that line.
         v_flex()
             .id("session-list")
             .size_full()
             .overflow_y_scroll()
             .bg(crate::config::colors(cx).panel_background)
-            .border_r_1()
-            .border_color(cx.theme().border)
             .child(col)
     }
 }
@@ -1001,11 +1000,16 @@ impl Render for TerminalPanel {
                         })
                         .text_xs()
                         .text_color(state_color(&s.state, cx)),
-                    )
-                    .when(!running, |h| {
-                        h.child(
+                    );
+                // The session's commands, as Browse and Review have theirs in the bar at the
+                // bottom.
+                let bar = crate::app::layout::bottom_bar(cx)
+                    .when(!running, |bar| {
+                        bar.child(
                             Button::new("restart")
-                                .xsmall()
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(IconName::Play))
                                 .label("Start Again")
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.restart(id, window, cx)
@@ -1014,7 +1018,7 @@ impl Render for TerminalPanel {
                     })
                     .child(
                         Button::new("rename-session")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .icon(Icon::new(IconName::Pencil))
                             .label("Rename")
@@ -1023,9 +1027,10 @@ impl Render for TerminalPanel {
                                 window.dispatch_action(Box::new(RenameSession { id }), cx)
                             }),
                     )
+                    .child(div().flex_1())
                     .child(
                         Button::new("close-session")
-                            .xsmall()
+                            .small()
                             .ghost()
                             .icon(Icon::new(if running {
                                 IconName::CircleStop
@@ -1041,6 +1046,7 @@ impl Render for TerminalPanel {
                     .size_full()
                     .child(header)
                     .child(div().flex_1().min_h_0().child(s.terminal.clone()))
+                    .child(bar)
                     .into_any_element()
             }
             None => v_flex()

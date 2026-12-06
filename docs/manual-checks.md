@@ -551,12 +551,19 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 169 | In Browse (also with Find in Project open) and in Review (with and without the Tree), look at the lines between the panels, under the diff and its header, and at the window's right edge | Every line is 1 px. Review's diff has no line at the window's right edge | **Passed** (2026-12-06, batch S15): one line pixel at each divider and each bottom line, none at the right edge; the corners meet cleanly |
+| 172 | In the Terminal view, look at the line between the session list and the terminal, with no session and with a running shell | The line is 1 px, as at Review's list | **Passed** (2026-12-06, batch S18): one line pixel at x 450 from top to bottom, with and without a session; batch S17 had two (x 449 and 450) |
 
 ## The first diff (added 2026-12-06)
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 170 | Start RAD, show Review and click a changed file; then do not move the pointer. Open the Tree, close it, drag the list's edge, and make the window narrower and wider | Each time, the colored rows of the changed lines reach the diff's right edge at once, without other input | **Passed** (2026-12-06, batch S16): the rows ended at x 1279 (no Tree), 919 (Tree open), 1279 (Tree closed) and 1099 (window 1100 wide); on the old build the first diff's rows ended at x 640 |
+
+## Commands in the bottom bars (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 171 | In Review, look at the top row and the bottom row; click Refresh; make the window narrow. In the Terminal view, start a shell, rename it, then terminate it; start one more that ends, and use Start Again and Close | Review's top row has no Refresh. The bottom row starts with Refresh, then Pull, Update and New Branch…; Refresh reloads and fetches, and gives up its label first. The Terminal view's bottom bar has Rename and Terminate for a running session, and Start Again, Rename and Close for an ended one; Terminate asks first; the header has no buttons | **Passed** (2026-12-06, batch S17): Review's top row has no Refresh; the bottom row reads Refresh, Pull, Update, New Branch… and Force Push, Push; Refresh's fetch wrote FETCH_HEAD a second after the click; narrower windows dropped the labels of Refresh (1000 px), New Branch… (950), Update (850) and Force Push (800). The Terminal bar showed Rename and Terminate, then Start Again, Rename and Close after the session ended; Terminate asked first; Close did not |
 
 ## End-to-end walkthrough (M6)
 

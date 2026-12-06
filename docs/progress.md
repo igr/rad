@@ -1310,7 +1310,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner asked to fix the double line under Review's diff and to make the lines the same. Every line between two panels is now 1 px.
 - The kit's resize handle draws the line between two panels. So the left panels (Browse's file tree and Find in Project, Review's list) no longer draw a right border, and Review's diff no longer draws a border of its own (`border_0`): its header, the bottom bar and the dividers draw its edges. This removed the 2 px lines at the left panels' edge, under the diff, under the diff's header and between the diff and the Tree, and the diff's line on the window's right edge.
-- The Terminal view's session list keeps its right border: the terminal is a native view that may cover the divider's line. Not checked.
+- The Terminal view's session list no longer draws a right border either. Batch S17 showed that the native terminal does not cover the divider's line, so the list's border made that line 2 px. Manual check #172 passed in GUI batch S18: the line is 1 px, with and without a session.
 - UI only. Manual check #169 passed in GUI batch S15.
 
 ## The narrow first diff (2026-12-06)
@@ -1319,6 +1319,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Cause: the kit's Diff learns its width in prepaint (`record_paint`) and calls `cx.notify()` there. gpui-fast's `invalidate_view` ignores a notify during a draw phase: it marks the view dirty but asks for no frame. So the rows kept the width of the frame before: the text's width for the first diff, whose width was not known yet.
 - Fix: Review wraps the Diff in a `div` with `on_prepaint`. When the diff's size differs from the last frame (`diff_size`), it notifies the `DiffState` once the frame is drawn (`window.defer`), as the kit's resizable panels do.
 - No unit test: RAD cannot render GPUI views in tests. Manual check #170 passed in GUI batch S16; the same measurement gives x 640 instead of 1279 on the old build's first diff.
+
+## Commands in the bottom bars (2026-12-06)
+
+- The owner set the rule: the top row turns views and panels on and off, and the bottom bar has the commands. Two places broke it.
+- Review's Refresh moved from the top row to the left of the bottom row, before Pull. In a narrow row it gives up its label first. It still reloads the changes and the Tree and fetches from `origin`, as ⌘R does.
+- The Terminal view has a bottom bar with the session's commands: Start Again (an ended session), Rename, and at the right Terminate (RAD asks first) or Close. Before, they were in the session's header, which now shows only the session's name, folder, command and state.
+- UI only. Manual check #171 passed in GUI batch S17. The batch ran its own copy of the app, because the owner's `dist/RAD.app` was open.
 
 ## Next
 
