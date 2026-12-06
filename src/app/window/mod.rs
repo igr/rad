@@ -2,7 +2,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
     label::Label,
     link::Link,
     menu::{PopupMenu, PopupMenuItem},
@@ -23,7 +22,7 @@ use super::settings::LanguageSettingsView;
 use super::*;
 use crate::browse::BrowseView;
 use crate::config::UiTheme;
-use crate::projects::model::{ProjectId, SavedBounds, ViewKind, group_name};
+use crate::projects::model::{ProjectId, SavedBounds, ViewKind};
 use crate::projects::session::{Discovery, Session, SessionEvent};
 use crate::projects::shared::{AppProjects, WindowKey};
 use crate::review::view::ReviewView;
@@ -531,7 +530,7 @@ impl RadWindow {
     }
 
     fn new_group(&mut self, _: &NewGroup, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_name_dialog(
+        name_dialog(
             "New Group",
             "Create",
             String::new(),
@@ -670,49 +669,6 @@ impl RadWindow {
                     ),
             )
         });
-    }
-
-    /// A dialog with one name field; `on_ok` gets the name as typed.
-    fn open_name_dialog(
-        &mut self,
-        title: &'static str,
-        ok: &'static str,
-        initial: String,
-        on_ok: impl Fn(String, &mut RadWindow, &mut Context<RadWindow>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
-        let weak = cx.entity().downgrade();
-        let field = input.clone();
-        let on_ok = std::rc::Rc::new(on_ok);
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let weak = weak.clone();
-            let input2 = input.clone();
-            let on_ok = on_ok.clone();
-            // A blank name (empty or only white space) cannot be confirmed.
-            let blank = group_name(&input.read(cx).value()).is_none();
-            dialog
-                .title(title)
-                .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
-                    d.child(
-                        Label::new("The name cannot be empty.")
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                }))
-                .footer(ok_cancel_footer(ok, blank))
-                .on_ok(move |_, _, cx| {
-                    let text = input2.read(cx).value().to_string();
-                    let Some(name) = group_name(&text).map(str::to_string) else {
-                        return false;
-                    };
-                    let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
-                    true
-                })
-        });
-        // Opening a dialog moves focus to the dialog; focus the field afterwards.
-        field.update(cx, |i, cx| i.focus(window, cx));
     }
 
     fn set_build_root(&mut self, _: &SetBuildRoot, _: &mut Window, cx: &mut Context<Self>) {

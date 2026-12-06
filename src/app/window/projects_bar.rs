@@ -359,7 +359,7 @@ impl RadWindow {
             .group(id)
             .map(|g| g.name.clone())
             .unwrap_or_default();
-        self.open_name_dialog(
+        crate::app::name_dialog(
             "Rename Group",
             "Rename",
             name,

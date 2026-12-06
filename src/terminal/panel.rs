@@ -10,7 +10,6 @@ use gpui_kit::component::{
     ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Escape, Input, InputEvent, InputState},
     label::Label,
     menu::ContextMenuExt as _,
     resizable::{h_resizable, resizable_panel},
@@ -35,7 +34,7 @@ use crate::browse::document::DocUri;
 use crate::browse::quick_open::{file_and_place, place_reveal};
 use crate::config::{ShellCommand, ShellCommands};
 use crate::platform;
-use crate::projects::model::{ProjectId, ViewKind, group_name};
+use crate::projects::model::{ProjectId, ViewKind};
 use crate::projects::session::{Session, SessionEvent};
 
 pub use super::ghostty::Terminal;
@@ -78,8 +77,6 @@ pub struct TerminalPanel {
     error: Option<String>,
     next_id: u64,
     focus: FocusHandle,
-    /// The session whose name the header shows as a text field, while it is renamed.
-    renaming: Option<(TerminalSessionId, Entity<InputState>, Subscription)>,
     /// The Claude and Codex folders that are open, while RAD runs, with how many sessions each
     /// lists.
     open_folders: HashMap<Agent, usize>,
@@ -171,7 +168,6 @@ impl TerminalPanel {
             error: None,
             next_id: 1,
             focus: cx.focus_handle(),
-            renaming: None,
             open_folders: HashMap::new(),
             past: HashMap::new(),
             home: std::env::var_os("HOME")
@@ -505,54 +501,27 @@ impl TerminalPanel {
         }
     }
 
-    /// Rename: shows session `id` and turns its name in the header into a text field. Enter or a
-    /// click elsewhere keeps the new name; Escape keeps the old one.
+    /// Rename: shows session `id` and asks for its new name in the name dialog.
     pub fn start_rename(
         &mut self,
         id: TerminalSessionId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some((renamed, input, _)) = &self.renaming
-            && *renamed == id
-        {
-            input.update(cx, |i, cx| i.focus(window, cx));
-            return;
-        }
-        // Another session's Rename ends first and keeps its typed name.
-        self.finish_rename(true, window, cx);
         let Some(title) = self.title(id) else {
             return;
         };
         if self.active != Some(id) {
             self.select(id, window, cx);
         }
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(title));
-        input.update(cx, |i, cx| {
-            i.select_all(window, cx);
-            i.focus(window, cx);
-        });
-        let events = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
-            if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                this.finish_rename(true, window, cx);
-            }
-        });
-        self.renaming = Some((id, input, events));
-        cx.notify();
-    }
-
-    /// Ends Rename; `keep` saves the typed name unless it is blank. The terminal gets the keys
-    /// again.
-    fn finish_rename(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, input, _)) = self.renaming.take() else {
-            return;
-        };
-        let text = input.read(cx).value().to_string();
-        if keep && let Some(name) = group_name(&text) {
-            self.rename(id, name.to_string(), cx);
-        }
-        self.focus_active(window, cx);
-        cx.notify();
+        crate::app::name_dialog(
+            "Rename Session",
+            "Rename",
+            title,
+            move |name, this: &mut Self, cx| this.rename(id, name, cx),
+            window,
+            cx,
+        );
     }
 
     /// Closes the shown session, asking first when its process is still running.
@@ -951,28 +920,11 @@ impl Render for TerminalPanel {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(command_icon(s.command.as_ref(), dark))
-                    .child(match self.renaming.as_ref().filter(|(r, _, _)| *r == id) {
-                        Some((_, input, _)) => h_flex()
-                            .gap_1()
-                            .child(
-                                Label::new(format!("{project_name} —"))
-                                    .text_sm()
-                                    .font_semibold(),
-                            )
-                            .child(
-                                div()
-                                    .w(px(220.))
-                                    .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                                        this.finish_rename(false, window, cx)
-                                    }))
-                                    .child(Input::new(input).xsmall()),
-                            )
-                            .into_any_element(),
-                        None => Label::new(format!("{} — {}", project_name, s.title))
+                    .child(
+                        Label::new(format!("{} — {}", project_name, s.title))
                             .text_sm()
-                            .font_semibold()
-                            .into_any_element(),
-                    })
+                            .font_semibold(),
+                    )
                     .child(
                         Label::new(platform::tilde(&s.cwd))
                             .text_xs()

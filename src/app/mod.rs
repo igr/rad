@@ -7,12 +7,17 @@ mod window;
 pub mod windows;
 
 use gpui_kit::component::{
-    Disableable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogClose, DialogFooter},
+    input::{Input, InputState},
+    label::Label,
+    v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::projects::model::group_name;
 use crate::projects::shared::{AppProjects, ProjectsEvent};
 pub use window::RadWindow;
 
@@ -488,6 +493,52 @@ pub fn confirm<T: 'static>(
                 let _ = this.update(cx, |this, cx| on_ok(this, window, cx));
                 true
             })
+    });
+}
+
+/// A dialog with one name field, its text selected; `on_ok` gets the name as typed and runs on
+/// the entity of `cx`. A blank name cannot be confirmed.
+pub fn name_dialog<T: 'static>(
+    title: &'static str,
+    ok: &'static str,
+    initial: String,
+    on_ok: impl Fn(String, &mut T, &mut Context<T>) + 'static,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) {
+    let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
+    let weak = cx.entity().downgrade();
+    let field = input.clone();
+    let on_ok = std::rc::Rc::new(on_ok);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let weak = weak.clone();
+        let input2 = input.clone();
+        let on_ok = on_ok.clone();
+        // A blank name (empty or only white space) cannot be confirmed.
+        let blank = group_name(&input.read(cx).value()).is_none();
+        dialog
+            .title(title)
+            .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
+                d.child(
+                    Label::new("The name cannot be empty.")
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            }))
+            .footer(ok_cancel_footer(ok, blank))
+            .on_ok(move |_, _, cx| {
+                let text = input2.read(cx).value().to_string();
+                let Some(name) = group_name(&text).map(str::to_string) else {
+                    return false;
+                };
+                let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
+                true
+            })
+    });
+    // Opening a dialog moves focus to the dialog; focus the field afterwards.
+    field.update(cx, |i, cx| {
+        i.select_all(window, cx);
+        i.focus(window, cx);
     });
 }
 

@@ -1344,6 +1344,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The outline's header shows only OUTLINE.
 - UI only. Manual checks #175 and #176 passed in GUI check S22 (RAD started in Browse with `app.yaml` open; then one shell and one command session, both closed with Terminate and Close).
 
+## Details… popup and the rename dialog (2026-12-06)
+
+- The owner asked that a failed language server show only Details… in Browse's bar, with Settings… and Restart moved into its popup next to Copy, and with icons. The bar now shows the server's state and Details… (an alert icon). The popup has the whole error, then Copy, Settings… (a gear) and Restart (a circular arrow). Settings… and Restart close the popup first, as a menu item does.
+- The owner asked that Rename in the Terminal view use the common rename dialog instead of a field in the session's header. `name_dialog` in `src/app/mod.rs` is now shared by New Group…, Rename Group… and Rename Session: one field with the current name selected; a blank name cannot be confirmed. The panel's `renaming` field and `finish_rename` are gone.
+- UI only. Manual checks #177 and #178 passed in GUI checks S23 and S24, which ran a copy of the app in a sandbox. The TypeScript command of the sandbox did not exist (S23) or exited after 4 s (S24), so Restart showed "starting…". Names were typed only into the dialog of an ended session.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

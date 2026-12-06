@@ -2722,33 +2722,11 @@ impl BrowseView {
                         .clone()
                         .map(|(text, message)| render_language_status(&lang, text, message, cx)),
                 )
-                // A long message shortens itself; the buttons keep their width.
+                // A long message shortens itself; Details… keeps its width.
                 .when(failed, |bar| {
-                    bar.child(
-                        h_flex()
-                            .flex_none()
-                            .gap_1()
-                            .children(label.map(|(text, message)| language_details(text, message)))
-                            .child(
-                                Button::new("language-settings")
-                                    .small()
-                                    .label("Settings…")
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(
-                                            Box::new(crate::app::OpenLanguageSettings),
-                                            cx,
-                                        )
-                                    }),
-                            )
-                            .child(
-                                Button::new("language-restart")
-                                    .small()
-                                    .label("Restart")
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(RestartLanguageServer), cx)
-                                    }),
-                            ),
-                    )
+                    bar.children(label.map(|(text, message)| {
+                        div().flex_none().child(language_details(text, message))
+                    }))
                 })
                 .child(div().flex_1())
                 .when_some(reference, |bar, reference| {
@@ -3005,29 +2983,61 @@ fn render_language_status(
         .into_any_element()
 }
 
-/// Details… next to a failed language server: a popup above it with the whole error, to read
-/// or copy.
+/// Details… next to a failed language server: a popup above it with the whole error, Copy,
+/// Settings… and Restart.
 fn language_details(title: String, message: String) -> impl IntoElement {
     gpui_kit::component::popover::Popover::new("language-details")
         .anchor(Anchor::BottomLeft)
         .trigger(
             Button::new("language-details-button")
                 .small()
+                .icon(Icon::new(IconName::CircleAlert))
                 .label("Details…"),
         )
-        .content(move |_, _, _| {
+        .content(move |_, _, cx| {
+            // Settings… and Restart close the popup first, as a menu item does.
+            let popover = cx.entity();
+            let command = |id: &'static str,
+                           icon: IconName,
+                           label: &'static str,
+                           action: fn() -> Box<dyn Action>| {
+                let popover = popover.clone();
+                Button::new(id)
+                    .small()
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        popover.update(cx, |p, cx| p.dismiss(window, cx));
+                        window.dispatch_action(action(), cx);
+                    })
+            };
             v_flex()
                 .gap_2()
                 .max_w(px(560.))
                 .child(Label::new(title.clone()).text_sm().font_semibold())
                 .child(Label::new(message.clone()).text_sm())
                 .child(
-                    h_flex().justify_end().child(
-                        Clipboard::new("copy-language-error")
-                            .small()
-                            .label("Copy")
-                            .value(message.clone()),
-                    ),
+                    h_flex()
+                        .gap_1()
+                        .justify_end()
+                        .child(
+                            Clipboard::new("copy-language-error")
+                                .small()
+                                .label("Copy")
+                                .value(message.clone()),
+                        )
+                        .child(command(
+                            "language-settings",
+                            IconName::Settings,
+                            "Settings…",
+                            || Box::new(crate::app::OpenLanguageSettings),
+                        ))
+                        .child(command(
+                            "language-restart",
+                            IconName::RotateCw,
+                            "Restart",
+                            || Box::new(RestartLanguageServer),
+                        )),
                 )
         })
 }
