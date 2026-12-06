@@ -2613,6 +2613,8 @@ impl ReviewView {
             .try_global::<CommitMessage>()
             .is_some_and(|c| c.0.is_some());
         let generating_here = self.generating.as_ref() == Some(&root);
+        // Off with Stage and Commit: nothing is checked, or a write runs.
+        let message_off = busy || !some_checked;
         Some(
             v_flex()
                 .gap_2()
@@ -2628,7 +2630,7 @@ impl ReviewView {
                                 .ghost()
                                 .icon(Icon::new(gpui_kit::assets::IconName::RotateCcwClock))
                                 .tooltip("Use the last commit's message")
-                                .disabled(busy)
+                                .disabled(message_off)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.use_last_message(window, cx)
                                 })),
@@ -2652,7 +2654,7 @@ impl ReviewView {
                                 })),
                         ),
                 )
-                .child(Textarea::new(&message))
+                .child(Textarea::new(&message).disabled(message_off))
                 .child(
                     // A very narrow list puts Commit on a second line.
                     h_flex()

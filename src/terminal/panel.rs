@@ -943,18 +943,6 @@ impl Render for TerminalPanel {
                 // The session's commands, as Browse and Review have theirs in the bar at the
                 // bottom.
                 let bar = crate::app::layout::bottom_bar(cx)
-                    .when(!running, |bar| {
-                        bar.child(
-                            Button::new("restart")
-                                .small()
-                                .ghost()
-                                .icon(Icon::new(IconName::Play))
-                                .label("Start Again")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.restart(id, window, cx)
-                                })),
-                        )
-                    })
                     .child(
                         Button::new("rename-session")
                             .small()
@@ -967,6 +955,18 @@ impl Render for TerminalPanel {
                             }),
                     )
                     .child(div().flex_1())
+                    .when(!running, |bar| {
+                        bar.child(
+                            Button::new("restart")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(IconName::Play))
+                                .label("Start Again")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.restart(id, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("close-session")
                             .small()

@@ -591,6 +591,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 177 | In Browse, open a file whose language server fails (for example a TypeScript file whose TypeScript command does not exist). Click Details…, then Restart; open it again and click Settings… | The bar shows the server and "failed" and only Details…, with an alert icon. The popup has the whole error, then Copy, Settings… and Restart, each with an icon. Restart closes the popup and starts the server again; Settings… closes the popup and opens Language Settings | **Passed** (2026-12-06, checks S23 and S24): the bar read "TypeScript 7 failed" and Details…; the popup showed the error and the three buttons with icons; Restart closed it and the bar read "TypeScript 7 starting…", then failed again after 4 s; Settings… closed it and opened Language Settings; Escape closed that |
 | 178 | In the Terminal view, click Rename for an ended command session and for a running shell; double-click a session in the list | A "Rename Session" dialog opens with the session's name selected, and no field opens in the header. A new name and Return renames the session in the header and the list; Cancel keeps the name and gives the terminal its focus back | **Passed** (2026-12-06, check S24): "Ends in 4 s" became "Build log" in the header and the list; the double-click opened the same dialog; for the running shell the dialog showed "fish" selected, and after Cancel the shell's cursor was solid and the name unchanged |
 
+## The message box and the Terminal bar (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 179 | Show Review in Uncommitted mode for a worktree with changes and no file checked; check one file, then uncheck it | With no file checked, the clock button, the message box, Stage and Commit are off; checking a file turns the clock button and the box on, and Stage and Commit as before. A blank message keeps the box on | **Passed** (2026-12-06, check S25): with nothing checked all four were gray; checking `app.yaml` turned on the clock button, the box and Stage, while Commit stayed off for the blank message; unchecking it turned them off again |
+| 180 | In the Terminal view, start a command session that ends; use Start Again, then Close | While it runs, the bar has Rename at the left and Terminate at the right; once it ended, Rename at the left and Start Again, then Close, at the right | **Passed** (2026-12-06, check S25): "Rename … Terminate" while running, "Rename … Start Again, Close" after the end; Start Again at its new place ran the command again, and Close removed the session |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

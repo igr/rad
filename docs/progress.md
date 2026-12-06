@@ -1350,6 +1350,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked that Rename in the Terminal view use the common rename dialog instead of a field in the session's header. `name_dialog` in `src/app/mod.rs` is now shared by New Group…, Rename Group… and Rename Session: one field with the current name selected; a blank name cannot be confirmed. The panel's `renaming` field and `finish_rename` are gone.
 - UI only. Manual checks #177 and #178 passed in GUI checks S23 and S24, which ran a copy of the app in a sandbox. The TypeScript command of the sandbox did not exist (S23) or exited after 4 s (S24), so Restart showed "starting…". Names were typed only into the dialog of an ended session.
 
+## The message box off with Stage and Commit; Start Again at the right (2026-12-06)
+
+- The owner asked that Review's message box and the clock button (the last commit's message) be off when Stage and Commit are. They are now off while no file is checked or while Stage or Commit runs. A blank message keeps the box on, because Commit waits for its text.
+- The owner asked to put Start Again at the right of the Terminal view's bar, before Close. Rename stays at the left.
+- UI only. Manual checks #179 and #180 passed in GUI check S25.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
