@@ -2219,10 +2219,9 @@ impl BrowseView {
             .map(|p| p.left)
             .unwrap_or(LeftMode::Files);
         let searching = mode == LeftMode::Search;
+        // No right border: the divider next to it draws that line.
         v_flex()
             .size_full()
-            .border_r_1()
-            .border_color(cx.theme().border)
             .when(searching, |v| {
                 v.key_context(FIND_IN_PROJECT_CONTEXT).child(
                     h_flex()

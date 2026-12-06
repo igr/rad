@@ -1306,8 +1306,21 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Review fits its bottom row's labels to the width of the diff and the Tree together.
 - UI only. Manual check #168 passed in GUI batch S14.
 
+## One-pixel lines between the panels (2026-12-06)
+
+- The owner asked to fix the double line under Review's diff and to make the lines the same. Every line between two panels is now 1 px.
+- The kit's resize handle draws the line between two panels. So the left panels (Browse's file tree and Find in Project, Review's list) no longer draw a right border, and Review's diff no longer draws a border of its own (`border_0`): its header, the bottom bar and the dividers draw its edges. This removed the 2 px lines at the left panels' edge, under the diff, under the diff's header and between the diff and the Tree, and the diff's line on the window's right edge.
+- The Terminal view's session list keeps its right border: the terminal is a native view that may cover the divider's line. Not checked.
+- UI only. Manual check #169 passed in GUI batch S15.
+
+## The narrow first diff (2026-12-06)
+
+- The first diff after the start was drawn narrow until some input redrew the window (since #164), and a diff that got wider (the Tree closed, a narrower list or a wider window) kept its rows' old width.
+- Cause: the kit's Diff learns its width in prepaint (`record_paint`) and calls `cx.notify()` there. gpui-fast's `invalidate_view` ignores a notify during a draw phase: it marks the view dirty but asks for no frame. So the rows kept the width of the frame before: the text's width for the first diff, whose width was not known yet.
+- Fix: Review wraps the Diff in a `div` with `on_prepaint`. When the diff's size differs from the last frame (`diff_size`), it notifies the `DiffState` once the frame is drawn (`window.defer`), as the kit's resizable panels do.
+- No unit test: RAD cannot render GPUI views in tests. Manual check #170 passed in GUI batch S16; the same measurement gives x 640 instead of 1279 on the old build's first diff.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream), scroll-restore check for Back/Forward on long files.
-3. The first diff after the start is drawn narrow until the next redraw (side note of #164; seen again in S10).

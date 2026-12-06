@@ -1,8 +1,10 @@
 //! Review: staged, unstaged, untracked and conflicted changes grouped by worktree, and Stage and
 //! Commit of the files the owner checks.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -947,6 +949,8 @@ pub struct ReviewView {
     selected_change: Option<Change>,
     preview: Preview,
     diff: Entity<DiffState>,
+    /// The diff's size in the last frame.
+    diff_size: Rc<Cell<Size<Pixels>>>,
     /// Selection and raw patch currently shown, to avoid resetting the view on refresh.
     shown_patch: Option<(ReviewSelection, String)>,
     /// Last line the user picked in the diff (side, 1-based line).
@@ -1052,6 +1056,7 @@ impl ReviewView {
             selected_change: None,
             preview: Preview::None,
             diff,
+            diff_size: Rc::default(),
             picked: None,
             shown_patch: None,
             focus: cx.focus_handle(),
@@ -3677,7 +3682,23 @@ impl ReviewView {
         let body: AnyElement = match &self.preview {
             Preview::None => div().into_any_element(),
             Preview::Loading => Label::new("Loading diff…").p_3().into_any_element(),
-            Preview::Diff => Diff::new(&self.diff).size_full().into_any_element(),
+            // The kit's Diff measures its width while the window draws, and the redraw it asks
+            // for then never comes, so its rows kept their old width: the first diff after the
+            // start was narrow. When the diff's size changes, ask again once the frame is drawn.
+            Preview::Diff => {
+                let (diff, size) = (self.diff.clone(), self.diff_size.clone());
+                div()
+                    .size_full()
+                    // No border of its own: the header, the bottom bar and the dividers draw its
+                    // edges.
+                    .child(Diff::new(&self.diff).size_full().border_0())
+                    .on_prepaint(move |bounds, window, cx| {
+                        if size.replace(bounds.size) != bounds.size {
+                            window.defer(cx, move |_, cx| diff.update(cx, |_, cx| cx.notify()));
+                        }
+                    })
+                    .into_any_element()
+            }
             Preview::TooLarge => v_flex()
                 .p_3()
                 .gap_1()
@@ -3892,8 +3913,7 @@ impl Render for ReviewView {
                         v_flex()
                             .size_full()
                             .bg(crate::config::colors(cx).panel_background)
-                            .border_r_1()
-                            .border_color(cx.theme().border)
+                            // No right border: the divider next to it draws that line.
                             .children(self.render_commit_details(cx))
                             .child(div().flex_1().min_h_0().child(self.render_list(cx)))
                             .children(commit_box),

@@ -546,6 +546,18 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 168 | In Browse, open a file that has an outline (a YAML file, say) with the outline shown, then hide and show the outline. In Review, open and close the Tree. Drag the edges of the file tree, the outline, the list and the Tree | The outline and the Tree end above the bottom bar, which runs to the right edge of the window. Opening the Tree does not change Review's bottom row. The drags resize the panels as before, and the bottom bar follows the left panel's edge | **Passed** (2026-12-06, batch S14): the outline and the Tree end at the bar's top border, which runs to the window's right edge; Review's bottom row is the same, pixel for pixel, with the Tree open and closed; after the drags the saved widths match the panels |
 
+## One-pixel lines (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 169 | In Browse (also with Find in Project open) and in Review (with and without the Tree), look at the lines between the panels, under the diff and its header, and at the window's right edge | Every line is 1 px. Review's diff has no line at the window's right edge | **Passed** (2026-12-06, batch S15): one line pixel at each divider and each bottom line, none at the right edge; the corners meet cleanly |
+
+## The first diff (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 170 | Start RAD, show Review and click a changed file; then do not move the pointer. Open the Tree, close it, drag the list's edge, and make the window narrower and wider | Each time, the colored rows of the changed lines reach the diff's right edge at once, without other input | **Passed** (2026-12-06, batch S16): the rows ended at x 1279 (no Tree), 919 (Tree open), 1279 (Tree closed) and 1099 (window 1100 wide); on the old build the first diff's rows ended at x 640 |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
