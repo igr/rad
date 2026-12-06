@@ -1581,6 +1581,20 @@ mod tests {
     }
 
     #[test]
+    fn current_state_shows_on_the_title_bar_and_review_with_readable_text() {
+        for name in ["default-light", "default-dark"] {
+            let kit = kit_theme(name);
+            let current = built_in_colors(name).projects_active;
+            for (place, under) in [("title bar", kit.title_bar), ("Review", kit.background)] {
+                let under = gpui_kit::Rgba::from(under);
+                assert!(visible_on(current, under), "{place}, {name}");
+            }
+            let text = contrast(kit.foreground, current);
+            assert!(text >= 4.5, "text, {name}: {text}");
+        }
+    }
+
+    #[test]
     fn the_dark_center_is_darker_than_the_panels_around_it() {
         let kit = kit_theme("default-dark");
         let colors = built_in_colors("default-dark");

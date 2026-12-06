@@ -795,9 +795,11 @@ impl RadWindow {
                                 });
                             })
                             .trigger(
+                                // In the selected project's color of the Projects bar.
                                 Button::new("project-chooser")
                                     .xsmall()
                                     .ghost()
+                                    .bg(crate::config::colors(cx).projects_active)
                                     .icon(Icon::new(gpui_kit::assets::IconName::Folder))
                                     .label(name)
                                     .dropdown_caret(true)

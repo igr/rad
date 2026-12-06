@@ -53,7 +53,9 @@ gpui_kit::assets::icon_assets!(
         Package,
         Sparkles,
         RotateCcwClock,
-        Cloud
+        Cloud,
+        LocateFixed,
+        Waypoints
     ]
 );
 

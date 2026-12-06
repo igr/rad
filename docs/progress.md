@@ -1356,6 +1356,20 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked to put Start Again at the right of the Terminal view's bar, before Close. Rename stays at the left.
 - UI only. Manual checks #179 and #180 passed in GUI check S25.
 
+## Definition and References next to Outline (2026-12-06)
+
+- The owner asked to put Definition and References next to Outline, because they belong to the file in the editor, and to give them icons. They moved from the line above the editor to the top row, before Outline: Definition with a crosshair (`LocateFixed`), References with connected points (`Waypoints`). The two icons joined `ExtraIcons`. They still open and close the list under the editor, which stays there: its rows show code and need the editor's width.
+- The line above the editor keeps the path, Back and Forward.
+- UI only. Manual check #181 passed in GUI check S26 (rust-analyzer on a small crate in the sandbox).
+
+## One color for the current state (2026-12-06)
+
+- The owner asked for one background color that marks the current state, on the project chooser in the title bar and on the checked-out branch in Review's top row, and for an icon on the branch. The branch stays in the top row: the bottom bar has no room for a long name.
+- Both now use `projects_active`, the color of the selected project in the Projects bar, with the kit's `foreground` text. The branch chip has a branch icon (`GitBranch`) before the name; a long name still ends in "…". The project chooser keeps its folder icon and its hover color.
+- The Tree's branch badges keep their green; only the top-row chip changed.
+- Test: `current_state_shows_on_the_title_bar_and_review_with_readable_text` checks that `projects_active` shows on the title bar and on Review's background, and that the text on it has a contrast of 4.5 or more, in both built-in themes.
+- Manual check #182 passed in GUI check S27 (light and dark theme).
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -3837,7 +3837,8 @@ impl Render for ReviewView {
                         this.change_base(root.clone(), window, cx)
                     }))
             });
-        // The checked-out branch, after the mode buttons, in the Tree's branch badge colors.
+        // The checked-out branch, after the mode buttons. It is current state, so it has the
+        // color of the selected project, as the project chooser in the title bar has.
         let branch_chip = self
             .worktrees
             .iter()
@@ -3847,18 +3848,18 @@ impl Render for ReviewView {
             .map(|branch| {
                 let colors = crate::config::colors(cx);
                 let tooltip = SharedString::from(format!("Checked-out branch: {branch}"));
-                div()
+                h_flex()
                     .id("review-branch")
                     .min_w_0()
                     .h_5()
                     .px_2()
+                    .gap_1()
                     .rounded(cx.theme().radius)
                     .text_xs()
-                    .line_height(px(20.))
-                    .bg(colors.branch_badge)
-                    .text_color(colors.branch_badge_foreground)
-                    .truncate()
-                    .child(branch)
+                    .bg(colors.projects_active)
+                    .text_color(cx.theme().foreground)
+                    .child(Icon::new(IconName::GitBranch).xsmall().flex_none())
+                    .child(div().min_w_0().truncate().child(branch))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                             .build(window, cx)

@@ -2378,7 +2378,6 @@ impl BrowseView {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
         };
-        let open_results = p.results.as_ref().map(|r| r.kind);
         let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix)) else {
             return v_flex()
                 .size_full()
@@ -2415,7 +2414,7 @@ impl BrowseView {
             && entry.is_some_and(|e| e.content.text().is_some());
         let preview =
             !tab.source && entry.is_some_and(|e| document::has_preview(&tab.uri, &e.content));
-        // Definition and References ask the file's language server.
+        // Go to Definition and Find References ask the file's language server.
         let navigable = Backend::for_uri(&tab.uri).is_some();
         let picture_info = picture.as_ref().and_then(|path| {
             let resource = Resource::Path(Arc::from(path.as_path()));
@@ -2546,36 +2545,7 @@ impl BrowseView {
                         .tooltip("Forward (⌘])")
                         .disabled(!can_forward)
                         .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
-                )
-                .when(navigable, |h| {
-                    let definitions = open_results == Some(NavKind::Definitions);
-                    let references = open_results == Some(NavKind::References);
-                    // Only where it leads to a definition; while its panel is open, also to close it.
-                    h.when(definitions || self.definition.leads, |h| {
-                        h.child(
-                            Button::new("definition")
-                                .xsmall()
-                                .label("Definition")
-                                .when(definitions, |b| b.primary())
-                                .when(!definitions, |b| b.ghost())
-                                .tooltip("Go to Definition (⌘B)")
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.click_nav(NavKind::Definitions, w, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("references")
-                            .xsmall()
-                            .label("References")
-                            .when(references, |b| b.primary())
-                            .when(!references, |b| b.ghost())
-                            .tooltip("Find References (⌘U)")
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.click_nav(NavKind::References, w, cx)
-                            })),
-                    )
-                }),
+                ),
         );
         if let Some(path) = picture {
             return col
@@ -3138,6 +3108,13 @@ impl Render for BrowseView {
                 .is_some_and(|e| document::has_preview(&t.uri, &e.content))
         });
         let preview = markdown && active.is_some_and(|t| !t.source);
+        // Definition and References ask the file's language server.
+        let navigable = active.is_some_and(|t| Backend::for_uri(&t.uri).is_some());
+        let open_results = self
+            .projects
+            .get(&id)
+            .and_then(|p| p.results.as_ref())
+            .map(|r| r.kind);
         let other_view = active.is_some_and(|t| {
             self.docs
                 .get(&t.uri)
@@ -3279,6 +3256,40 @@ impl Render for BrowseView {
                             "Show the formatted Markdown (⇧⌘V)"
                         })
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle_source(id, cx))),
+                )
+            })
+            // Definition and References open and close the results panel, as Outline does its own.
+            .when(navigable, |row| {
+                let definitions = open_results == Some(NavKind::Definitions);
+                let references = open_results == Some(NavKind::References);
+                // Only where it leads to a definition; while its panel is open, also to close it.
+                row.when(definitions || self.definition.leads, |row| {
+                    row.child(
+                        Button::new("definition")
+                            .xsmall()
+                            .icon(Icon::new(gpui_kit::assets::IconName::LocateFixed))
+                            .label("Definition")
+                            .when(definitions, |b| b.primary())
+                            .when(!definitions, |b| b.ghost())
+                            .tooltip("Go to Definition (⌘B)")
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.click_nav(NavKind::Definitions, w, cx)
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("references")
+                        .xsmall()
+                        .icon(Icon::new(gpui_kit::assets::IconName::Waypoints))
+                        .label("References")
+                        .when(references, |b| b.primary())
+                        .when(!references, |b| b.ghost())
+                        .tooltip("Find References (⌘U)")
+                        .on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.click_nav(NavKind::References, w, cx)
+                            }),
+                        ),
                 )
             })
             .when(has_outline, |row| {

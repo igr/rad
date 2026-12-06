@@ -598,6 +598,18 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | 179 | Show Review in Uncommitted mode for a worktree with changes and no file checked; check one file, then uncheck it | With no file checked, the clock button, the message box, Stage and Commit are off; checking a file turns the clock button and the box on, and Stage and Commit as before. A blank message keeps the box on | **Passed** (2026-12-06, check S25): with nothing checked all four were gray; checking `app.yaml` turned on the clock button, the box and Stage, while Commit stayed off for the blank message; unchecking it turned them off again |
 | 180 | In the Terminal view, start a command session that ends; use Start Again, then Close | While it runs, the bar has Rename at the left and Terminate at the right; once it ended, Rename at the left and Start Again, then Close, at the right | **Passed** (2026-12-06, check S25): "Rename … Terminate" while running, "Rename … Start Again, Close" after the end; Start Again at its new place ran the command again, and Close removed the session |
 
+## Definition and References in Browse's top row (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 181 | In Browse, open a Rust file once its server is ready. Put the caret on a call, click References twice, then click Definition | The line above the editor has the path, Back and Forward only. The top row ends with Definition (only on the call), References and Outline, each with an icon. References opens the list under the editor and closes it again; Definition jumps to the declaration, and its button goes away there | **Passed** (2026-12-06, check S26): with the caret on `helper()` in `main.rs` the top row read Definition, References, Outline; References opened "References: 1 in 1 files" under the editor and closed it; Definition selected `helper` in `fn helper()` and its button went away |
+
+## One color for the current state (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 182 | Show Review for a Git project on a branch with a long name, then on `main`, in the light and the dark theme | The project chooser in the title bar and the branch chip in Review's top row have the background of the selected project in the Projects bar. The chip has a branch icon before the name; a long name ends in "…" and the row keeps its buttons | **Passed** (2026-12-06, check S27): light blue in the light theme and navy in the dark theme, the same as the selected `work` row in the Projects bar; the chip read "⑂ feature/RAD-1234-show-the-current-state-color-…-with-an-el…" with Branches and Tree still at the right, then "⑂ main" after `git switch main`. The dark theme came from the sandbox config at start: a Notification Center overlay held the menu input |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
