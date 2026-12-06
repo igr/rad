@@ -2553,8 +2553,8 @@ impl ReviewView {
         Some(push::pull_request_url(w.github.as_deref()?, name))
     }
 
-    /// The message box with Stage and Commit, under the list. Only in Uncommitted mode, for the
-    /// shown worktree once its status is read.
+    /// The message box under the list: the last-message button and Generate above it, Stage and
+    /// Commit under it. Only in Uncommitted mode, for the shown worktree once its status is read.
     fn render_commit_box(
         &mut self,
         window: &mut Window,
@@ -2619,13 +2619,9 @@ impl ReviewView {
                 .p_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(Textarea::new(&message))
                 .child(
-                    // Stage and Commit go to a second line when the list is too narrow for all three.
                     h_flex()
                         .gap_2()
-                        .flex_wrap()
-                        .justify_end()
                         .child(
                             Button::new("last-message")
                                 .small()
@@ -2641,7 +2637,6 @@ impl ReviewView {
                             Button::new("generate")
                                 .small()
                                 .ghost()
-                                .mr_auto()
                                 .icon(Icon::new(gpui_kit::assets::IconName::Sparkles))
                                 .label(if generating_here {
                                     "Generating…"
@@ -2655,7 +2650,15 @@ impl ReviewView {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.generate_message(window, cx)
                                 })),
-                        )
+                        ),
+                )
+                .child(Textarea::new(&message))
+                .child(
+                    // A very narrow list puts Commit on a second line.
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .justify_end()
                         .child(
                             Button::new("stage")
                                 .small()

@@ -1332,6 +1332,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked to remove the "New in <project>" line above the start buttons in the Terminal view's list. The buttons now start at the top of the list; they still start in the selected project.
 - UI only. Manual check #173 passed in GUI check S19, which gave RAD no input: it started RAD in the Terminal view and took one shot.
 
+## The clock button and Generate above the message box (2026-12-06)
+
+- The owner asked to put the clock button (the last commit's message) and Generate above Review's commit message box. Stage and Commit stay under it, at the right, now on one line; in the narrowest list (160 px) Commit goes to a second line.
+- UI only. Manual check #174 passed in GUI check S20, which gave RAD no input: it started RAD in Review with the list at 260 px and at 160 px and took one shot each.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

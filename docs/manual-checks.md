@@ -571,6 +571,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 173 | Show the Terminal view with a project selected | The list starts with the start buttons (Terminal, Claude, Codex, OpenCode); no "New in <project>" line is above them; Sessions follows | **Passed** (2026-12-06, check S19): the Terminal button is at the top of the list, then Claude, Codex, OpenCode, Sessions and "No sessions yet" |
 
+## The commit box (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 174 | Show Review in Uncommitted mode, with the list at its usual width and at its narrowest (160 px) | The clock button and Generate are above the message box; Stage and Commit are under it, at the right, on one line (in the narrowest list Commit may go to a second line) | **Passed** (2026-12-06, check S20): at 260 px the clock button and Generate are above the box and Stage and Commit share one line under it; at 160 px Commit is on a second line |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
