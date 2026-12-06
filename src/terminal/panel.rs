@@ -53,7 +53,6 @@ pub struct TerminalSession {
     pub id: TerminalSessionId,
     pub project_id: ProjectId,
     pub title: String,
-    pub command_label: String,
     pub cwd: PathBuf,
     /// `None`: the built-in Terminal (the login shell).
     pub command: Option<ShellCommand>,
@@ -388,14 +387,13 @@ impl TerminalPanel {
         let id = TerminalSessionId(self.next_id);
         let cwd = project.root.clone();
         let shell = ws.login_shell(cx);
-        let (spec, title, command_label) = match &command {
+        let (spec, title) = match &command {
             None => {
                 let name = shell
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| "shell".into());
-                let label = platform::tilde(&shell);
-                (LaunchSpec::LoginShell { shell }, name, label)
+                (LaunchSpec::LoginShell { shell }, name)
             }
             Some(c) => (
                 LaunchSpec::ShellCommand {
@@ -403,7 +401,6 @@ impl TerminalPanel {
                     command: c.command.clone(),
                 },
                 c.name.clone(),
-                c.command.clone(),
             ),
         };
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
@@ -428,7 +425,6 @@ impl TerminalPanel {
             id,
             project_id,
             title,
-            command_label,
             cwd,
             command,
             terminal,
@@ -978,15 +974,11 @@ impl Render for TerminalPanel {
                             .into_any_element(),
                     })
                     .child(
-                        Label::new(format!(
-                            "{}  ·  {}",
-                            platform::tilde(&s.cwd),
-                            s.command_label
-                        ))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .flex_1()
-                        .truncate(),
+                        Label::new(platform::tilde(&s.cwd))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .flex_1()
+                            .truncate(),
                     )
                     .child(
                         Label::new(match &s.state {

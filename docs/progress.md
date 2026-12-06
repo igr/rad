@@ -1337,6 +1337,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked to put the clock button (the last commit's message) and Generate above Review's commit message box. Stage and Commit stay under it, at the right, now on one line; in the narrowest list (160 px) Commit goes to a second line.
 - UI only. Manual check #174 passed in GUI check S20, which gave RAD no input: it started RAD in Review with the list at 260 px and at 160 px and took one shot each.
 
+## Shorter headers in the Terminal view and the outline (2026-12-06)
+
+- The owner asked to remove the shell's full path (such as `/opt/homebrew/bin/fish`) from the Terminal session's header, and the word "structure" from the outline's header.
+- The session header now shows the icon, the project and session name, the folder, and Running or Exited. A command session no longer shows its command there either: its name is in the title. The session's `command_label` is gone.
+- The outline's header shows only OUTLINE.
+- UI only. Manual checks #175 and #176 passed in GUI check S22 (RAD started in Browse with `app.yaml` open; then one shell and one command session, both closed with Terminate and Close).
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

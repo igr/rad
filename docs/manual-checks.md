@@ -577,6 +577,13 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 174 | Show Review in Uncommitted mode, with the list at its usual width and at its narrowest (160 px) | The clock button and Generate are above the message box; Stage and Commit are under it, at the right, on one line (in the narrowest list Commit may go to a second line) | **Passed** (2026-12-06, check S20): at 260 px the clock button and Generate are above the box and Stage and Commit share one line under it; at 160 px Commit is on a second line |
 
+## Shorter headers (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 175 | In the Terminal view, start a shell and a command session, and look at the line above the terminal | It shows the icon, the project and session name ("work — fish"), the folder ("~/work") and Running or Exited; no shell path (such as `/opt/homebrew/bin/fish`) and no command | **Passed** (2026-12-06, check S22): "work — fish ~/work Running" for the shell and "work — Ends in 4 s ~/work Exited" for a command session that ended |
+| 176 | In Browse, open a file that has an outline | The outline's header shows only OUTLINE, without the word "structure" | **Passed** (2026-12-06, check S22): `app.yaml`'s outline has OUTLINE alone in its header |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

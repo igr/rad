@@ -2779,21 +2779,12 @@ impl BrowseView {
             .border_l_1()
             .border_color(cx.theme().border)
             .child(
-                h_flex()
-                    .px_2()
-                    .py_1()
-                    .child(
-                        Label::new("OUTLINE")
-                            .text_xs()
-                            .font_semibold()
-                            .text_color(cx.theme().muted_foreground)
-                            .flex_1(),
-                    )
-                    .child(
-                        Label::new("structure")
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    ),
+                h_flex().px_2().py_1().child(
+                    Label::new("OUTLINE")
+                        .text_xs()
+                        .font_semibold()
+                        .text_color(cx.theme().muted_foreground),
+                ),
             );
         // Browse shows the outline only for a file whose language has one.
         let Some(e) = entry else {
