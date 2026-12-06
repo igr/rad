@@ -1327,6 +1327,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The Terminal view has a bottom bar with the session's commands: Start Again (an ended session), Rename, and at the right Terminate (RAD asks first) or Close. Before, they were in the session's header, which now shows only the session's name, folder, command and state.
 - UI only. Manual check #171 passed in GUI batch S17. The batch ran its own copy of the app, because the owner's `dist/RAD.app` was open.
 
+## No "New in" line in the Terminal view (2026-12-06)
+
+- The owner asked to remove the "New in <project>" line above the start buttons in the Terminal view's list. The buttons now start at the top of the list; they still start in the selected project.
+- UI only. Manual check #173 passed in GUI check S19, which gave RAD no input: it started RAD in the Terminal view and took one shot.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

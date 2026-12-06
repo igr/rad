@@ -565,6 +565,12 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 171 | In Review, look at the top row and the bottom row; click Refresh; make the window narrow. In the Terminal view, start a shell, rename it, then terminate it; start one more that ends, and use Start Again and Close | Review's top row has no Refresh. The bottom row starts with Refresh, then Pull, Update and New Branch…; Refresh reloads and fetches, and gives up its label first. The Terminal view's bottom bar has Rename and Terminate for a running session, and Start Again, Rename and Close for an ended one; Terminate asks first; the header has no buttons | **Passed** (2026-12-06, batch S17): Review's top row has no Refresh; the bottom row reads Refresh, Pull, Update, New Branch… and Force Push, Push; Refresh's fetch wrote FETCH_HEAD a second after the click; narrower windows dropped the labels of Refresh (1000 px), New Branch… (950), Update (850) and Force Push (800). The Terminal bar showed Rename and Terminate, then Start Again, Rename and Close after the session ended; Terminate asked first; Close did not |
 
+## The Terminal view's list (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 173 | Show the Terminal view with a project selected | The list starts with the start buttons (Terminal, Claude, Codex, OpenCode); no "New in <project>" line is above them; Sessions follows | **Passed** (2026-12-06, check S19): the Terminal button is at the top of the list, then Claude, Codex, OpenCode, Sessions and "No sessions yet" |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

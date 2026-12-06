@@ -621,7 +621,7 @@ impl TerminalPanel {
         }
     }
 
-    /// A "New in" row: a button that starts `command` (`None`: the login shell). Claude and Codex
+    /// A start row: a button that starts `command` (`None`: the login shell). Claude and Codex
     /// have an arrow before it that opens their folder of past sessions; other rows leave room
     /// for one.
     fn start_row(
@@ -766,11 +766,6 @@ impl TerminalPanel {
         let mut col = v_flex().flex_shrink_0().gap_1().p_2();
         if let Some(project) = selected_project.and_then(|id| ws.store(cx).project(id)) {
             let project_id = project.id;
-            col = col.child(
-                Label::new(format!("New in {}", project.name))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            );
             // Terminal, Claude, Codex and OpenCode are built in; then the commands of config.json.
             let shown = crate::config::show_agents(cx);
             let extra = cx
