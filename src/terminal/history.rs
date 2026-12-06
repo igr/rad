@@ -43,7 +43,8 @@ pub struct PastSession {
 impl Agent {
     pub const ALL: [Agent; 3] = [Agent::Claude, Agent::Codex, Agent::OpenCode];
 
-    fn program(self) -> &'static str {
+    /// The program that starts the agent when its settings name no other command.
+    pub fn program(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
@@ -65,22 +66,28 @@ impl Agent {
         self != Agent::OpenCode
     }
 
-    /// The command that starts a new session; the icon has the program's name.
-    pub fn command(self) -> ShellCommand {
+    /// Whether the agent has the hook setting. OpenCode has none.
+    pub fn has_hooks(self) -> bool {
+        self != Agent::OpenCode
+    }
+
+    /// The command that starts a new session with `program`, the agent's command from its
+    /// settings; the icon is the agent's own.
+    pub fn command(self, program: &str) -> ShellCommand {
         ShellCommand {
             name: self.name().into(),
-            command: self.program().into(),
+            command: program.into(),
             icon: Some(self.program().into()),
         }
     }
 
-    /// The command that resumes `past`, named after it.
-    pub fn resume(self, past: &PastSession) -> ShellCommand {
+    /// The command that resumes `past` with `program`, named after it.
+    pub fn resume(self, program: &str, past: &PastSession) -> ShellCommand {
         let id = shell_quote(&past.id);
         let command = match self {
-            Agent::Claude => format!("claude --resume {id}"),
-            Agent::Codex => format!("codex resume {id}"),
-            Agent::OpenCode => format!("opencode --session {id}"),
+            Agent::Claude => format!("{program} --resume {id}"),
+            Agent::Codex => format!("{program} resume {id}"),
+            Agent::OpenCode => format!("{program} --session {id}"),
         };
         ShellCommand {
             name: past.title.clone(),
@@ -99,12 +106,12 @@ impl Agent {
     }
 }
 
-/// The commands of `config.json` without the ones that only start Claude, Codex or OpenCode:
+/// The commands of `config.json` without the ones that only run an agent's command, `built_in`:
 /// those are built in.
-pub fn extra_commands(commands: &[ShellCommand]) -> Vec<ShellCommand> {
+pub fn extra_commands(commands: &[ShellCommand], built_in: &[&str]) -> Vec<ShellCommand> {
     commands
         .iter()
-        .filter(|c| !Agent::ALL.iter().any(|a| c.command.trim() == a.program()))
+        .filter(|c| !built_in.contains(&c.command.trim()))
         .cloned()
         .collect()
 }
@@ -679,11 +686,13 @@ mod tests {
         );
     }
 
+    const BUILT_IN: [&str; 3] = ["claude", "codex", "opencode"];
+
     #[test]
     fn opencode_is_built_in_without_a_list_of_sessions() {
         assert_eq!(Agent::ALL, [Agent::Claude, Agent::Codex, Agent::OpenCode]);
         assert_eq!(
-            Agent::OpenCode.command(),
+            Agent::OpenCode.command("opencode"),
             ShellCommand {
                 name: "OpenCode".into(),
                 command: "opencode".into(),
@@ -712,7 +721,7 @@ mod tests {
             command("OpenCode", " opencode"),
             command("Ask", "opencode run hello"),
         ];
-        assert_eq!(extra_commands(&config), [config[1].clone()]);
+        assert_eq!(extra_commands(&config, &BUILT_IN), [config[1].clone()]);
     }
 
     #[test]
@@ -740,9 +749,58 @@ mod tests {
             command("Tests", "cargo test"),
         ];
         assert_eq!(
-            extra_commands(&config),
+            extra_commands(&config, &BUILT_IN),
             [config[2].clone(), config[3].clone()]
         );
+    }
+
+    #[test]
+    fn extra_commands_skip_only_the_agents_own_commands() {
+        let command = |name: &str, command: &str| ShellCommand {
+            name: name.into(),
+            command: command.into(),
+            icon: None,
+        };
+        let config = [
+            command("Clauded", "clauded"),
+            command("Claude", "claude"),
+            command("Tests", "cargo test"),
+        ];
+        assert_eq!(
+            extra_commands(&config, &["clauded", "codex", "opencode"]),
+            [config[1].clone(), config[2].clone()]
+        );
+    }
+
+    #[test]
+    fn a_custom_command_starts_and_resumes_the_agent() {
+        let past = PastSession {
+            id: "0a-1".into(),
+            title: "Fix it".into(),
+            modified: UNIX_EPOCH,
+        };
+        let start = Agent::Claude.command("clauded");
+        assert_eq!(
+            (
+                start.name.as_str(),
+                start.command.as_str(),
+                start.icon.as_deref()
+            ),
+            ("Claude", "clauded", Some("claude"))
+        );
+        assert_eq!(
+            Agent::Claude.resume("claude --model opus", &past).command,
+            "claude --model opus --resume 0a-1"
+        );
+        assert_eq!(
+            Agent::Codex.resume("~/bin/codex2", &past).command,
+            "~/bin/codex2 resume 0a-1"
+        );
+        assert_eq!(
+            Agent::OpenCode.resume("oc", &past).command,
+            "oc --session 0a-1"
+        );
+        assert_eq!(Agent::ALL.map(Agent::has_hooks), [true, true, false]);
     }
 
     #[test]
@@ -752,19 +810,25 @@ mod tests {
             title: "Pull button".into(),
             modified: UNIX_EPOCH,
         };
-        let claude = Agent::Claude.resume(&past);
+        let claude = Agent::Claude.resume("claude", &past);
         assert_eq!(claude.command, "claude --resume 0a-1");
         assert_eq!(claude.name, "Pull button");
         assert_eq!(claude.icon.as_deref(), Some("claude"));
-        assert_eq!(Agent::Codex.resume(&past).command, "codex resume 0a-1");
+        assert_eq!(
+            Agent::Codex.resume("codex", &past).command,
+            "codex resume 0a-1"
+        );
         let odd = PastSession {
             id: "a b".into(),
             ..past
         };
-        assert_eq!(Agent::Codex.resume(&odd).command, "codex resume 'a b'");
-        assert_eq!(Agent::Codex.command().command, "codex");
         assert_eq!(
-            Agent::OpenCode.resume(&odd).command,
+            Agent::Codex.resume("codex", &odd).command,
+            "codex resume 'a b'"
+        );
+        assert_eq!(Agent::Codex.command("codex").command, "codex");
+        assert_eq!(
+            Agent::OpenCode.resume("opencode", &odd).command,
             "opencode --session 'a b'"
         );
     }

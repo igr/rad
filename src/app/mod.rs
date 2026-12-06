@@ -64,9 +64,6 @@ actions!(
         DecreaseFontSize,
         ResetFontSize,
         ToggleCompactFolders,
-        ToggleClaude,
-        ToggleCodex,
-        ToggleOpenCode,
         ToggleTree,
         ToggleProjects,
         SelectProject,
@@ -85,6 +82,7 @@ actions!(
         ReimportProject,
         ShowLanguageLog,
         OpenLanguageSettings,
+        OpenAgentSettings,
         SetBuildRoot,
         ClearBuildRoot,
         About
@@ -325,10 +323,9 @@ pub fn set_menus(cx: &mut App) {
 }
 
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
-/// Folders and Terminal → Agent → Claude, Codex and OpenCode have a check mark while they are on.
+/// Folders has a check mark while it is on.
 fn menus(cx: &App) -> Vec<Menu> {
     let compact = crate::config::compact_folders(cx);
-    let agents = crate::config::show_agents(cx);
     let theme = cx.global::<crate::config::UiTheme>();
     let themes: Vec<MenuItem> = theme
         .names
@@ -410,7 +407,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Tab", NextTab),
         ]),
         review_menu(),
-        terminal_menu(agents),
+        terminal_menu(),
         Menu::new("Language").items([
             MenuItem::action("Language Settings…", OpenLanguageSettings),
             MenuItem::separator(),
@@ -453,19 +450,15 @@ fn review_menu() -> Menu {
     ])
 }
 
-/// The Terminal menu. Its Agent submenu shows or hides the built-in agents.
-fn terminal_menu(agents: crate::config::ShowAgents) -> Menu {
+/// The Terminal menu. Agent Settings… opens the settings of Claude, Codex and OpenCode.
+fn terminal_menu() -> Menu {
     Menu::new("Terminal").items([
         MenuItem::action("New Shell in Selected Project", NewShell),
         MenuItem::separator(),
         MenuItem::action("Previous Session", PreviousSession),
         MenuItem::action("Next Session", NextSession),
         MenuItem::separator(),
-        MenuItem::submenu(Menu::new("Agent").items([
-            MenuItem::action("Claude", ToggleClaude).checked(agents.claude),
-            MenuItem::action("Codex", ToggleCodex).checked(agents.codex),
-            MenuItem::action("OpenCode", ToggleOpenCode).checked(agents.opencode),
-        ])),
+        MenuItem::action("Agent Settings…", OpenAgentSettings),
     ])
 }
 
@@ -599,13 +592,8 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_menu_has_the_agents_in_its_agent_submenu() {
-        let shown = crate::config::ShowAgents {
-            claude: true,
-            codex: false,
-            opencode: true,
-        };
-        let menu = terminal_menu(shown);
+    fn the_terminal_menu_opens_agent_settings() {
+        let menu = terminal_menu();
         assert_eq!(menu.name, "Terminal");
         let items: Vec<String> = menu.items.iter().map(menu_text).collect();
         assert_eq!(
@@ -616,8 +604,7 @@ mod tests {
                 "Previous Session (rad::PreviousSession)",
                 "Next Session (rad::NextSession)",
                 "-",
-                "Agent [✓ Claude (rad::ToggleClaude), Codex (rad::ToggleCodex), \
-                 ✓ OpenCode (rad::ToggleOpenCode)]",
+                "Agent Settings… (rad::OpenAgentSettings)",
             ]
         );
     }

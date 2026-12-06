@@ -1370,6 +1370,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Test: `current_state_shows_on_the_title_bar_and_review_with_readable_text` checks that `projects_active` shows on the title bar and on Review's background, and that the text on it has a contrast of 4.5 or more, in both built-in themes.
 - Manual check #182 passed in GUI check S27 (light and dark theme).
 
+## Agent Settings (2026-12-06)
+
+- The owner asked to turn Terminal → Agent into a settings screen, with each agent's part in `config.json`: an enable checkbox, the command (for example `clauded` in place of `claude`), and a flag to pass hook information, which a later change will use. OpenCode has no hook setting (the owner's choice).
+- Terminal → Agent Settings… opens a dialog like Language Settings. Per agent: a checkbox with its name and a Command field; Claude and Codex also have "Pass hook information". Save writes `agents` into `config.json` and applies it in every window; Cancel changes nothing.
+- `config.json` `agents.claude`, `agents.codex` and `agents.opencode` hold `enabled`, `command` and, for Claude and Codex, `hooks`. A missing section or key gets the default and is added to the file, as for the other settings; a bad value gives a note and the default. An empty command is the agent's own program.
+- Start and resume use the command (`clauded`, `clauded --resume <id>`); the button keeps the agent's icon. A `shell_commands` entry that only runs an agent's command is not listed twice. When the agent is off, such an entry shows (the owner's choice after the review).
+- The old `show_claude`, `show_codex` and `show_opencode` are ignored: RAD does not read, write or remove them (the owner's choice).
+- `ShowAgents` and the three toggle actions are gone; `Agents` is the global that every window observes.
+- Tests: `agents_are_on_with_their_own_commands_and_no_hooks`, `agents_read_each_setting_and_note_bad_values`, `an_empty_command_is_the_agents_own`, `the_old_show_keys_are_ignored`, `update_agents_writes_the_section_and_keeps_the_rest`, `update_agents_refuses_a_file_it_cannot_read`, `a_custom_command_starts_and_resumes_the_agent`, `extra_commands_skip_only_the_agents_own_commands`, `the_terminal_menu_opens_agent_settings`, `an_agent_that_is_off_does_not_hide_an_entry_with_its_command`.
+- Manual check #183 passed in GUI check S28: two windows, a Save on an invalid `config.json`, and a start and a resume with a custom command. Check #115 (not run yet) now uses Agent Settings… in place of the old submenu.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

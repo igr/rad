@@ -29,10 +29,8 @@ pub struct AppConfig {
     pub shell_commands: Vec<ShellCommand>,
     /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
     pub compact_folders: bool,
-    /// The Terminal view shows the built-in Claude, Codex and OpenCode buttons (and folders).
-    pub show_claude: bool,
-    pub show_codex: bool,
-    pub show_opencode: bool,
+    /// Claude, Codex and OpenCode: shown or not, their command and the hook setting.
+    pub agents: Agents,
 }
 
 impl Default for AppConfig {
@@ -45,9 +43,7 @@ impl Default for AppConfig {
             commit_message: None,
             shell_commands: default_shell_commands(),
             compact_folders: true,
-            show_claude: true,
-            show_codex: true,
-            show_opencode: true,
+            agents: Agents::default(),
         }
     }
 }
@@ -87,58 +83,149 @@ pub struct ShellCommands(pub Vec<ShellCommand>);
 
 impl gpui_kit::Global for ShellCommands {}
 
-/// The `show_claude`, `show_codex` and `show_opencode` of the current `config.json`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ShowAgents {
-    pub claude: bool,
-    pub codex: bool,
-    pub opencode: bool,
+/// The settings of Claude, Codex or OpenCode, in `config.json` `agents`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct AgentSettings {
+    /// The Terminal view shows the agent's button, and its folder of past sessions.
+    pub enabled: bool,
+    /// What the login shell runs to start the agent; a resume adds its arguments after it.
+    pub command: String,
+    /// Pass hook information to the agent; not used yet. `None` for an agent without hooks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hooks: Option<bool>,
 }
 
-impl gpui_kit::Global for ShowAgents {}
+impl AgentSettings {
+    /// `command` without spaces around it; an empty one is the agent's own program.
+    pub fn new(agent: Agent, enabled: bool, command: &str, hooks: bool) -> Self {
+        let command = command.trim();
+        Self {
+            enabled,
+            command: if command.is_empty() {
+                agent.program()
+            } else {
+                command
+            }
+            .into(),
+            hooks: agent.has_hooks().then_some(hooks),
+        }
+    }
+}
 
-impl ShowAgents {
-    /// Whether the Terminal view shows `agent`.
-    pub fn shows(self, agent: Agent) -> bool {
+/// The `agents` of the current `config.json`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Agents {
+    pub claude: AgentSettings,
+    pub codex: AgentSettings,
+    pub opencode: AgentSettings,
+}
+
+impl Default for Agents {
+    fn default() -> Self {
+        let on = |agent| AgentSettings::new(agent, true, "", false);
+        Self {
+            claude: on(Agent::Claude),
+            codex: on(Agent::Codex),
+            opencode: on(Agent::OpenCode),
+        }
+    }
+}
+
+impl gpui_kit::Global for Agents {}
+
+impl Agents {
+    pub fn get(&self, agent: Agent) -> &AgentSettings {
         match agent {
-            Agent::Claude => self.claude,
-            Agent::Codex => self.codex,
-            Agent::OpenCode => self.opencode,
+            Agent::Claude => &self.claude,
+            Agent::Codex => &self.codex,
+            Agent::OpenCode => &self.opencode,
         }
     }
 
-    /// Shows or hides `agent`.
-    pub fn set(&mut self, agent: Agent, on: bool) {
+    pub fn get_mut(&mut self, agent: Agent) -> &mut AgentSettings {
         match agent {
-            Agent::Claude => self.claude = on,
-            Agent::Codex => self.codex = on,
-            Agent::OpenCode => self.opencode = on,
+            Agent::Claude => &mut self.claude,
+            Agent::Codex => &mut self.codex,
+            Agent::OpenCode => &mut self.opencode,
         }
+    }
+
+    /// The commands of the agents that are on. A `shell_commands` entry that runs one of them is
+    /// not listed: the agent's own button runs it.
+    pub fn built_in_commands(&self) -> Vec<&str> {
+        Agent::ALL
+            .into_iter()
+            .map(|a| self.get(a))
+            .filter(|s| s.enabled)
+            .map(|s| s.command.as_str())
+            .collect()
     }
 }
 
-/// Which built-in agents the Terminal view shows; all until a config is read.
-pub fn show_agents(cx: &gpui_kit::App) -> ShowAgents {
-    cx.try_global::<ShowAgents>()
-        .copied()
-        .unwrap_or(ShowAgents {
-            claude: true,
-            codex: true,
-            opencode: true,
-        })
+/// The agent settings in use; the defaults until a config is read.
+pub fn agents(cx: &gpui_kit::App) -> Agents {
+    cx.try_global::<Agents>().cloned().unwrap_or_default()
 }
 
-pub const SHOW_CLAUDE: &str = "show_claude";
-pub const SHOW_CODEX: &str = "show_codex";
-pub const SHOW_OPENCODE: &str = "show_opencode";
-
-/// The key of `config.json` that shows or hides `agent`.
-pub fn show_key(agent: Agent) -> &'static str {
+/// The key of `agent` in `agents`.
+fn agent_key(agent: Agent) -> &'static str {
     match agent {
-        Agent::Claude => SHOW_CLAUDE,
-        Agent::Codex => SHOW_CODEX,
-        Agent::OpenCode => SHOW_OPENCODE,
+        Agent::Claude => "claude",
+        Agent::Codex => "codex",
+        Agent::OpenCode => "opencode",
     }
+}
+
+/// Reads `agents`: each agent and each of its settings on its own, so a mistake keeps the rest.
+/// A `hooks` of an agent without hooks is ignored.
+fn agents_from(value: Option<&Value>, notes: &mut Vec<String>) -> Agents {
+    let mut agents = Agents::default();
+    let section = match value {
+        None | Some(Value::Null) => return agents,
+        Some(Value::Object(section)) => section,
+        Some(_) => {
+            notes.push("config.json agents is not an object; using the defaults.".into());
+            return agents;
+        }
+    };
+    for agent in Agent::ALL {
+        let key = agent_key(agent);
+        let fields = match section.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(fields)) => fields,
+            Some(_) => {
+                notes.push(format!(
+                    "config.json agents.{key} is not an object; using the defaults."
+                ));
+                continue;
+            }
+        };
+        let flag = |name: &str, default: bool, notes: &mut Vec<String>| match fields.get(name) {
+            None | Some(Value::Null) => default,
+            Some(Value::Bool(on)) => *on,
+            Some(_) => {
+                notes.push(format!(
+                    "config.json agents.{key}.{name} is not true or false; using {default}."
+                ));
+                default
+            }
+        };
+        let enabled = flag("enabled", true, notes);
+        let command = match fields.get("command") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(command)) => command.as_str(),
+            Some(_) => {
+                notes.push(format!(
+                    "config.json agents.{key}.command is not text; using {}.",
+                    agent.program()
+                ));
+                ""
+            }
+        };
+        let hooks = agent.has_hooks() && flag("hooks", false, notes);
+        *agents.get_mut(agent) = AgentSettings::new(agent, enabled, command, hooks);
+    }
+    agents
 }
 
 /// The `compact_folders` of the current `config.json`.
@@ -211,7 +298,7 @@ pub struct Notes {
     pub compact_folders: Option<String>,
     /// The missing settings could not be written into the file.
     pub missing_settings: Option<String>,
-    pub show_agents: Vec<String>,
+    pub agents: Vec<String>,
 }
 
 impl Notes {
@@ -227,7 +314,7 @@ impl Notes {
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
-        all.extend(self.show_agents.iter().cloned());
+        all.extend(self.agents.iter().cloned());
         all
     }
 }
@@ -404,18 +491,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
             true
         }
     };
-    let mut shown = |key: &str| match value.get(key) {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(on)) => *on,
-        Some(_) => {
-            notes.show_agents.push(format!(
-                "config.json {key} is not true or false; using true."
-            ));
-            true
-        }
-    };
-    let (show_claude, show_codex) = (shown(SHOW_CLAUDE), shown(SHOW_CODEX));
-    let show_opencode = shown(SHOW_OPENCODE);
+    let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
         language_servers,
@@ -424,9 +500,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         commit_message,
         shell_commands,
         compact_folders,
-        show_claude,
-        show_codex,
-        show_opencode,
+        agents,
     };
     (config, notes)
 }
@@ -892,12 +966,11 @@ pub fn update_theme(dir: &Path, name: &str) -> io::Result<()> {
     write_atomic(&path, &json)
 }
 
-/// Terminal → Agent → Claude, Codex or OpenCode: saves `key` (see `show_key`) and keeps the rest
-/// of `config.json`.
-pub fn update_show_agent(dir: &Path, key: &str, on: bool) -> io::Result<()> {
+/// Agent Settings: saves `agents` and keeps the rest of `config.json`.
+pub fn update_agents(dir: &Path, agents: &Agents) -> io::Result<()> {
     let path = config_path(dir);
     let mut value = current_value(&path)?;
-    value[key] = Value::Bool(on);
+    value["agents"] = serde_json::to_value(agents).map_err(io::Error::other)?;
     let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
     write_atomic(&path, &json)
 }
@@ -1042,71 +1115,138 @@ mod tests {
         assert_eq!(written["shell_commands"], serde_json::json!([]));
     }
 
-    #[test]
-    fn show_claude_and_codex_are_on_unless_the_file_says_false() {
-        let (config, notes) = from_value(&serde_json::json!({}));
-        assert!(config.show_claude && config.show_codex);
-        assert_eq!(notes, Notes::default());
-        let (config, _) = from_value(&serde_json::json!({ "show_claude": false }));
-        assert!(!config.show_claude && config.show_codex);
-        let (config, notes) = from_value(&serde_json::json!({ "show_codex": "no" }));
-        assert!(config.show_claude && config.show_codex);
-        let note = "config.json show_codex is not true or false; using true.";
-        assert_eq!(notes.show_agents, [note]);
-        assert!(notes.all().contains(&note.to_string()));
-    }
-
-    #[test]
-    fn show_opencode_is_on_unless_the_file_says_false() {
-        let (config, notes) = from_value(&serde_json::json!({}));
-        assert!(config.show_opencode);
-        assert_eq!(notes, Notes::default());
-        let (config, _) = from_value(&serde_json::json!({ "show_opencode": false }));
-        assert!(!config.show_opencode && config.show_claude && config.show_codex);
-        let (config, notes) = from_value(&serde_json::json!({ "show_opencode": 1 }));
-        assert!(config.show_opencode);
-        let note = "config.json show_opencode is not true or false; using true.";
-        assert_eq!(notes.show_agents, [note]);
-    }
-
-    #[test]
-    fn each_agent_has_its_own_switch_and_key() {
-        let all = ShowAgents {
-            claude: true,
-            codex: true,
-            opencode: true,
-        };
-        for agent in Agent::ALL {
-            let mut shown = all;
-            shown.set(agent, false);
-            for other in Agent::ALL {
-                assert_eq!(shown.shows(other), other != agent, "{agent:?} {other:?}");
-            }
+    fn settings(enabled: bool, command: &str, hooks: Option<bool>) -> AgentSettings {
+        AgentSettings {
+            enabled,
+            command: command.into(),
+            hooks,
         }
-        assert_eq!(
-            Agent::ALL.map(show_key),
-            [SHOW_CLAUDE, SHOW_CODEX, SHOW_OPENCODE]
-        );
-        let dir = tempfile::tempdir().unwrap();
-        update_show_agent(dir.path(), show_key(Agent::OpenCode), false).unwrap();
-        let (config, _) = load(dir.path());
-        assert!(!config.show_opencode && config.show_claude && config.show_codex);
     }
 
     #[test]
-    fn the_menu_writes_show_claude_and_keeps_the_rest() {
+    fn agents_are_on_with_their_own_commands_and_no_hooks() {
+        let (config, notes) = from_value(&serde_json::json!({}));
+        assert_eq!(config.agents, Agents::default());
+        assert_eq!(config.agents.claude, settings(true, "claude", Some(false)));
+        assert_eq!(config.agents.codex, settings(true, "codex", Some(false)));
+        assert_eq!(config.agents.opencode, settings(true, "opencode", None));
+        assert_eq!(notes, Notes::default());
+        assert_eq!(
+            serde_json::to_value(Agents::default()).unwrap()["opencode"],
+            serde_json::json!({"enabled": true, "command": "opencode"})
+        );
+    }
+
+    #[test]
+    fn agents_read_each_setting_and_note_bad_values() {
+        let (config, notes) = from_value(&serde_json::json!({"agents": {
+            "claude": {"enabled": false, "command": " clauded ", "hooks": true},
+            "codex": {"enabled": "no", "command": 5},
+            "opencode": 3
+        }}));
+        assert_eq!(config.agents.claude, settings(false, "clauded", Some(true)));
+        assert_eq!(config.agents.codex, settings(true, "codex", Some(false)));
+        assert_eq!(config.agents.opencode, settings(true, "opencode", None));
+        assert_eq!(
+            notes.agents,
+            [
+                "config.json agents.codex.enabled is not true or false; using true.",
+                "config.json agents.codex.command is not text; using codex.",
+                "config.json agents.opencode is not an object; using the defaults.",
+            ]
+        );
+        assert!(notes.all().contains(&notes.agents[0]));
+        let (config, notes) = from_value(&serde_json::json!({"agents": []}));
+        assert_eq!(config.agents, Agents::default());
+        assert_eq!(
+            notes.agents,
+            ["config.json agents is not an object; using the defaults."]
+        );
+        let (config, notes) =
+            from_value(&serde_json::json!({"agents": {"codex": {"hooks": "yes"}}}));
+        assert_eq!(config.agents.codex.hooks, Some(false));
+        assert_eq!(
+            notes.agents,
+            ["config.json agents.codex.hooks is not true or false; using false."]
+        );
+        let (config, notes) =
+            from_value(&serde_json::json!({"agents": {"opencode": {"hooks": true}}}));
+        assert_eq!(config.agents.opencode.hooks, None);
+        assert_eq!(notes, Notes::default());
+    }
+
+    #[test]
+    fn an_empty_command_is_the_agents_own() {
+        let (config, notes) =
+            from_value(&serde_json::json!({"agents": {"claude": {"command": "  "}}}));
+        assert_eq!(config.agents.claude.command, "claude");
+        assert_eq!(notes, Notes::default());
+        assert_eq!(
+            AgentSettings::new(Agent::Codex, true, "", false).command,
+            "codex"
+        );
+        assert_eq!(
+            AgentSettings::new(Agent::OpenCode, true, " oc ", true),
+            settings(true, "oc", None)
+        );
+    }
+
+    #[test]
+    fn an_agent_that_is_off_does_not_hide_an_entry_with_its_command() {
+        let mut agents = Agents::default();
+        agents.claude.enabled = false;
+        let entry = |name: &str, command: &str| ShellCommand {
+            name: name.into(),
+            command: command.into(),
+            icon: None,
+        };
+        let config = [entry("Mine", "claude"), entry("Codex too", "codex")];
+        assert_eq!(
+            crate::terminal::history::extra_commands(&config, &agents.built_in_commands()),
+            [config[0].clone()]
+        );
+    }
+
+    #[test]
+    fn the_old_show_keys_are_ignored() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r#"{"theme": "default-dark", "show_codex": false}"#,
-        )
-        .unwrap();
-        update_show_agent(dir.path(), SHOW_CLAUDE, false).unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, r#"{"show_claude": false, "show_codex": "no"}"#).unwrap();
+        let (config, notes) = load(dir.path());
+        assert_eq!(config.agents, Agents::default());
+        assert_eq!(notes, Notes::default());
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["show_claude"], false);
+        assert_eq!(written["show_codex"], "no");
+        assert_eq!(
+            written["agents"],
+            serde_json::to_value(Agents::default()).unwrap()
+        );
+    }
+
+    #[test]
+    fn update_agents_writes_the_section_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, r#"{"theme": "default-dark", "show_codex": false}"#).unwrap();
+        let mut agents = Agents::default();
+        agents.get_mut(Agent::Claude).command = "clauded".into();
+        agents.get_mut(Agent::Codex).enabled = false;
+        update_agents(dir.path(), &agents).unwrap();
         let (config, _) = load(dir.path());
-        assert!(!config.show_claude && !config.show_codex);
+        assert_eq!(config.agents, agents);
         assert_eq!(config.theme, "default-dark");
-        update_show_agent(dir.path(), SHOW_CODEX, true).unwrap();
-        assert!(load(dir.path()).0.show_codex);
+        let written = read_value(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["show_codex"], false);
+    }
+
+    #[test]
+    fn update_agents_refuses_a_file_it_cannot_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        fs::write(&path, "{ not json").unwrap();
+        assert!(update_agents(dir.path(), &Agents::default()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
     }
 
     #[test]
@@ -1163,10 +1303,16 @@ mod tests {
                 "code_font",
                 "shell_commands",
                 "compact_folders",
-                "show_claude",
-                "show_codex",
-                "show_opencode"
+                "agents"
             ]
+        );
+        assert_eq!(
+            written["agents"]["claude"],
+            serde_json::json!({"enabled": true, "command": "claude", "hooks": false})
+        );
+        assert_eq!(
+            written["agents"]["opencode"],
+            serde_json::json!({"enabled": true, "command": "opencode"})
         );
         assert_eq!(written["mine"], 1);
         assert_eq!(

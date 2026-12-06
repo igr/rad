@@ -264,12 +264,12 @@ impl TerminalPanel {
         else {
             return;
         };
-        let shown = crate::config::show_agents(cx);
+        let agents = crate::config::agents(cx);
         for agent in Agent::ALL {
             let Some(&listed) = self.open_folders.get(&agent) else {
                 continue;
             };
-            if !shown.shows(agent) {
+            if !agents.get(agent).enabled {
                 continue;
             }
             let key = (agent, folder.clone());
@@ -664,6 +664,7 @@ impl TerminalPanel {
                 .child(Label::new(text).text_xs().text_color(muted))
                 .into_any_element()
         };
+        let program = crate::config::agents(cx).get(agent).command.clone();
         let list = match self.past.get(&(agent, folder.to_path_buf())) {
             None | Some(None) => return vec![note("Reading…")],
             Some(Some(list)) if list.is_empty() => return vec![note("No sessions in this folder")],
@@ -680,7 +681,7 @@ impl TerminalPanel {
             .take(listed)
             .enumerate()
             .map(|(i, past)| {
-                let command = agent.resume(past);
+                let command = agent.resume(&program, past);
                 let title = SharedString::from(past.title.clone());
                 h_flex()
                     .id((id, i))
@@ -732,20 +733,20 @@ impl TerminalPanel {
         if let Some(project) = selected_project.and_then(|id| ws.store(cx).project(id)) {
             let project_id = project.id;
             // Terminal, Claude, Codex and OpenCode are built in; then the commands of config.json.
-            let shown = crate::config::show_agents(cx);
+            let agents = crate::config::agents(cx);
             let extra = cx
                 .try_global::<ShellCommands>()
-                .map(|c| history::extra_commands(&c.0))
+                .map(|c| history::extra_commands(&c.0, &agents.built_in_commands()))
                 .unwrap_or_default();
             let folder = project.root.clone();
             let mut ix = 0;
             col = col.child(self.start_row(project_id, None, None, ix, dark, cx));
             for agent in Agent::ALL {
-                if !shown.shows(agent) {
+                if !agents.get(agent).enabled {
                     continue;
                 }
                 ix += 1;
-                let command = Some(agent.command());
+                let command = Some(agent.command(&agents.get(agent).command));
                 let folder_of = Some(agent).filter(|a| a.lists_sessions());
                 col = col.child(self.start_row(project_id, command, folder_of, ix, dark, cx));
                 if let Some(&listed) = self.open_folders.get(&agent) {

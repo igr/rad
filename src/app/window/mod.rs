@@ -18,7 +18,7 @@ mod projects_bar;
 const TITLE_ICON_BUTTON: Pixels = px(24.);
 
 use super::layout::{self, Fit, FittedLayout, PROJECTS_BAR};
-use super::settings::LanguageSettingsView;
+use super::settings::{AgentSettingsView, LanguageSettingsView};
 use super::*;
 use crate::browse::BrowseView;
 use crate::config::UiTheme;
@@ -26,7 +26,6 @@ use crate::projects::model::{ProjectId, SavedBounds, ViewKind};
 use crate::projects::session::{Discovery, Session, SessionEvent};
 use crate::projects::shared::{AppProjects, WindowKey};
 use crate::review::view::ReviewView;
-use crate::terminal::history::Agent;
 use crate::terminal::panel::TerminalPanel;
 use gpui_libghostty::TerminalTheme;
 
@@ -46,7 +45,7 @@ pub struct RadWindow {
     /// colors), Compact Folders, and the shown agents.
     theme_shown: (String, String, Option<TerminalTheme>),
     compact_shown: bool,
-    agents_shown: crate::config::ShowAgents,
+    agents_shown: crate::config::Agents,
     /// The Projects bar and the view beside it.
     main_layout: FittedLayout,
     /// The menu of the project chooser in the title bar while it is open, and its dismissal.
@@ -90,24 +89,9 @@ impl RadWindow {
         self.use_compact_folders(on, cx);
     }
 
-    /// Terminal → Agent → Claude, Codex or OpenCode: shows or hides that built-in button (and its
-    /// folder), and saves it in `config.json`.
-    fn toggle_agent(&mut self, agent: Agent, window: &mut Window, cx: &mut Context<Self>) {
-        let mut shown = crate::config::show_agents(cx);
-        let on = !shown.shows(agent);
-        shown.set(agent, on);
-        let key = crate::config::show_key(agent);
-        let dir = self.session.read(cx).config_dir.clone();
-        if let Err(e) = crate::config::update_show_agent(&dir, key, on) {
-            window.push_notification(format!("Could not save {key}: {e}"), cx);
-        }
-        self.use_show_agents(shown, cx);
-    }
-
-    /// Gives the shown agents to every window and to the menu's check marks.
-    fn use_show_agents(&mut self, shown: crate::config::ShowAgents, cx: &mut Context<Self>) {
-        cx.set_global(shown);
-        crate::app::set_menus(cx);
+    /// Gives the agent settings to every window.
+    fn use_agents(&mut self, agents: crate::config::Agents, cx: &mut Context<Self>) {
+        cx.set_global(agents);
     }
 
     /// Gives the compact-folders setting to every window and to the menu's check mark.
@@ -158,9 +142,9 @@ impl RadWindow {
 
     /// An agent was shown or hidden (in any window): this window's Terminal view follows.
     fn agents_changed(&mut self, cx: &mut Context<Self>) {
-        let shown = crate::config::show_agents(cx);
-        if shown != self.agents_shown {
-            self.agents_shown = shown;
+        let agents = crate::config::agents(cx);
+        if agents != self.agents_shown {
+            self.agents_shown = agents;
             self.terminal.update(cx, |t, cx| {
                 t.load_past(cx);
                 cx.notify();
@@ -178,13 +162,8 @@ impl RadWindow {
         if config.compact_folders != crate::config::compact_folders(cx) {
             self.use_compact_folders(config.compact_folders, cx);
         }
-        let shown = crate::config::ShowAgents {
-            claude: config.show_claude,
-            codex: config.show_codex,
-            opencode: config.show_opencode,
-        };
-        if shown != crate::config::show_agents(cx) {
-            self.use_show_agents(shown, cx);
+        if config.agents != crate::config::agents(cx) {
+            self.use_agents(config.agents.clone(), cx);
         }
         let mut notes = loaded.all();
         notes.extend(theme_notes);
@@ -228,7 +207,7 @@ impl RadWindow {
             cx.observe_global_in::<crate::config::CompactFolders>(window, |this, _, cx| {
                 this.compact_changed(cx)
             }),
-            cx.observe_global_in::<crate::config::ShowAgents>(window, |this, _, cx| {
+            cx.observe_global_in::<crate::config::Agents>(window, |this, _, cx| {
                 this.agents_changed(cx)
             }),
             cx.subscribe_in(
@@ -272,7 +251,7 @@ impl RadWindow {
                 (theme.name.clone(), theme.source.clone(), theme.terminal)
             },
             compact_shown: crate::config::compact_folders(cx),
-            agents_shown: crate::config::show_agents(cx),
+            agents_shown: crate::config::agents(cx),
             main_layout: FittedLayout::default(),
             project_menu: None,
             _subscriptions: subs,
@@ -726,6 +705,25 @@ impl RadWindow {
         });
     }
 
+    fn open_agent_settings(
+        &mut self,
+        _: &OpenAgentSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.session.read(cx).config_dir.clone();
+        let view = cx.new(|cx| AgentSettingsView::new(dir, window, cx));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let v = view.clone();
+            dialog
+                .title("Agent Settings")
+                .w(px(480.))
+                .child(view.clone())
+                .footer(ok_cancel_footer("Save", false))
+                .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
+        });
+    }
+
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ws = self.session.read(cx);
         let view = ws.ui(cx).active_view;
@@ -916,17 +914,9 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::new_group))
             .on_action(cx.listener(Self::set_theme))
             .on_action(cx.listener(Self::toggle_compact_folders))
-            .on_action(cx.listener(|this, _: &ToggleClaude, window, cx| {
-                this.toggle_agent(Agent::Claude, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleCodex, window, cx| {
-                this.toggle_agent(Agent::Codex, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleOpenCode, window, cx| {
-                this.toggle_agent(Agent::OpenCode, window, cx)
-            }))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
+            .on_action(cx.listener(Self::open_agent_settings))
             .on_action(cx.listener(Self::set_build_root))
             .on_action(cx.listener(Self::clear_build_root))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))

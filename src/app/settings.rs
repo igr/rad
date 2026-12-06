@@ -1,10 +1,12 @@
-//! Language Settings dialog (recovery: choose an executable or runtime).
+//! The Language Settings dialog (recovery: choose an executable or runtime) and the Agent
+//! Settings dialog.
 
 use std::path::PathBuf;
 
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, StyledExt as _,
     button::Button,
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     label::Label,
@@ -13,11 +15,13 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::config::{AgentSettings, Agents};
 use crate::language::LanguageManager;
 use crate::language::launch::{JDT_MIN_JAVA, java_major};
 use crate::language::settings::{LanguageSettings, ServerCommand, resolve};
 use crate::platform;
 use crate::projects::session::Session;
+use crate::terminal::history::Agent;
 
 fn input(
     window: &mut Window,
@@ -317,5 +321,118 @@ impl Render for LanguageSettingsView {
                     .text_color(muted),
             )
             .when_some(self.error.clone(), |d, e| d.child(Label::new(e).text_sm().text_color(danger)))
+    }
+}
+
+/// One agent in Agent Settings.
+struct AgentRow {
+    agent: Agent,
+    enabled: bool,
+    command: Entity<InputState>,
+    hooks: bool,
+}
+
+/// Agent Settings: for Claude, Codex and OpenCode, whether the Terminal view shows the agent and
+/// the command that starts it; for Claude and Codex also the hook setting.
+pub struct AgentSettingsView {
+    config_dir: PathBuf,
+    rows: Vec<AgentRow>,
+    error: Option<String>,
+}
+
+impl AgentSettingsView {
+    pub fn new(config_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let agents = crate::config::agents(cx);
+        let rows = Agent::ALL
+            .into_iter()
+            .map(|agent| {
+                let settings = agents.get(agent);
+                AgentRow {
+                    agent,
+                    enabled: settings.enabled,
+                    command: input(window, cx, &settings.command, agent.program()),
+                    hooks: settings.hooks == Some(true),
+                }
+            })
+            .collect();
+        Self {
+            config_dir,
+            rows,
+            error: None,
+        }
+    }
+
+    /// Saves the settings in `config.json` and gives them to every window. False, with the
+    /// reason shown, when the file cannot be written.
+    pub fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut agents = Agents::default();
+        for row in &self.rows {
+            let command = row.command.read(cx).value();
+            *agents.get_mut(row.agent) =
+                AgentSettings::new(row.agent, row.enabled, &command, row.hooks);
+        }
+        match crate::config::update_agents(&self.config_dir, &agents) {
+            Ok(()) => {
+                cx.set_global(agents);
+                true
+            }
+            Err(e) => {
+                self.error = Some(format!("Could not save config.json: {e}"));
+                cx.notify();
+                false
+            }
+        }
+    }
+}
+
+impl Render for AgentSettingsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let danger = cx.theme().danger;
+        let blocks: Vec<Div> = self
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let hooks = row.agent.has_hooks().then(|| {
+                    Checkbox::new(("agent-hooks", i))
+                        .label("Pass hook information")
+                        .checked(row.hooks)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                            this.rows[i].hooks = *on;
+                            cx.notify();
+                        }))
+                });
+                v_flex()
+                    .gap_2()
+                    .child(
+                        Checkbox::new(("agent-enabled", i))
+                            .label(row.agent.name())
+                            .checked(row.enabled)
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                this.rows[i].enabled = *on;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        v_flex()
+                            .pl_6()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(div().w(px(80.)).child(Label::new("Command").text_sm()))
+                                    .child(div().flex_1().child(Input::new(&row.command).small())),
+                            )
+                            .children(hooks),
+                    )
+            })
+            .collect();
+        v_flex()
+            .gap_4()
+            .w(px(420.))
+            .children(blocks)
+            .when_some(self.error.clone(), |d, e| {
+                d.child(Label::new(e).text_sm().text_color(danger))
+            })
     }
 }
