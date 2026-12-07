@@ -1445,6 +1445,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `each_shortcut_reaches_its_action` checks that Browse no longer takes ⌘[ and ⌘]; `the_navigate_menu_locates_the_open_file_in_the_project_tree` lists the menu without Back and Forward. Manual check #193 is not run yet.
 - The website's Browse card still says "with Back and Forward"; update it with the next release.
 
+## No file header in Review's diff (2026-12-07)
+
+- The owner asked why Review's diff has a "V" button, when Review shows one file. The button came from the kit's Diff: it draws a header row for each file, with a ⌄ that collapses the file, the path, the line counts and the status. The line above the diff already names the file, and the file's row in the list has its counts and its letter.
+- The diff now shows the kit's header rows only for a patch in more parts. A type change, such as a file that became a symlink, is two parts in Git (a deletion and an addition); their header rows keep them apart.
+- Test: `only_a_diff_in_two_parts_shows_the_kits_file_headers` (failed first). Manual check #194 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -668,6 +668,12 @@ Browse no longer has Back and Forward. Their steps in #18, #56, #74, #76, #101, 
 | --- | --- | --- | --- |
 | 193 | In Browse, open a file and use Go to Definition to open another file. Look at the line above the editor and open the Navigate menu. In the read-only file press ⌘[ and ⌘]. Then press ⌘E, select two lines, and press ⌘] and ⌘[ | The line above the editor has no ← and → arrows. Navigate has no Back and Forward. In the read-only file ⌘[ and ⌘] do nothing: no other file opens. In edit mode ⌘] indents the two lines and ⌘[ outdents them | Not run |
 
+## No file header in Review's diff (added 2026-12-07)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 194 | In Review, in the light and the dark theme, select a changed file, an added file and a renamed file, each in Split and in Unified. Then, in a scratch repository, replace a committed file with a symlink and select it under Unstaged | Under the line with Open in Browse the diff starts at once: no row with a ⌄ button, the path and the line counts. The renamed file's old name shows in its row in the list. The symlink's diff has two parts, each under a header row with ⌄, the path and "Deleted file" or "Added file" | Not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

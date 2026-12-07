@@ -824,6 +824,13 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
     }
 }
 
+/// Whether the diff shows the kit's file headers (path, line counts and a button that collapses
+/// the file). Review shows one file, and the line above the diff names it, so only a patch in more
+/// parts gets them, such as a file that became a symlink.
+fn file_headers(files: &[DiffFile]) -> bool {
+    files.len() > 1
+}
+
 /// True when `text` is the patch already shown for `sel`.
 fn same_patch(
     shown: Option<&(ReviewSelection, String)>,
@@ -3708,11 +3715,12 @@ impl ReviewView {
             // start was narrow. When the diff's size changes, ask again once the frame is drawn.
             Preview::Diff => {
                 let (diff, size) = (self.diff.clone(), self.diff_size.clone());
+                let headers = file_headers(self.diff.read(cx).files());
                 div()
                     .size_full()
                     // No border of its own: the header, the bottom bar and the dividers draw its
                     // edges.
-                    .child(Diff::new(&self.diff).size_full().border_0())
+                    .child(Diff::new(&self.diff).size_full().border_0().header_visible(headers))
                     .on_prepaint(move |bounds, window, cx| {
                         if size.replace(bounds.size) != bounds.size {
                             window.defer(cx, move |_, cx| diff.update(cx, |_, cx| cx.notify()));
@@ -4566,5 +4574,20 @@ mod tests {
             &sel("/w1", Category::Staged, "src/A.java"),
             "patch-1"
         ));
+    }
+
+    #[test]
+    fn only_a_diff_in_two_parts_shows_the_kits_file_headers() {
+        let parse = |text: &str| DiffFile::parse(text).unwrap();
+        let changed = "diff --git a/f b/f\nindex ce01362..cc628cc 100644\n--- a/f\n+++ b/f\n\
+                       @@ -1 +1 @@\n-hello\n+world\n";
+        assert!(!file_headers(&parse(changed)));
+        // A file that became a symlink: Git deletes the file and adds the link.
+        let type_changed = "diff --git a/f b/f\ndeleted file mode 100644\n\
+                            index ce01362..0000000\n--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n\
+                            -hello\ndiff --git a/f b/f\nnew file mode 120000\n\
+                            index 0000000..1de5659\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n\
+                            +target\n\\ No newline at end of file\n";
+        assert!(file_headers(&parse(type_changed)));
     }
 }
