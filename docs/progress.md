@@ -1397,7 +1397,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Cause: RAD watches each project folder, and `.git` is in it. A commit starts `git maintenance run --auto --detach`. When the repository has enough loose objects or packs, Git's housekeeping (`git gc`) then rewrites `.git/objects` in the background, for seconds or tens of seconds. RAD read Git again for each 250 ms batch of those writes, and each read showed "refreshing…". On a copy of this repository with 2,366 loose objects, the housekeeping took 5 seconds and made 6 batches, all in `.git/objects`; 4 of them had nothing else.
 - Now RAD drops the file changes in the object store (`objects/`) and the reflogs (`logs/`) of each Git folder before Review, Browse and the language servers get them. A batch with nothing else is not a change. A new object or reflog entry comes with a change to a ref, the index or `HEAD`, which RAD still sees.
 - Tests: `git_housekeeping_alone_is_no_change`, `refs_the_index_and_files_still_count_next_to_housekeeping`, `a_linked_worktree_drops_the_shared_objects_and_its_own_reflog`, `an_overflow_is_never_dropped`.
-- Manual check #185 is not run yet.
+- Manual check #185 passed in GUI check S31, with `git gc --aggressive` and the commit run in a shell next to RAD: "refreshing…" showed once, for less than 0.3 s.
 
 ## Preview tabs and Open with Default App (2026-12-07)
 
@@ -1408,13 +1408,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Go to File, the search results, Go to Definition, Find References, Back and Forward, Open in Browse from Review and file links in the Terminal open tabs that stay.
 - Each project has at most one preview tab. `projects.json` saves `"preview": true` on its document; the other documents do not have the key.
 - Tests: `binary_and_too_large_files_offer_their_default_app`, `a_file_with_a_tab_shows_that_tab`, `a_single_click_reuses_the_preview_tab`, `a_single_click_without_a_preview_tab_adds_one`, `other_ways_to_open_never_take_the_preview_tab`, `a_saved_preview_tab_keeps_its_flag`, `a_kept_tab_is_saved_without_the_flag`, `an_old_saved_tab_reads_as_kept`.
-- Manual checks #186 and #187 are not run yet.
+- Manual checks #186 and #187 passed in GUI check S31 (a restart, Go to File and Go to Definition with rust-analyzer; the button on a `.zip` opened Archive Utility).
 
 ## Edit mode shows a bold name (2026-12-07)
 
 - The owner asked to replace the green tab of edit mode (⌘E) with a bold name.
 - A tab in edit mode now has its name in bold, on the tab's usual background. The dot for unsaved changes and the close button have their usual colors. A preview tab has an italic name; ⌘E keeps it, so a name is never bold and italic at once.
-- No unit test: the change is only the look of the tab. Manual check #188 is not run yet.
+- No unit test: the change is only the look of the tab. Manual check #188 passed in GUI check S31 (light and dark theme).
 
 ## Edit/View button under the editor (2026-12-07)
 
@@ -1422,7 +1422,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The button does what ⌘E does. Edit makes the file editable and puts the caret in the text; View saves the changes and makes the file read-only. Its tooltip names ⌘E.
 - Only a file that can be edited (a text file on disk) has the button, and a tab in edit mode always has it. Git versions, Java and Kotlin library classes, pictures other than SVG, binary files, files that are not valid UTF-8 and files still loading have none, as Browse hides other buttons that do not work for a file. An SVG and a dependency source that is a file on disk (a Rust crate, `node_modules`) have Edit, because ⌘E allows them too.
 - Icons: a pencil for Edit and an open book for View, because the eye already means Markdown Preview.
-- Test: `the_edit_button_shows_for_files_that_can_be_edited`. Manual check #189 is not run yet.
+- Test: `the_edit_button_shows_for_files_that_can_be_edited`. Manual check #189 passed in GUI check S31 (light and dark theme, a read-only file); its Java class step was not run.
 
 ## Next
 
