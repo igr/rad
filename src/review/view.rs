@@ -2047,8 +2047,8 @@ impl ReviewView {
     }
 
     /// Review's bottom bar, under the diff and the Tree as Browse's is under the editor and the
-    /// outline: Refresh, Pull, Update and New Branch on the left; Pull Request, Force Push and
-    /// Push on the right. They act on the selected project's worktree. When `width` px is too
+    /// outline: Refresh, Pull, Update, a line and New Branch on the left; Pull Request, Force Push
+    /// and Push on the right. They act on the selected project's worktree. When `width` px is too
     /// narrow for all labels, buttons give up their labels, Refresh first and Push last; Pull and
     /// Push keep their counts.
     fn render_bottom_bar(
@@ -2099,10 +2099,11 @@ impl ReviewView {
                 None => (0., 0.),
             })
             .collect::<Vec<_>>();
-        // The bar's px_1 on each side, and gap_1 after each button but the last (the spacer is
-        // a child too).
+        // The bar's px_1 on each side, gap_1 after each child but the last (the spacer and the
+        // divider are children too), and the divider's mx_1 on each side and its 1 px.
         let buttons = labels.iter().filter(|l| l.0.is_some()).count();
-        let room = width - 0.25 * f32::from(cx.theme().font_size) * (2 + buttons) as f32;
+        let gap = 0.25 * f32::from(cx.theme().font_size);
+        let room = width - gap * (buttons + 5) as f32 - 1.;
         let shown = fit_labels(room, &widths, &[0, 3, 2, 4, 5, 1, 6]);
         let text = |i: usize| {
             if shown[i] {
@@ -2157,6 +2158,7 @@ impl ReviewView {
                     this.run_remote(RemoteAction::Update, window, cx)
                 })),
             )
+            .child(crate::app::layout::bar_divider(cx))
             .child(
                 button(
                     "review-new-branch",

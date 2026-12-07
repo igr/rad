@@ -1431,6 +1431,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The buttons show only for a file in the project folder: Git versions, Java and Kotlin library classes, and files outside the project, such as a Rust crate's source, have none. Their icon is a crosshair, because the Definition button already has the locate icon. The bar's button also has the label Locate, as Edit and Copy Path have labels. In the bar, a thin line comes between Locate and the language server's state, so they do not read as one phrase. The state stays on the left, so Edit and Copy Path do not move when it shows or changes.
 - Tests: `a_located_file_gets_its_row_once_the_folders_above_it_are_read`, `a_located_file_that_shows_gets_its_row_at_once`, `a_located_file_without_a_row_is_not_awaited_after_its_folders_are_read`, `only_a_file_in_the_project_folder_can_be_located_in_the_tree`. The places of the buttons have no unit test. Manual checks #190 and #191 are not run yet.
 
+## A line in Review's bottom row (2026-12-07)
+
+- The owner asked for the line of Browse's bar (between Locate and the language server's state) also between Update and New Branch in Review's bottom row.
+- Both bars draw it with `layout::bar_divider`. Review's row counts the line's width when it decides which buttons keep their labels in a narrow window.
+- No unit test: the change is only the look of the row. Manual check #192 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

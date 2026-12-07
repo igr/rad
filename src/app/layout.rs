@@ -10,7 +10,8 @@ use std::ops::Range;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::{
-    App, AppContext as _, Div, Entity, Pixels, SharedString, Styled as _, TextRun, Window, font, px,
+    App, AppContext as _, Div, Entity, Pixels, SharedString, Styled as _, TextRun, Window, div,
+    font, px,
 };
 
 /// The height of every bottom bar: a small button (24 px), 4 px above and below it, and the
@@ -27,6 +28,16 @@ pub fn bottom_bar(cx: &App) -> Div {
         .items_center()
         .border_t_1()
         .border_color(cx.theme().border)
+}
+
+/// A thin vertical line between groups in a bottom bar: 1 px wide, with `mx_1` on each side.
+pub fn bar_divider(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .mx_1()
+        .w(px(1.))
+        .h(px(16.))
+        .bg(cx.theme().border)
 }
 
 /// Which buttons of a bar show their labels in `room` px. `buttons` gives each button's width

@@ -2885,14 +2885,7 @@ impl BrowseView {
                     )
                     // A line, so "Locate" and the language server's state do not read as one phrase.
                     .when(label.is_some(), |bar| {
-                        bar.child(
-                            div()
-                                .flex_none()
-                                .mx_1()
-                                .w(px(1.))
-                                .h(px(16.))
-                                .bg(cx.theme().border),
-                        )
+                        bar.child(crate::app::layout::bar_divider(cx))
                     })
                 })
                 .children(
