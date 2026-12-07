@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use gpui_kit::ImageFormat;
+
 use crate::review::status::GitPath;
 
 /// Largest file shown as text.
@@ -317,6 +319,21 @@ pub fn is_image(path: &Path) -> bool {
     extension(path).is_some_and(|e| IMAGE_EXTENSIONS.contains(&e.as_str()))
 }
 
+/// The format that GPUI decodes a picture file with, from its extension.
+pub fn image_format(path: &Path) -> Option<ImageFormat> {
+    Some(match extension(path)?.as_str() {
+        "png" => ImageFormat::Png,
+        "jpg" | "jpeg" => ImageFormat::Jpeg,
+        "gif" => ImageFormat::Gif,
+        "webp" => ImageFormat::Webp,
+        "bmp" => ImageFormat::Bmp,
+        "ico" => ImageFormat::Ico,
+        "tif" | "tiff" => ImageFormat::Tiff,
+        "svg" => ImageFormat::Svg,
+        _ => return None,
+    })
+}
+
 /// An SVG is a picture and also text: it can be shown as either.
 pub fn is_svg(path: &Path) -> bool {
     extension(path).as_deref() == Some("svg")
@@ -465,6 +482,18 @@ pub fn read_blob(worktree: &Path, blob: &str) -> Content {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_picture_extension_has_a_format() {
+        for ext in IMAGE_EXTENSIONS {
+            assert!(
+                image_format(Path::new(&format!("a.{ext}"))).is_some(),
+                "{ext}"
+            );
+        }
+        assert_eq!(image_format(Path::new("a.JPG")), Some(ImageFormat::Jpeg));
+        assert_eq!(image_format(Path::new("a.txt")), None);
+    }
 
     #[test]
     fn makefiles_have_colors_by_file_name() {

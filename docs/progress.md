@@ -1451,6 +1451,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The diff now shows the kit's header rows only for a patch in more parts. A type change, such as a file that became a symlink, is two parts in Git (a deletion and an addition); their header rows keep them apart.
 - Test: `only_a_diff_in_two_parts_shows_the_kits_file_headers` (failed first). Manual check #194 is not run yet.
 
+## Pictures in Review and zoom (2026-12-07)
+
+- The owner asked Review to show pictures as Browse does, and asked for − and + zoom on pictures in Browse and in Review. They asked for the old and the new picture if it is not too much work, and for the zoom buttons in the bars that are there.
+- `src/app/picture.rs` has the code that Browse and Review share: the picture on its checkerboard, the zoom (Fit, or a step from 10% to 1600%) and the − / Fit-or-percent / + buttons.
+- Browse: the buttons are in the bar under the editor, before Copy Path. Each tab has its own zoom; RAD does not save it.
+- Review: a changed PNG, JPEG, GIF, WebP, BMP, ICO or TIFF shows its old and new picture in place of the diff. Review reads the sides in the background, from the working file or a Git blob, at most 32 MB each. A line over each picture gives its side and size. Split puts the pictures next to each other, Unified one above the other. One zoom is for both; its buttons are before Open in Browse. An SVG keeps its diff. The pictures of an earlier change leave GPUI's cache.
+- Keys: ⌘=, ⌘+, ⌘- and ⌘0 zoom a picture after a click on it. In other places they still change the font size.
+- Tests: `zoom_goes_from_fit_or_a_step_to_the_next_step`, `zoom_stops_at_10_and_1600_percent`, `the_middle_button_shows_fit_or_the_zoom_and_switches_between_fit_and_100_percent`, `fit_shrinks_a_picture_and_never_grows_it`, `an_svg_has_its_own_size_not_the_size_gpui_decodes`, `the_checkerboard_has_every_other_square_cut_to_the_picture` (moved from Browse), `every_picture_extension_has_a_format`, `each_shortcut_reaches_its_action` (now also in a focused picture), `a_picture_change_shows_the_sides_that_have_content`, `a_side_is_read_from_the_working_file_or_from_git`, `a_side_over_the_limit_is_not_read`, `a_side_label_has_the_side_and_the_size`, `pictures_no_longer_shown_leave_the_cache`, `a_side_is_decoded_as_the_format_of_its_own_path`, `a_picture_preview_lists_the_pictures_it_shows_old_first` and `a_picture_shows_as_pictures_but_an_svg_keeps_its_diff`.
+- Manual checks #195–#198 are not run yet.
+- A picture that no longer shows is freed: its copy on the GPU, in each window, and GPUI's decoded copy. Review frees the pictures of a change when another change shows. Browse frees a picture when its tab closes or its file changes. A picture tab that is open but not in front keeps its copies, so it shows again at once. Before, the GPU copy stayed until the window closed, also in Browse.
+- The zoom keys run outside drawing, so they look up the picture with GPUI's `get_asset`; its `use_asset` panics there because no view is being drawn. No test can reach this or the freeing: RAD's tests have no GPUI window. Manual checks #195, #197 and #198 cover them.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

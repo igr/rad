@@ -44,12 +44,15 @@ use super::status::{BranchInfo, GitPath};
 use crate::app::layout::{
     FittedLayout, SIDE_MIN, fit_labels, fit_sides, small_button_width, view_width,
 };
-use crate::app::{
-    CommitChecked, CopyPath, CreatePullRequest, ForcePushBranch, NewBranch, OpenInBrowse,
-    PullBranch, PushBranch, REVIEW_CONTEXT, ShowBranchCommits, ShowUncommitted, ToggleDiffLayout,
-    ToggleTree, UpdateBranch,
+use crate::app::picture::{
+    PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
 };
-use crate::browse::document::{DocUri, GitRev};
+use crate::app::{
+    CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewBranch,
+    OpenInBrowse, PICTURE_CONTEXT, PullBranch, PushBranch, REVIEW_CONTEXT, ShowBranchCommits,
+    ShowUncommitted, ToggleDiffLayout, ToggleTree, UpdateBranch, ZoomInPicture, ZoomOutPicture,
+};
+use crate::browse::document::{DocUri, GitRev, image_format, is_image, is_svg};
 use crate::browse::{BrowseView, Reveal};
 use crate::config::CommitMessage;
 use crate::projects::model::{ProjectId, ReviewMode, ViewKind};
@@ -788,6 +791,8 @@ enum Loaded {
         text: String,
         files: Result<Vec<DiffFile>, String>,
     },
+    /// The old and the new side of a picture change; a side without content is `None`.
+    Pictures([Option<Result<Arc<Image>, String>>; 2]),
 }
 
 /// What Open in Browse opens for one side of a row. Snapshot sides open the exact blob the diff
@@ -831,6 +836,75 @@ fn file_headers(files: &[DiffFile]) -> bool {
     files.len() > 1
 }
 
+/// Review reads a side of a picture change up to this size.
+const PICTURE_LIMIT: u64 = 32 * 1024 * 1024;
+const PICTURE_TOO_LARGE: &str = "This picture is larger than 32 MB and is not shown.";
+
+/// A change that Review shows as its old and new picture. An SVG is text too, so it keeps its diff.
+fn shows_as_pictures(path: &Path) -> bool {
+    is_image(path) && !is_svg(path)
+}
+
+/// The old and the new side of a picture change, as Open in Browse finds them. A side without
+/// content (the old side of an added file, the new side of a deleted one) is `None`.
+fn picture_targets(worktree: &Path, change: &Change) -> [Option<DocUri>; 2] {
+    [DiffSide::Original, DiffSide::Modified].map(|side| browse_target(worktree, change, side))
+}
+
+/// The bytes of one side of a picture change: a working file or a Git blob, at most `limit`.
+fn read_side(worktree: &Path, uri: &DocUri, limit: u64) -> Result<Vec<u8>, String> {
+    let fits = |size: u64| {
+        if size > limit {
+            Err(PICTURE_TOO_LARGE.to_string())
+        } else {
+            Ok(size)
+        }
+    };
+    match uri {
+        DocUri::File(path) => {
+            fits(std::fs::metadata(path).map_err(|e| e.to_string())?.len())?;
+            std::fs::read(path).map_err(|e| e.to_string())
+        }
+        DocUri::Git { blob, .. } => {
+            let size = fits(git::blob_size(worktree, blob).map_err(|e| format!("{e:#}"))?)?;
+            git::show_blob(worktree, blob.as_bytes(), size as usize + 1)
+                .map_err(|e| format!("{e:#}"))
+        }
+        DocUri::Virtual(_) => Err("This side has no file.".into()),
+    }
+}
+
+/// The line over a picture: its side, and its size once it is decoded, as "Index · 64 × 64".
+fn picture_label(side: &str, size: Option<(u32, u32)>) -> String {
+    match size {
+        Some((width, height)) => format!("{side} · {width} × {height}"),
+        None => side.to_string(),
+    }
+}
+
+/// The pictures of `old` that `new` does not show again, for GPUI to drop from its cache.
+fn stale_pictures(old: &[Arc<Image>], new: &[Arc<Image>]) -> Vec<Arc<Image>> {
+    old.iter()
+        .filter(|o| new.iter().all(|n| n.id() != o.id()))
+        .cloned()
+        .collect()
+}
+
+/// One side of a picture change, for GPUI to decode as it draws. The format comes from the side's
+/// own path, so a picture renamed from .jpg to .png shows on both sides.
+fn load_picture(worktree: &Path, uri: &DocUri) -> Result<Arc<Image>, String> {
+    let path = match uri {
+        DocUri::File(path) => Some(path.as_path()),
+        DocUri::Git { path, .. } => Some(path.as_path()),
+        DocUri::Virtual(_) => None,
+    };
+    let format = path
+        .and_then(image_format)
+        .ok_or("This picture cannot be shown.")?;
+    let bytes = read_side(worktree, uri, PICTURE_LIMIT)?;
+    Ok(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 /// True when `text` is the patch already shown for `sel`.
 fn same_patch(
     shown: Option<&(ReviewSelection, String)>,
@@ -847,6 +921,29 @@ enum Preview {
     TooLarge,
     Metadata(Vec<String>),
     Failed(String),
+    /// The old and the new picture of a picture change; a side without content is `None`.
+    Pictures([Option<PictureSide>; 2]),
+}
+
+impl Preview {
+    /// The pictures that show, old first.
+    fn pictures(&self) -> Vec<Arc<Image>> {
+        match self {
+            Preview::Pictures(sides) => sides
+                .iter()
+                .flatten()
+                .filter_map(|s| s.picture.as_ref().ok().cloned())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// One side of a picture change: its name from `Category::sides`, and its picture or why it does
+/// not show.
+struct PictureSide {
+    side: &'static str,
+    picture: Result<Arc<Image>, String>,
 }
 
 /// Review's actions on the remote: the bottom row's, and Checkout of the Tree and the commit
@@ -962,6 +1059,14 @@ pub struct ReviewView {
     shown_patch: Option<(ReviewSelection, String)>,
     /// Last line the user picked in the diff (side, 1-based line).
     picked: Option<DiffLineRange>,
+    /// The zoom of a picture change's pictures: Fit for a new selection, kept on a refresh.
+    picture_zoom: Zoom,
+    /// The size of a picture's area in the last frame, for the scale of Fit.
+    picture_area: Rc<Cell<Size<Pixels>>>,
+    /// The pictures take the keyboard focus on a click, so ⌘= ⌘+ ⌘− ⌘0 zoom them.
+    picture_focus: FocusHandle,
+    /// The pictures of the last frame, to free once they no longer show.
+    drawn_pictures: Vec<Arc<Image>>,
     focus: FocusHandle,
     checks: Checks,
     /// Folders of the change trees that are collapsed, by worktree, category and folder path.
@@ -1065,6 +1170,10 @@ impl ReviewView {
             diff,
             diff_size: Rc::default(),
             picked: None,
+            picture_zoom: Zoom::Fit,
+            picture_area: Rc::default(),
+            picture_focus: cx.focus_handle(),
+            drawn_pictures: Vec::new(),
             shown_patch: None,
             focus: cx.focus_handle(),
             checks: Checks::default(),
@@ -1355,6 +1464,7 @@ impl ReviewView {
         if self.selection.as_ref() != Some(&sel) {
             // Never show the previous file's diff (or its picked line) under the new header.
             self.picked = None;
+            self.picture_zoom = Zoom::Fit;
             self.shown_patch = None;
             self.preview = Preview::Loading;
             self.diff
@@ -1368,6 +1478,30 @@ impl ReviewView {
         self.shown_patch = None;
         self.diff
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+    }
+
+    /// The scale of Fit for the new picture, or for the old one when only it shows.
+    fn picture_fit(&self, window: &mut Window, cx: &mut App) -> f32 {
+        self.preview
+            .pictures()
+            .pop()
+            .and_then(|picture| picture_size(&PictureSource::Bytes(picture), false, window, cx))
+            .map_or(1., |natural| fit_scale(self.picture_area.get(), natural))
+    }
+
+    /// Gives the pictures the zoom that `change` makes of their zoom and the scale of Fit. `None`
+    /// (at 10% or 1600%) changes nothing.
+    fn zoom_pictures(
+        &mut self,
+        change: impl FnOnce(Zoom, f32) -> Option<Zoom>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let fit = self.picture_fit(window, cx);
+        if let Some(zoom) = change(self.picture_zoom, fit) {
+            self.picture_zoom = zoom;
+            cx.notify();
+        }
     }
 
     fn load_preview(&mut self, sel: ReviewSelection, change: Change, cx: &mut Context<Self>) {
@@ -1398,12 +1532,20 @@ impl ReviewView {
                 .find(|w| w.info.root == sel.worktree)
                 .and_then(WorktreeReview::branch_range)
         };
+        let pictures = shows_as_pictures(change.path.as_path())
+            .then(|| picture_targets(&worktree, &change))
+            .filter(|sides| sides.iter().any(Option::is_some));
         self._preview_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let c = change.clone();
                 // Git and parsing both run off the UI thread.
                 let loaded = cx
                     .background_spawn(async move {
+                        if let Some(sides) = pictures {
+                            return Loaded::Pictures(
+                                sides.map(|side| side.map(|uri| load_picture(&worktree, &uri))),
+                            );
+                        }
                         let patch = match (two_commits(c.category), &range) {
                             (false, _) => git::patch(
                                 &worktree,
@@ -1438,6 +1580,15 @@ impl ReviewView {
                         return;
                     }
                     match loaded {
+                        Loaded::Pictures([old, new]) => {
+                            let (left, right) = sel.category.sides();
+                            let side = |side, picture| PictureSide { side, picture };
+                            this.preview = Preview::Pictures([
+                                old.map(|p| side(left, p)),
+                                new.map(|p| side(right, p)),
+                            ]);
+                            this.clear_diff(cx);
+                        }
                         Loaded::Failed(e) => {
                             this.preview = Preview::Failed(e);
                             this.clear_diff(cx);
@@ -3642,7 +3793,71 @@ impl ReviewView {
         .into_any_element()
     }
 
-    fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The old and the new picture of a picture change, old first: next to each other in Split,
+    /// one above the other in Unified. Both have the same zoom.
+    fn render_pictures(
+        &self,
+        sel: &ReviewSelection,
+        sides: &[Option<PictureSide>; 2],
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let pixels = |p: Pixels| f32::from(p).round() as u32;
+        let mut parts = Vec::new();
+        for (ix, side) in sides.iter().enumerate() {
+            let Some(side) = side else { continue };
+            let natural = side.picture.as_ref().ok().and_then(|picture| {
+                picture_size(&PictureSource::Bytes(picture.clone()), false, window, cx)
+            });
+            let label = picture_label(
+                side.side,
+                natural.map(|n| (pixels(n.width), pixels(n.height))),
+            );
+            let picture = match &side.picture {
+                Ok(picture) => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(picture_element(
+                        ElementId::Name(
+                            format!("review-picture {ix} {}", sel.path.display()).into(),
+                        ),
+                        PictureSource::Bytes(picture.clone()),
+                        natural,
+                        self.picture_zoom,
+                        // Both sides have the same size, so either one gives Fit its area.
+                        self.picture_area.clone(),
+                        cx,
+                    ))
+                    .into_any_element(),
+                Err(e) => Label::new(e.clone()).text_sm().into_any_element(),
+            };
+            parts.push(
+                v_flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap_1()
+                    .child(
+                        Label::new(label)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(picture),
+            );
+        }
+        let row = if split { h_flex() } else { v_flex() };
+        row.track_focus(&self.picture_focus)
+            .key_context(PICTURE_CONTEXT)
+            .size_full()
+            .p_2()
+            .gap_2()
+            .children(parts)
+            .into_any_element()
+    }
+
+    fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (Some(sel), change) = (self.selection.as_ref(), self.selected_change.as_ref()) else {
             return v_flex()
                 .size_full()
@@ -3671,6 +3886,8 @@ impl ReviewView {
             )
         });
         let split = self.diff.read(cx).mode() == DiffMode::Split;
+        let zoom = (!self.preview.pictures().is_empty())
+            .then(|| (self.picture_zoom, self.picture_fit(window, cx)));
         let header = h_flex()
             .gap_2()
             .px_2()
@@ -3690,6 +3907,15 @@ impl ReviewView {
                     .gap_2()
                     .flex_shrink_0()
                     .keep_text_selection("review-actions")
+                    .when_some(zoom, |h, (zoom, fit)| {
+                        let set = cx.listener(|this, zoom: &Zoom, _, cx| {
+                            this.picture_zoom = *zoom;
+                            cx.notify();
+                        });
+                        h.child(zoom_buttons("review-picture-zoom", zoom, fit, move |zoom, window, cx| {
+                            set(&zoom, window, cx)
+                        }))
+                    })
                     .child(
                         Button::new("open-in-browse")
                             .xsmall()
@@ -3709,7 +3935,13 @@ impl ReviewView {
             );
         let body: AnyElement = match &self.preview {
             Preview::None => div().into_any_element(),
-            Preview::Loading => Label::new("Loading diff…").p_3().into_any_element(),
+            Preview::Loading => Label::new(if shows_as_pictures(sel.path.as_path()) {
+                "Loading…"
+            } else {
+                "Loading diff…"
+            })
+            .p_3()
+            .into_any_element(),
             // The kit's Diff measures its width while the window draws, and the redraw it asks
             // for then never comes, so its rows kept their old width: the first diff after the
             // start was narrow. When the diff's size changes, ask again once the frame is drawn.
@@ -3744,6 +3976,7 @@ impl ReviewView {
                 }
                 div().id("meta").size_full().overflow_y_scroll().child(col).into_any_element()
             }
+            Preview::Pictures(sides) => self.render_pictures(sel, sides, split, window, cx),
             Preview::Failed(e) => Label::new(format!("Could not load the diff: {e}")).p_3().text_color(cx.theme().danger).into_any_element(),
         };
         v_flex()
@@ -3756,6 +3989,11 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.preview.pictures();
+        for picture in stale_pictures(&self.drawn_pictures, &shown) {
+            free_picture(&PictureSource::Bytes(picture), window, cx);
+        }
+        self.drawn_pictures = shown;
         let commit_box = self.render_commit_box(window, cx);
         let (mode, list_width, tree_open, tree_width, available) = {
             let ui = self.session.read(cx).ui(cx);
@@ -3875,7 +4113,10 @@ impl Render for ReviewView {
                             .build(window, cx)
                     })
             });
-        let preview = div().size_full().min_w_0().child(self.render_preview(cx));
+        let preview = div()
+            .size_full()
+            .min_w_0()
+            .child(self.render_preview(window, cx));
         // A drag saves the widths both side panels have after it, also in a narrow window:
         // saving only the dragged one would fit the other again and move it.
         let diff_and_tree = match tree_fit {
@@ -3962,6 +4203,7 @@ impl Render for ReviewView {
         let (can_commit, remote_ready) = (self.can_commit_now(cx), self.remote_ready(cx));
         let pull_request = self.pull_request_url(cx);
         let can_open = self.selection.is_some() && self.selected_change.is_some();
+        let shows_pictures = !self.preview.pictures().is_empty();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -3979,6 +4221,17 @@ impl Render for ReviewView {
                         this.open_in_browse(window, cx)
                     }),
                 )
+            })
+            .when(shows_pictures, |d| {
+                d.on_action(cx.listener(|this, _: &ZoomInPicture, window, cx| {
+                    this.zoom_pictures(Zoom::zoom_in, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ZoomOutPicture, window, cx| {
+                    this.zoom_pictures(Zoom::zoom_out, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FitPicture, window, cx| {
+                    this.zoom_pictures(|_, _| Some(Zoom::Fit), window, cx)
+                }))
             })
             .on_action(cx.listener(|this, _: &ShowUncommitted, _, cx| {
                 this.leave_commit(cx);
@@ -4589,5 +4842,194 @@ mod tests {
                             index 0000000..1de5659\n--- /dev/null\n+++ b/f\n@@ -0,0 +1 @@\n\
                             +target\n\\ No newline at end of file\n";
         assert!(file_headers(&parse(type_changed)));
+    }
+
+    fn picture_change(category: Category, kind: ChangeKind) -> Change {
+        Change {
+            category,
+            path: GitPath(b"img/logo.png".to_vec()),
+            orig_path: None,
+            kind,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: Some("old".into()),
+            new_blob: Some("new".into()),
+            lines: None,
+        }
+    }
+
+    #[test]
+    fn a_picture_change_shows_the_sides_that_have_content() {
+        let wt = Path::new("/w");
+        let git = |rev, path: &[u8], blob: &str| {
+            Some(DocUri::Git {
+                worktree: PathBuf::from("/w"),
+                rev,
+                path: GitPath(path.to_vec()),
+                blob: blob.into(),
+            })
+        };
+        let added = Change {
+            old_blob: None,
+            ..picture_change(Category::Staged, ChangeKind::Added)
+        };
+        assert_eq!(
+            picture_targets(wt, &added),
+            [None, git(GitRev::Index, b"img/logo.png", "new")]
+        );
+        let deleted = Change {
+            new_blob: None,
+            ..picture_change(Category::Staged, ChangeKind::Deleted)
+        };
+        assert_eq!(
+            picture_targets(wt, &deleted),
+            [git(GitRev::Head, b"img/logo.png", "old"), None]
+        );
+        assert_eq!(
+            picture_targets(
+                wt,
+                &picture_change(Category::Unstaged, ChangeKind::Modified)
+            ),
+            [
+                git(GitRev::Index, b"img/logo.png", "old"),
+                Some(DocUri::File(PathBuf::from("/w/img/logo.png")))
+            ]
+        );
+        let renamed = Change {
+            orig_path: Some(GitPath(b"img/old.png".to_vec())),
+            ..picture_change(Category::Staged, ChangeKind::Renamed { score: 100 })
+        };
+        assert_eq!(
+            picture_targets(wt, &renamed),
+            [
+                git(GitRev::Head, b"img/old.png", "old"),
+                git(GitRev::Index, b"img/logo.png", "new")
+            ]
+        );
+    }
+
+    /// A repository with `pic.png` committed, the picture's bytes and its blob id.
+    fn picture_repo() -> (tempfile::TempDir, PathBuf, Vec<u8>, String) {
+        use crate::review::commit::tests::{empty_repo, git_ok};
+        let (dir, root) = empty_repo();
+        let bytes = b"\x89PNG-ish".to_vec();
+        std::fs::write(root.join("pic.png"), &bytes).unwrap();
+        git_ok(&root, &["add", "pic.png"]);
+        git_ok(&root, &["commit", "-qm", "picture"]);
+        let blob = git_ok(&root, &["rev-parse", "HEAD:pic.png"])
+            .trim()
+            .to_string();
+        (dir, root, bytes, blob)
+    }
+
+    fn snapshot(root: &Path, blob: &str) -> DocUri {
+        DocUri::Git {
+            worktree: root.to_path_buf(),
+            rev: GitRev::Head,
+            path: GitPath(b"pic.png".to_vec()),
+            blob: blob.into(),
+        }
+    }
+
+    #[test]
+    fn a_side_is_read_from_the_working_file_or_from_git() {
+        let (_dir, root, bytes, blob) = picture_repo();
+        let file = DocUri::File(root.join("pic.png"));
+        assert_eq!(read_side(&root, &file, PICTURE_LIMIT), Ok(bytes.clone()));
+        assert_eq!(
+            read_side(&root, &snapshot(&root, &blob), PICTURE_LIMIT),
+            Ok(bytes)
+        );
+    }
+
+    #[test]
+    fn a_side_over_the_limit_is_not_read() {
+        let (_dir, root, _, blob) = picture_repo();
+        let file = DocUri::File(root.join("pic.png"));
+        assert_eq!(
+            read_side(&root, &file, 4),
+            Err(PICTURE_TOO_LARGE.to_string())
+        );
+        assert_eq!(
+            read_side(&root, &snapshot(&root, &blob), 4),
+            Err(PICTURE_TOO_LARGE.to_string())
+        );
+    }
+
+    #[test]
+    fn a_side_label_has_the_side_and_the_size() {
+        assert_eq!(picture_label("Index", Some((64, 64))), "Index · 64 × 64");
+        assert_eq!(picture_label("Working file", None), "Working file");
+    }
+
+    #[test]
+    fn pictures_no_longer_shown_leave_the_cache() {
+        let png = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec()));
+        let (a, b, c) = (png(b"a"), png(b"b"), png(b"c"));
+        let stale = stale_pictures(&[a.clone(), b.clone()], &[b.clone(), c]);
+        assert_eq!(
+            stale.iter().map(|i| i.id()).collect::<Vec<_>>(),
+            vec![a.id()]
+        );
+    }
+
+    #[test]
+    fn a_picture_shows_as_pictures_but_an_svg_keeps_its_diff() {
+        assert!(shows_as_pictures(Path::new("img/logo.png")));
+        assert!(shows_as_pictures(Path::new("photo.JPG")));
+        assert!(!shows_as_pictures(Path::new("icon.svg")));
+        assert!(!shows_as_pictures(Path::new("main.rs")));
+    }
+
+    #[test]
+    fn a_side_is_decoded_as_the_format_of_its_own_path() {
+        let (_dir, root, _, blob) = picture_repo();
+        let side = |path: &str| DocUri::Git {
+            worktree: root.clone(),
+            rev: GitRev::Head,
+            path: GitPath(path.as_bytes().to_vec()),
+            blob: blob.clone(),
+        };
+        let format = |path| load_picture(&root, &side(path)).map(|image| image.format);
+        assert_eq!(format("pic.png"), Ok(ImageFormat::Png));
+        assert_eq!(format("old.jpg"), Ok(ImageFormat::Jpeg));
+        assert_eq!(
+            format("notes.txt"),
+            Err("This picture cannot be shown.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_picture_preview_lists_the_pictures_it_shows_old_first() {
+        let png = |b: &[u8]| Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec()));
+        let (old, new) = (png(b"old"), png(b"new"));
+        let side = |picture| {
+            Some(PictureSide {
+                side: "HEAD",
+                picture,
+            })
+        };
+        let ids = |preview: Preview| {
+            preview
+                .pictures()
+                .iter()
+                .map(|i| i.id())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(Preview::Pictures([
+                side(Ok(old.clone())),
+                side(Ok(new.clone()))
+            ])),
+            vec![old.id(), new.id()]
+        );
+        assert_eq!(
+            ids(Preview::Pictures([
+                None,
+                side(Err(PICTURE_TOO_LARGE.into()))
+            ])),
+            Vec::<u64>::new()
+        );
+        assert_eq!(ids(Preview::Diff), Vec::<u64>::new());
     }
 }

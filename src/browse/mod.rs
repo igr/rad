@@ -6,7 +6,7 @@ pub mod quick_open;
 pub mod search;
 pub mod tree;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -30,11 +30,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
+use crate::app::picture::{
+    PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
+};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
-    FindNext, FindPrevious, FindReferences, GoToDefinition, GoToLine, LocateInTree, NextTab,
-    OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
-    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
+    FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
+    NextTab, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousTab, ReimportProject,
+    RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode,
+    ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -80,6 +84,8 @@ struct Tab {
     /// The preview tab (its name in italic): a single click in the tree shows its file here, and
     /// the next one replaces it. At most one per project.
     preview: bool,
+    /// The zoom of a picture. A new tab starts at Fit; `projects.json` does not save it.
+    zoom: Zoom,
     /// The recipes of a justfile, for its ▶ strip; empty for other files.
     recipes: Vec<justfile::Recipe>,
     run_marks: RunMarks,
@@ -198,6 +204,10 @@ pub struct BrowseView {
     panels: FittedLayout,
     /// The editor and the outline, above the bottom bar.
     outline_panels: FittedLayout,
+    /// The size of the active tab's picture area at the last paint, for the scale of Fit.
+    picture_area: Rc<Cell<Size<Pixels>>>,
+    /// The pictures drawn while their tab is open, to free once the tab closes or the file changes.
+    drawn_pictures: Vec<PathBuf>,
     definition: DefinitionProbe,
     _subscriptions: Vec<Subscription>,
 }
@@ -243,6 +253,8 @@ impl BrowseView {
             focus: cx.focus_handle(),
             panels: FittedLayout::default(),
             outline_panels: FittedLayout::default(),
+            picture_area: Rc::default(),
+            drawn_pictures: Vec::new(),
             definition: DefinitionProbe::default(),
             _subscriptions: subs,
         }
@@ -739,7 +751,12 @@ impl BrowseView {
             if let DocUri::File(path) = &uri
                 && document::is_image(path)
             {
-                ImageSource::from(path.clone()).remove_asset(cx);
+                if let Some(ix) = self.drawn_pictures.iter().position(|p| p == path) {
+                    self.drawn_pictures.swap_remove(ix);
+                    free_picture(&PictureSource::File(path.clone()), window, cx);
+                } else {
+                    ImageSource::from(path.clone()).remove_asset(cx);
+                }
             }
             if entry.content.text().is_none() {
                 entry.outline = None;
@@ -1156,6 +1173,57 @@ impl BrowseView {
             return;
         };
         self.locate(id, &path, cx);
+    }
+
+    /// The picture file that the active tab of `id` shows, with the tab.
+    fn active_picture(&self, id: ProjectId) -> Option<(&Tab, &Path)> {
+        let p = self.projects.get(&id)?;
+        let tab = p.tabs.get(p.active?)?;
+        let entry = self.docs.get(&tab.uri)?;
+        match &tab.uri {
+            DocUri::File(path) if document::shows_image(&tab.uri, &entry.content, tab.source) => {
+                Some((tab, path))
+            }
+            _ => None,
+        }
+    }
+
+    /// The scale that Fit uses for the picture at `path`, from the size of its area at the last
+    /// paint.
+    fn picture_fit(&self, path: &Path, window: &mut Window, cx: &mut App) -> f32 {
+        let source = PictureSource::File(path.to_path_buf());
+        picture_size(&source, document::is_svg(path), window, cx)
+            .map_or(1., |natural| fit_scale(self.picture_area.get(), natural))
+    }
+
+    /// Gives the active tab's picture the zoom that `change` makes of its zoom and the scale of
+    /// Fit. `None` (at 10% or 1600%) changes nothing.
+    fn zoom_picture(
+        &mut self,
+        change: impl FnOnce(Zoom, f32) -> Option<Zoom>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some((zoom, path)) = self
+            .active_picture(id)
+            .map(|(tab, path)| (tab.zoom, path.to_path_buf()))
+        else {
+            return;
+        };
+        let fit = self.picture_fit(&path, window, cx);
+        if let Some(zoom) = change(zoom, fit) {
+            self.set_picture_zoom(id, zoom, cx);
+        }
+    }
+
+    fn set_picture_zoom(&mut self, id: ProjectId, zoom: Zoom, cx: &mut Context<Self>) {
+        if let Some(p) = self.projects.get_mut(&id)
+            && let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix))
+        {
+            tab.zoom = zoom;
+            cx.notify();
+        }
     }
 
     /// ⌘L: asks for a line, or a line and column, of the active tab and shows it.
@@ -1807,65 +1875,6 @@ fn copy_reference(path: &Path, root: &Path, text: &str, selection: Range<usize>)
     }
 }
 
-/// The side of a checkerboard square behind a picture.
-const CHECKER_SIDE: f32 = 10.;
-
-/// A picture in the editor area: made smaller to fit, never larger, and centered, on a light
-/// checkerboard that shows its transparent parts in both themes.
-fn picture_view(path: &Path, focus: &FocusHandle, cx: &App) -> AnyElement {
-    let resource = Resource::Path(Arc::from(path));
-    let muted = cx.theme().muted_foreground;
-    let note = move |text: &'static str| {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Label::new(text).text_color(muted))
-            .into_any_element()
-    };
-    div()
-        .track_focus(focus)
-        .flex_1()
-        .min_h_0()
-        .p_4()
-        .child(
-            div()
-                .relative()
-                .size_full()
-                .child(
-                    canvas(
-                        move |bounds, window, cx| match window
-                            .use_asset::<ImgResourceLoader>(&resource, cx)
-                        {
-                            Some(Ok(image)) => {
-                                Some(ObjectFit::ScaleDown.get_bounds(bounds, image.size(0)))
-                            }
-                            _ => None,
-                        },
-                        |_, picture, window, _| {
-                            let Some(picture) = picture else { return };
-                            window.paint_quad(fill(picture, white()));
-                            for square in checker_squares(picture, px(CHECKER_SIDE)) {
-                                window.paint_quad(fill(square, rgb(0xE6E6E6)));
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .child(
-                    img(path.to_path_buf())
-                        .absolute()
-                        .size_full()
-                        .object_fit(ObjectFit::ScaleDown)
-                        .with_loading(move || note("Loading…"))
-                        .with_fallback(move || note("This picture cannot be shown.")),
-                ),
-        )
-        .into_any_element()
-}
-
 /// A Markdown file formatted (Preview) in the editor area. It takes the editor's focus, as a
 /// picture does.
 fn markdown_view(uri: &DocUri, text: Arc<str>, focus: &FocusHandle) -> AnyElement {
@@ -1960,6 +1969,7 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
         editing: false,
         dirty: false,
         preview,
+        zoom: Zoom::Fit,
         recipes: Vec::new(),
         run_marks: Rc::default(),
         _sub: sub,
@@ -1974,36 +1984,6 @@ fn reveals_text(reveal: &Reveal) -> bool {
         Reveal::Bytes(range) => !range.is_empty(),
         Reveal::Line(_) | Reveal::Lsp(..) => true,
     }
-}
-
-/// The darker squares of the checkerboard behind a picture, cut to the picture's bounds.
-fn checker_squares(picture: Bounds<Pixels>, side: Pixels) -> Vec<Bounds<Pixels>> {
-    let side = f32::from(side);
-    if side <= 0. {
-        return Vec::new();
-    }
-    let (left, top) = (f32::from(picture.origin.x), f32::from(picture.origin.y));
-    let (width, height) = (
-        f32::from(picture.size.width),
-        f32::from(picture.size.height),
-    );
-    let (columns, rows) = (
-        (width / side).ceil() as usize,
-        (height / side).ceil() as usize,
-    );
-    (0..rows)
-        .flat_map(|row| {
-            (0..columns)
-                .filter(move |column| (row + column) % 2 == 1)
-                .map(move |column| {
-                    let (x, y) = (column as f32 * side, row as f32 * side);
-                    Bounds::new(
-                        point(px(left + x), px(top + y)),
-                        size(px(side.min(width - x)), px(side.min(height - y))),
-                    )
-                })
-        })
-        .collect()
 }
 
 /// The height of a result row (Find References, Definition): room for a line of the code font.
@@ -2511,22 +2491,18 @@ impl BrowseView {
             !tab.source && entry.is_some_and(|e| document::has_preview(&tab.uri, &e.content));
         // Go to Definition and Find References ask the file's language server.
         let navigable = Backend::for_uri(&tab.uri).is_some();
-        let picture_info = picture.as_ref().and_then(|path| {
-            let resource = Resource::Path(Arc::from(path.as_path()));
-            let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&resource, cx) else {
-                return None;
-            };
-            // GPUI draws an SVG at twice its own size.
-            let scale = if svg { SMOOTH_SVG_SCALE_FACTOR } else { 1. };
-            let pixels = |d: DevicePixels| (u32::from(d) as f32 / scale).round() as u32;
+        let natural = picture
+            .as_ref()
+            .and_then(|path| picture_size(&PictureSource::File(path.clone()), svg, window, cx));
+        let picture_info = natural.and_then(|natural| {
             let bytes = match &entry?.content {
                 Content::Image { size, .. } => *size,
                 content => content.text().map_or(0, |t| t.len() as u64),
             };
-            let size = image.size(0);
+            let pixels = |p: Pixels| f32::from(p).round() as u32;
             Some(document::image_info(
-                pixels(size.width),
-                pixels(size.height),
+                pixels(natural.width),
+                pixels(natural.height),
                 bytes,
             ))
         });
@@ -2625,8 +2601,24 @@ impl BrowseView {
                 }),
         );
         if let Some(path) = picture {
+            let element = ElementId::Name(format!("picture {}", path.display()).into());
             return col
-                .child(picture_view(&path, &focus, cx))
+                .child(
+                    div()
+                        .track_focus(&focus)
+                        .key_context(PICTURE_CONTEXT)
+                        .flex_1()
+                        .min_h_0()
+                        .p_4()
+                        .child(picture_element(
+                            element,
+                            PictureSource::File(path),
+                            natural,
+                            tab.zoom,
+                            self.picture_area.clone(),
+                            cx,
+                        )),
+                )
                 .into_any_element();
         }
         if preview && let Some(text) = entry.and_then(|e| e.content.text()) {
@@ -2764,13 +2756,24 @@ impl BrowseView {
     }
 
     /// The bar at the bottom of the editor column, also under the results panel and the outline:
-    /// Locate and the language server's state on the left, Edit or View and Copy Path on the right.
-    fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Locate and the language server's state on the left; Edit or View, the zoom of a picture and
+    /// Copy Path on the right.
+    fn render_bottom_bar(
+        &self,
+        id: ProjectId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
+        let zoom = self
+            .active_picture(id)
+            .map(|(tab, path)| (tab.zoom, path.to_path_buf()))
+            .map(|(zoom, path)| (zoom, self.picture_fit(&path, window, cx)));
         let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
+        let has_reference = reference.is_some();
         let edit = document::edit_button_label(
             tab.editing,
             &tab.uri,
@@ -2830,6 +2833,17 @@ impl BrowseView {
                                 ),
                         ),
                     )
+                })
+                .when_some(zoom, |bar, (zoom, fit)| {
+                    let set = cx.listener(move |this, zoom: &Zoom, _, cx| {
+                        this.set_picture_zoom(id, *zoom, cx)
+                    });
+                    bar.child(zoom_buttons("picture-zoom", zoom, fit, move |zoom, window, cx| {
+                        set(&zoom, window, cx)
+                    }))
+                    .when(has_reference, |bar| {
+                        bar.child(crate::app::layout::bar_divider(cx))
+                    })
                 })
                 .when_some(reference, |bar, reference| {
                     bar.child(
@@ -3182,6 +3196,16 @@ impl Render for BrowseView {
             self.ensure_project(window, cx);
         }
         self.probe_definition(cx);
+        let projects = &self.projects;
+        let closed = self.drawn_pictures.extract_if(.., |path| {
+            !projects
+                .values()
+                .flat_map(|p| &p.tabs)
+                .any(|tab| matches!(&tab.uri, DocUri::File(p) if *p == *path))
+        });
+        for path in closed {
+            free_picture(&PictureSource::File(path), window, cx);
+        }
         let Some(id) = self.selected(cx) else {
             return v_flex()
                 .size_full()
@@ -3229,6 +3253,7 @@ impl Render for BrowseView {
         }
         let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
         let can_locate = self.active_tree_file(id).is_some();
+        let shows_picture = self.active_picture(id).is_some();
         let ui = self.session.read(cx).ui(cx);
         let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
         let available = view_width(
@@ -3277,6 +3302,12 @@ impl Render for BrowseView {
         let (files_fit, outline_fit) = (fits[0], fits.get(1).copied());
         let state = self.panels.state(&fits[..1], cx);
         let outline_state = self.outline_panels.state(&fits[1..], cx);
+        // `render_editor` draws the active tab's picture.
+        if let Some(path) = self.active_picture(id).map(|(_, path)| path.to_path_buf())
+            && !self.drawn_pictures.contains(&path)
+        {
+            self.drawn_pictures.push(path);
+        }
         let center = v_flex()
             .size_full()
             .min_w_0()
@@ -3348,7 +3379,7 @@ impl Render for BrowseView {
                         .size_full()
                         .min_w_0()
                         .child(div().flex_1().min_h_0().child(editor_and_outline))
-                        .children(self.render_bottom_bar(id, cx)),
+                        .children(self.render_bottom_bar(id, window, cx)),
                 ),
             );
         let top_row = h_flex()
@@ -3456,6 +3487,17 @@ impl Render for BrowseView {
             .when(can_locate, |d| {
                 d.on_action(cx.listener(|this, _: &LocateInTree, _, cx| this.locate_active(cx)))
             })
+            .when(shows_picture, |d| {
+                d.on_action(cx.listener(|this, _: &ZoomInPicture, window, cx| {
+                    this.zoom_picture(Zoom::zoom_in, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &ZoomOutPicture, window, cx| {
+                    this.zoom_picture(Zoom::zoom_out, window, cx)
+                }))
+                .on_action(cx.listener(|this, _: &FitPicture, window, cx| {
+                    this.zoom_picture(|_, _| Some(Zoom::Fit), window, cx)
+                }))
+            })
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                 this.request_nav(NavKind::Definitions, window, cx)
             }))
@@ -3534,15 +3576,15 @@ mod tests {
     use super::tree::{Entry, FileTree, Row};
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
-        RowIcon, TabPlace, caret_on_target, checker_squares, copy_reference, data_url_picture,
-        is_definition_click, language_label, leads_to_definition, nav_reply_action, numbered_tab,
-        released_uris, result_row_height, reveals_text, saved_active, tab_place, touch_recent,
-        tree_file, tree_row_icons,
+        RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, is_definition_click,
+        language_label, leads_to_definition, nav_reply_action, numbered_tab, released_uris,
+        result_row_height, reveals_text, saved_active, tab_place, touch_recent, tree_file,
+        tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
-    use gpui_kit::{Bounds, Modifiers, MouseButton, point, px, size};
+    use gpui_kit::{Modifiers, MouseButton, px};
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -3690,20 +3732,6 @@ mod tests {
             tab_place(&[(&a, false), (&b, true)], &c, false),
             TabPlace::New
         );
-    }
-
-    #[test]
-    fn the_checkerboard_has_every_other_square_cut_to_the_picture() {
-        let picture = Bounds::new(point(px(10.), px(20.)), size(px(20.), px(10.)));
-        assert_eq!(
-            checker_squares(picture, px(8.)),
-            vec![
-                Bounds::new(point(px(18.), px(20.)), size(px(8.), px(8.))),
-                Bounds::new(point(px(10.), px(28.)), size(px(8.), px(2.))),
-                Bounds::new(point(px(26.), px(28.)), size(px(4.), px(2.))),
-            ]
-        );
-        assert!(checker_squares(picture, px(0.)).is_empty());
     }
 
     #[test]

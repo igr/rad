@@ -532,6 +532,17 @@ pub(crate) fn run_patch(
     })
 }
 
+/// The size in bytes of the blob `blob` (`git cat-file -s`).
+pub fn blob_size(worktree: &Path, blob: &str) -> Result<u64> {
+    let out = run(worktree, &[os("cat-file"), os("-s"), os(blob)], 64)?
+        .ok()
+        .context("git cat-file failed")?;
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse()
+        .context("git cat-file gave no size")
+}
+
 /// Reads a blob at `rev:path` (e.g. `HEAD:src/A.java` or `:src/A.java` for the index).
 pub fn show_blob(worktree: &Path, spec: &[u8], limit: usize) -> Result<Vec<u8>> {
     let out = run(worktree, &[os("show"), OsStr::from_bytes(spec)], limit)?

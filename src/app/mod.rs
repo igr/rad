@@ -1,6 +1,7 @@
 pub mod assets;
 pub mod layout;
 mod palette;
+pub mod picture;
 pub mod placement;
 mod settings;
 mod window;
@@ -62,6 +63,9 @@ actions!(
         IncreaseFontSize,
         DecreaseFontSize,
         ResetFontSize,
+        ZoomInPicture,
+        ZoomOutPicture,
+        FitPicture,
         ToggleCompactFolders,
         ToggleTree,
         ToggleProjects,
@@ -198,6 +202,9 @@ pub const TERMINAL_VIEW_CONTEXT: &str = "RadTerminal";
 /// Key context of the embedded terminal (set by the terminal component).
 pub const TERMINAL_CONTEXT: &str = "Terminal";
 
+/// A picture in Browse or Review, while it has the keyboard focus: ⌘= ⌘+ ⌘- ⌘0 zoom it.
+pub const PICTURE_CONTEXT: &str = "RadPicture";
+
 /// Keys that GPUI Kit binds at the window root but that a focused terminal must receive:
 /// Tab/Shift-Tab (completion, Claude Code mode switching) and Cmd-C (copy selection).
 pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
@@ -265,6 +272,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         ["cmd-=", "cmd-+", "cmd--", "cmd-0"]
             .map(|k| KeyBinding::new(k, NoAction, Some(TERMINAL_CONTEXT))),
     );
+    // A focused picture zooms instead.
+    bindings.extend([
+        KeyBinding::new("cmd-=", ZoomInPicture, Some(PICTURE_CONTEXT)),
+        KeyBinding::new("cmd-+", ZoomInPicture, Some(PICTURE_CONTEXT)),
+        KeyBinding::new("cmd--", ZoomOutPicture, Some(PICTURE_CONTEXT)),
+        KeyBinding::new("cmd-0", FitPicture, Some(PICTURE_CONTEXT)),
+    ]);
     let numbers = [
         "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
     ];
@@ -834,6 +848,20 @@ mod tests {
                 found(key, &terminal).is_none(),
                 "{key} reaches the terminal"
             );
+        }
+        // In a picture, ⌘= ⌘+ ⌘- ⌘0 zoom it; elsewhere they still change the code font.
+        let browse_picture = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT, PICTURE_CONTEXT];
+        let review_picture = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, PICTURE_CONTEXT];
+        let zoom: [(&'static str, &dyn Action); 4] = [
+            ("cmd-=", &ZoomInPicture),
+            ("cmd-+", &ZoomInPicture),
+            ("cmd--", &ZoomOutPicture),
+            ("cmd-0", &FitPicture),
+        ];
+        for (key, action) in zoom {
+            for names in [&browse_picture[..], &review_picture[..]] {
+                assert!(does(key, names, action), "{key} in {names:?}");
+            }
         }
         // ⌘K in a focused terminal clears it (Ghostty's key).
         assert!(found("cmd-k", &terminal_view).is_none());
