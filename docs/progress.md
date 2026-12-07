@@ -1426,10 +1426,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Locate in the project tree (2026-12-07)
 
-- The owner asked for a Locate button, with an icon only, in the line above the editor that shows the file's path, and for Go to File to locate the file it opens.
+- The owner asked for a Locate button, with an icon only, left of the file's path in the line above the editor, a Locate button in the bar under the editor, left of the language server's state, and for Go to File to locate the file it opens.
 - Opening a file already opened the folders above it and selected its row, but the tree did not scroll, so the row was often out of view. Locate opens those folders, selects the row, and scrolls the tree to it once the folders are read; a row in view does not move the tree. Find in Project gives way to the file tree. Go to File locates the file it opens.
-- The button shows only for a file in the project folder: Git versions, Java and Kotlin library classes, and files outside the project, such as a Rust crate's source, have none. Its icon is a crosshair, because the Definition button already has the locate icon.
-- Tests: `a_located_file_gets_its_row_once_the_folders_above_it_are_read`, `a_located_file_that_shows_gets_its_row_at_once`, `a_located_file_without_a_row_is_not_awaited_after_its_folders_are_read`, `only_a_file_in_the_project_folder_can_be_located_in_the_tree`. Manual checks #190 and #191 are not run yet.
+- The buttons show only for a file in the project folder: Git versions, Java and Kotlin library classes, and files outside the project, such as a Rust crate's source, have none. Their icon is a crosshair, because the Definition button already has the locate icon. The bar's button also has the label Locate, as Edit and Copy Path have labels.
+- Tests: `a_located_file_gets_its_row_once_the_folders_above_it_are_read`, `a_located_file_that_shows_gets_its_row_at_once`, `a_located_file_without_a_row_is_not_awaited_after_its_folders_are_read`, `only_a_file_in_the_project_folder_can_be_located_in_the_tree`. The places of the buttons have no unit test. Manual checks #190 and #191 are not run yet.
 
 ## Next
 

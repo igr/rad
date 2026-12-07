@@ -2109,6 +2109,15 @@ fn tree_file<'a>(uri: &'a DocUri, root: &Path) -> Option<&'a Path> {
     }
 }
 
+/// A Locate button: shows the file of the active tab in the file tree.
+fn locate_button(id: &'static str, cx: &Context<BrowseView>) -> Button {
+    Button::new(id)
+        .ghost()
+        .icon(Icon::new(gpui_kit::assets::IconName::Crosshair))
+        .tooltip("Locate in the project tree")
+        .on_click(cx.listener(|this, _, _, cx| this.locate_active(cx)))
+}
+
 /// `path` relative to `root`; another path in full, with `~` for the home folder.
 fn path_label(path: &Path, root: &Path) -> String {
     match path.strip_prefix(root) {
@@ -2643,6 +2652,7 @@ impl BrowseView {
                 .py_0p5()
                 .border_b_1()
                 .border_color(cx.theme().border)
+                .when(locatable, |h| h.child(locate_button("locate", cx).xsmall()))
                 .child(
                     Label::new(header)
                         .text_xs()
@@ -2686,16 +2696,6 @@ impl BrowseView {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.toggle_source(id, cx)),
                             ),
-                    )
-                })
-                .when(locatable, |h| {
-                    h.child(
-                        Button::new("locate")
-                            .xsmall()
-                            .ghost()
-                            .icon(Icon::new(gpui_kit::assets::IconName::Crosshair))
-                            .tooltip("Locate in the project tree")
-                            .on_click(cx.listener(|this, _, _, cx| this.locate_active(cx))),
                     )
                 })
                 .child(
@@ -2857,10 +2857,11 @@ impl BrowseView {
     }
 
     /// The bar at the bottom of the editor column, also under the results panel and the outline:
-    /// the language server's state on the left, Edit or View and Copy Path on the right.
+    /// Locate and the language server's state on the left, Edit or View and Copy Path on the right.
     fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
+        let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
         let edit = document::edit_button_label(
@@ -2876,6 +2877,13 @@ impl BrowseView {
         Some(
             crate::app::layout::bottom_bar(cx)
                 .px_2()
+                .when(locatable, |bar| {
+                    bar.child(
+                        div()
+                            .flex_none()
+                            .child(locate_button("locate-bar", cx).small().label("Locate")),
+                    )
+                })
                 .children(
                     label
                         .clone()
