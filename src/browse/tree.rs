@@ -42,6 +42,8 @@ pub struct FileTree {
     stale: HashSet<PathBuf>,
     /// Folders being read now.
     loading: HashSet<PathBuf>,
+    /// The file `locate` waits to show, until `located_row` gives its row.
+    locating: Option<PathBuf>,
 }
 
 const HIDDEN_NAMES: &[&str] = &[".git", ".DS_Store"];
@@ -112,6 +114,7 @@ impl FileTree {
             root: root.clone(),
             stale: HashSet::new(),
             loading: HashSet::new(),
+            locating: None,
         };
         tree.expanded.insert(root.clone());
         for rel in expanded {
@@ -277,6 +280,23 @@ impl FileTree {
             cur = p.parent();
         }
         self.selected = Some(path.to_path_buf());
+    }
+
+    /// Reveals `path` and waits for its row, so the tree can scroll to it (see `located_row`).
+    pub fn locate(&mut self, path: &Path) {
+        self.reveal(path);
+        self.locating = Some(path.to_path_buf());
+    }
+
+    /// The row of the file that `locate` waits for, once the folders above it are read. The tree
+    /// stops waiting then, and also when all folders are read and the file has no row.
+    pub fn located_row(&mut self) -> Option<usize> {
+        let path = self.locating.clone()?;
+        let row = self.rows().iter().position(|r| r.entry.path == path);
+        if row.is_some() || (self.loading.is_empty() && self.dirs_to_load().is_empty()) {
+            self.locating = None;
+        }
+        row
     }
 
     /// Marks listed directories that contain changed paths as stale so they reload.
@@ -654,6 +674,47 @@ mod tests {
             ]
         );
         assert_eq!(tree.selected, Some(file));
+    }
+
+    #[test]
+    fn a_located_file_gets_its_row_once_the_folders_above_it_are_read() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, true);
+        let file = root.join("src/main/java/com/acme/App.java");
+        tree.locate(&file);
+        assert_eq!(tree.located_row(), None, "its folders are not read yet");
+        load_all(&mut tree);
+        assert_eq!(tree.rows()[2].entry.path, file);
+        assert_eq!(tree.located_row(), Some(2));
+        assert_eq!(tree.located_row(), None, "the row is given once");
+        assert_eq!(tree.selected, Some(file));
+    }
+
+    #[test]
+    fn a_located_file_that_shows_gets_its_row_at_once() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, false);
+        tree.locate(&root.join("README.md"));
+        assert_eq!(tree.located_row(), Some(1));
+    }
+
+    #[test]
+    fn a_located_file_without_a_row_is_not_awaited_after_its_folders_are_read() {
+        let (_dir, root) = fixture();
+        let mut tree = tree_of(&root, false);
+        let file = root.join("src/new.txt");
+        tree.locate(&file);
+        load_all(&mut tree);
+        assert_eq!(tree.located_row(), None);
+        write(&root, "src/new.txt");
+        assert!(tree.invalidate(std::slice::from_ref(&file), false));
+        load_all(&mut tree);
+        assert!(tree.rows().iter().any(|r| r.entry.path == file));
+        assert_eq!(
+            tree.located_row(),
+            None,
+            "a file that shows later does not move the tree"
+        );
     }
 
     #[test]

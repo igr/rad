@@ -55,7 +55,8 @@ gpui_kit::assets::icon_assets!(
         RotateCcwClock,
         Cloud,
         LocateFixed,
-        Waypoints
+        Waypoints,
+        Crosshair
     ]
 );
 

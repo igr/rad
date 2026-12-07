@@ -132,7 +132,8 @@ impl QuickOpen {
         let reveal = place.map(place_reveal);
         window.close_dialog(cx);
         let _ = self.browse.update(cx, |b, cx| {
-            b.open_location(project, DocUri::File(path), reveal, window, cx)
+            b.open_location(project, DocUri::File(path.clone()), reveal, window, cx);
+            b.locate(project, &path, cx);
         });
     }
 

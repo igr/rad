@@ -127,6 +127,7 @@ pub struct ResultsPanel {
 
 struct ProjectBrowse {
     tree: FileTree,
+    tree_scroll: UniformListScrollHandle,
     tabs: Vec<Tab>,
     active: Option<usize>,
     /// Files shown in a tab, newest first, as paths from the project folder (for Go to File).
@@ -150,6 +151,7 @@ impl ProjectBrowse {
     fn new(tree: FileTree) -> Self {
         Self {
             tree,
+            tree_scroll: UniformListScrollHandle::new(),
             tabs: Vec::new(),
             active: None,
             recent: Vec::new(),
@@ -180,6 +182,13 @@ impl ProjectBrowse {
     fn close_results(&mut self) {
         self.results = None;
         self.nav_generation += 1;
+    }
+
+    /// Scrolls the file tree to the file being located, once its row shows.
+    fn scroll_to_located(&mut self) {
+        if let Some(ix) = self.tree.located_row() {
+            self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
     }
 }
 
@@ -1186,6 +1195,39 @@ impl BrowseView {
         field.update(cx, |q, cx| q.focus(window, cx));
     }
 
+    /// Shows `path` in the file tree: the folders above it open, its row is selected, and the
+    /// tree scrolls to it once those folders are read. Find in Project gives way to the tree.
+    fn locate(&mut self, project: ProjectId, path: &Path, cx: &mut Context<Self>) {
+        let Some(p) = self.projects.get_mut(&project) else {
+            return;
+        };
+        if !path.starts_with(&p.tree.root) {
+            return;
+        }
+        p.left = LeftMode::Files;
+        p.tree.locate(path);
+        self.load_tree_dirs(cx);
+        self.save_ui(cx);
+        cx.notify();
+    }
+
+    /// The Locate button: shows the file of the active tab in the file tree.
+    fn locate_active(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(p) = self.projects.get(&id) else {
+            return;
+        };
+        let Some(path) = p
+            .active
+            .and_then(|ix| p.tabs.get(ix))
+            .and_then(|t| tree_file(&t.uri, &p.tree.root))
+            .map(Path::to_path_buf)
+        else {
+            return;
+        };
+        self.locate(id, &path, cx);
+    }
+
     /// ⌘L: asks for a line, or a line and column, of the active tab and shows it.
     fn go_to_line(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected(cx) else {
@@ -2059,6 +2101,14 @@ fn released_uris(closed: &[DocUri], still_shown: &[DocUri]) -> Vec<DocUri> {
     released
 }
 
+/// The file of `uri` when the file tree of `root` shows it: only such a file can be located.
+fn tree_file<'a>(uri: &'a DocUri, root: &Path) -> Option<&'a Path> {
+    match uri {
+        DocUri::File(path) if path.starts_with(root) => Some(path),
+        _ => None,
+    }
+}
+
 /// `path` relative to `root`; another path in full, with `~` for the home folder.
 fn path_label(path: &Path, root: &Path) -> String {
     match path.strip_prefix(root) {
@@ -2211,6 +2261,7 @@ impl BrowseView {
                 })
                 .collect::<Vec<_>>()
         })
+        .track_scroll(&p.tree_scroll)
         .size_full()
         .into_any_element()
     }
@@ -2582,6 +2633,7 @@ impl BrowseView {
                 .map(|project| (project.root.clone(), path.clone())),
             _ => None,
         };
+        let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
         let can_back = p.history.can_go_back();
         let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
@@ -2634,6 +2686,16 @@ impl BrowseView {
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.toggle_source(id, cx)),
                             ),
+                    )
+                })
+                .when(locatable, |h| {
+                    h.child(
+                        Button::new("locate")
+                            .xsmall()
+                            .ghost()
+                            .icon(Icon::new(gpui_kit::assets::IconName::Crosshair))
+                            .tooltip("Locate in the project tree")
+                            .on_click(cx.listener(|this, _, _, cx| this.locate_active(cx))),
                     )
                 })
                 .child(
@@ -3242,6 +3304,10 @@ impl Render for BrowseView {
                 .child(Label::new("Restore the folder, or remove the project from RAD.").text_sm())
                 .into_any_element();
         }
+        // Here, so the row is counted in the rows that this frame draws.
+        if let Some(p) = self.projects.get_mut(&id) {
+            p.scroll_to_located();
+        }
         let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
         let ui = self.session.read(cx).ui(cx);
         let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
@@ -3555,7 +3621,7 @@ mod tests {
         RowIcon, TabPlace, caret_on_target, checker_squares, copy_reference, data_url_picture,
         is_definition_click, language_label, leads_to_definition, nav_reply_action, numbered_tab,
         released_uris, result_row_height, reveals_text, saved_active, tab_place, touch_recent,
-        tree_row_icons,
+        tree_file, tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
@@ -3951,6 +4017,15 @@ mod tests {
         // The user navigated inside the project after asking.
         assert_eq!(nav_reply_action(3, 4, true, true), NavReplyAction::Drop);
         assert_eq!(nav_reply_action(3, 4, false, false), NavReplyAction::Drop);
+    }
+
+    #[test]
+    fn only_a_file_in_the_project_folder_can_be_located_in_the_tree() {
+        let root = Path::new("/p");
+        let inside = DocUri::file("/p/src/a.rs");
+        assert_eq!(tree_file(&inside, root), Some(Path::new("/p/src/a.rs")));
+        assert_eq!(tree_file(&DocUri::file("/other/a.rs"), root), None);
+        assert_eq!(tree_file(&DocUri::Virtual("jdt://x".into()), root), None);
     }
 
     #[test]
