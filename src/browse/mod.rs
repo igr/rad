@@ -2795,12 +2795,17 @@ impl BrowseView {
     }
 
     /// The bar at the bottom of the editor column, also under the results panel and the outline:
-    /// the language server's state on the left, Copy Path on the right.
+    /// the language server's state on the left, Edit or View and Copy Path on the right.
     fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
+        let edit = document::edit_button_label(
+            tab.editing,
+            &tab.uri,
+            self.docs.get(&tab.uri).map(|e| &e.content),
+        );
         let label = Backend::for_uri(&tab.uri).and_then(|b| language_label(&lang, b.name()));
         let failed = matches!(
             lang,
@@ -2821,6 +2826,30 @@ impl BrowseView {
                     }))
                 })
                 .child(div().flex_1())
+                .when_some(edit, |bar, edit| {
+                    let editing = tab.editing;
+                    bar.child(
+                        div().flex_none().child(
+                            Button::new("toggle-edit")
+                                .small()
+                                .ghost()
+                                .icon(Icon::new(if editing {
+                                    gpui_kit::assets::IconName::BookOpen
+                                } else {
+                                    gpui_kit::assets::IconName::Pencil
+                                }))
+                                .label(edit)
+                                .tooltip(if editing {
+                                    "Save the changes and make this file read-only (⌘E)"
+                                } else {
+                                    "Edit this file (⌘E)"
+                                })
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.toggle_edit(window, cx)),
+                                ),
+                        ),
+                    )
+                })
                 .when_some(reference, |bar, reference| {
                     bar.child(
                         div().flex_none().child(

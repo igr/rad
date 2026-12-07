@@ -621,10 +621,31 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 184 | Start with a `config.json` whose `agents` has `"hooks": false` under Claude and Codex and no `antigravity`. Look at the Terminal view in the light and the dark theme. Open Terminal → Agent Settings…, set Antigravity's command to a script that prints its arguments, and click Save. Click Antigravity | At the start RAD adds `"antigravity": {"enabled": true, "command": "agy"}` at the end of `agents` and keeps the `hooks` keys. The Terminal view lists Antigravity after OpenCode, with the Gemini star and no folder arrow, in both themes. The dialog has four blocks (Claude, Codex, OpenCode, Antigravity), each with a checkbox and a Command field, and no Pass hook information. After Save `config.json` has all four agents, the script as Antigravity's command, and no `hooks` keys. The click starts a session "Antigravity" with the star, and the script runs with no arguments | **Passed** (2026-12-06, check S29): at the start RAD added `"antigravity": {"enabled": true, "command": "agy"}` as the last key of `agents` and kept `"hooks": false` under Claude and Codex. The Terminal view listed Antigravity after OpenCode, with the blue Gemini star and no arrow, in the light and the dark theme. Agent Settings… showed four blocks (Claude, Codex, OpenCode, Antigravity), each with a checkbox and a Command field, and no Pass hook information; the dialog fit the window. Save closed the dialog, and `config.json` had all four agents, the script path as Antigravity's command, and no `hooks` keys. The click started the session "Antigravity #1" (header "work — Antigravity") with the star, and the script printed "FAKE AGY ran with: []". Its process ended when RAD quit |
+
+## Git's housekeeping no longer refreshes Review (added 2026-12-06)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
 | 185 | A Git project with some history is open in Review. In the Terminal view, in that project, run `git gc --aggressive` and watch the project's row in Review. Then make a commit in the Terminal | During `git gc` "refreshing…" shows at most twice, not for the whole run. After the commit Review shows the new state of the branch, as before | Not run |
+
+## Preview tabs and Open with Default App (added 2026-12-07)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
 | 186 | In Browse, in a project with no tabs: click file A in the tree, then file B; double click file C; click D; press ⌘E on D; click E; double click E's tab, then close it; click F; quit RAD and start it again. Also click a file that has a tab, and use Go to File and Go to Definition | A opens in one tab with its name in italic; B replaces A in that tab. The double click puts C in that tab with its name not in italic, and there is one tab of C. D opens in a new italic tab at the end; ⌘E makes its name normal. E opens in a new italic tab; the double click on its tab makes the name normal. F opens in a new italic tab at the end, and it is still italic after the start. A click on a file that has a tab only shows that tab. Go to File and Go to Definition open tabs with normal names | Not run |
 | 187 | In Browse, open a binary file (for example a `.zip`) and a text file over 8 MB from the tree, and click the button under the message. Then stage a changed binary file, select it under Staged in Review, and click Open in Browse | Under the message is a button "Open with Default App"; its click opens the file in its default app, the same as the tree's right-click item. The staged version from Review (a Git snapshot) shows the message and no button | Not run |
+
+## Edit mode shows a bold name (added 2026-12-07)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
 | 188 | In Browse, in the light and the dark theme: click a file in the tree, press ⌘E and type, then show another tab, then press ⌘E on the first tab again | After ⌘E the tab's name is bold and no longer italic, on the usual tab background (no green); a dot after the name shows the unsaved changes. The tab that is not shown keeps the bold name in the muted color. ⌘E again makes the name normal | Not run |
+
+## Edit/View button under the editor (added 2026-12-07)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 189 | In Browse, in the light and the dark theme: open a text file; click Edit, type, click View. Make the file read-only (`chmod a-w`), click Edit, type, click View; then `chmod u+w` and click View again. Click a file in the tree and click Edit on its preview tab; press ⌘E twice; use Edit → Toggle Edit Mode once. Then open a Git version (stage a file, select it under Staged in Review, click Open in Browse), a Java library class (Go to Definition on `String` in a Java file), a PNG and a binary file | Edit is left of Copy Path. It makes the name bold, puts the caret in the text and turns into View; View saves the file (check with `cat`), the name turns normal and the button reads Edit again. On the read-only file a note says "Could not save <name>: …", the name stays bold and the button still reads View; after `chmod u+w`, View saves. Edit on the preview tab makes its name bold, not italic. Each ⌘E and the menu item change the label at once. The Git version, the Java class, the PNG and the binary file have no button | Not run |
 
 ## End-to-end walkthrough (M6)
 

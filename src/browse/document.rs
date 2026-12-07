@@ -433,6 +433,21 @@ pub fn edit_refusal(uri: &DocUri, content: &Content) -> Option<&'static str> {
     }
 }
 
+/// The label of the button under the editor that does what ⌘E does: "View" in edit mode, "Edit"
+/// for a file that can be edited, and no button for other files.
+pub fn edit_button_label(
+    editing: bool,
+    uri: &DocUri,
+    content: Option<&Content>,
+) -> Option<&'static str> {
+    if editing {
+        return Some("View");
+    }
+    content
+        .filter(|c| edit_refusal(uri, c).is_none())
+        .map(|_| "Edit")
+}
+
 /// Writes `text` into the file at `path`. The file itself is written, not replaced, so its mode
 /// and a link to it stay as they are.
 pub fn save_file(path: &Path, text: &str) -> std::io::Result<()> {
@@ -814,5 +829,28 @@ mod tests {
             default_app_path(&not_a_file, &Content::Binary { size: 3 }),
             None
         );
+    }
+
+    #[test]
+    fn the_edit_button_shows_for_files_that_can_be_edited() {
+        let file = DocUri::File("/p/a.rs".into());
+        let text = Content::Text("a".into());
+        assert_eq!(edit_button_label(false, &file, Some(&text)), Some("Edit"));
+        assert_eq!(edit_button_label(true, &file, Some(&text)), Some("View"));
+        assert_eq!(
+            edit_button_label(true, &file, Some(&Content::Missing)),
+            Some("View")
+        );
+        assert_eq!(
+            edit_button_label(false, &file, Some(&Content::Binary { size: 3 })),
+            None
+        );
+        assert_eq!(
+            edit_button_label(false, &file, Some(&Content::Loading)),
+            None
+        );
+        assert_eq!(edit_button_label(false, &file, None), None);
+        let library = DocUri::Virtual("jdt://contents/a.class".into());
+        assert_eq!(edit_button_label(false, &library, Some(&text)), None);
     }
 }

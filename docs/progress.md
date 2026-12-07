@@ -1416,6 +1416,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - A tab in edit mode now has its name in bold, on the tab's usual background. The dot for unsaved changes and the close button have their usual colors. A preview tab has an italic name; ⌘E keeps it, so a name is never bold and italic at once.
 - No unit test: the change is only the look of the tab. Manual check #188 is not run yet.
 
+## Edit/View button under the editor (2026-12-07)
+
+- The owner asked for an edit button in the bar under the editor, left of Copy Path, that reads Edit and turns into View.
+- The button does what ⌘E does. Edit makes the file editable and puts the caret in the text; View saves the changes and makes the file read-only. Its tooltip names ⌘E.
+- Only a file that can be edited (a text file on disk) has the button, and a tab in edit mode always has it. Git versions, Java and Kotlin library classes, pictures other than SVG, binary files, files that are not valid UTF-8 and files still loading have none, as Browse hides other buttons that do not work for a file. An SVG and a dependency source that is a file on disk (a Rust crate, `node_modules`) have Edit, because ⌘E allows them too.
+- Icons: a pencil for Edit and an open book for View, because the eye already means Markdown Preview.
+- Test: `the_edit_button_shows_for_files_that_can_be_edited`. Manual check #189 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
