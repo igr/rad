@@ -42,6 +42,7 @@ actions!(
         GoBack,
         GoForward,
         QuickOpen,
+        LocateInTree,
         FindInFile,
         FindNext,
         FindPrevious,
@@ -393,19 +394,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Refresh", Refresh),
         ]),
-        Menu::new("Navigate").items([
-            MenuItem::action("Go to File…", QuickOpen),
-            MenuItem::action("Go to Line…", GoToLine),
-            MenuItem::action("Go to Definition", GoToDefinition),
-            MenuItem::action("Find References", FindReferences),
-            MenuItem::action("Open in Browse", OpenInBrowse),
-            MenuItem::separator(),
-            MenuItem::action("Back", GoBack),
-            MenuItem::action("Forward", GoForward),
-            MenuItem::separator(),
-            MenuItem::action("Previous Tab", PreviousTab),
-            MenuItem::action("Next Tab", NextTab),
-        ]),
+        navigate_menu(),
         review_menu(),
         terminal_menu(),
         Menu::new("Language").items([
@@ -425,6 +414,25 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]
+}
+
+/// The Navigate menu. Browse handles Locate in Project Tree only for a file of the project, so
+/// for other tabs it is grey.
+fn navigate_menu() -> Menu {
+    Menu::new("Navigate").items([
+        MenuItem::action("Go to File…", QuickOpen),
+        MenuItem::action("Locate in Project Tree", LocateInTree),
+        MenuItem::action("Go to Line…", GoToLine),
+        MenuItem::action("Go to Definition", GoToDefinition),
+        MenuItem::action("Find References", FindReferences),
+        MenuItem::action("Open in Browse", OpenInBrowse),
+        MenuItem::separator(),
+        MenuItem::action("Back", GoBack),
+        MenuItem::action("Forward", GoForward),
+        MenuItem::separator(),
+        MenuItem::action("Previous Tab", PreviousTab),
+        MenuItem::action("Next Tab", NextTab),
+    ])
 }
 
 /// The Review menu: its modes, panels and the commands of its buttons. Review handles an item
@@ -605,6 +613,30 @@ mod tests {
                 "Next Session (rad::NextSession)",
                 "-",
                 "Agent Settings… (rad::OpenAgentSettings)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_navigate_menu_locates_the_open_file_in_the_project_tree() {
+        let menu = navigate_menu();
+        assert_eq!(menu.name, "Navigate");
+        let items: Vec<String> = menu.items.iter().map(menu_text).collect();
+        assert_eq!(
+            items,
+            [
+                "Go to File… (rad::QuickOpen)",
+                "Locate in Project Tree (rad::LocateInTree)",
+                "Go to Line… (rad::GoToLine)",
+                "Go to Definition (rad::GoToDefinition)",
+                "Find References (rad::FindReferences)",
+                "Open in Browse (rad::OpenInBrowse)",
+                "-",
+                "Back (rad::GoBack)",
+                "Forward (rad::GoForward)",
+                "-",
+                "Previous Tab (rad::PreviousTab)",
+                "Next Tab (rad::NextTab)",
             ]
         );
     }

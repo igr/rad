@@ -34,9 +34,10 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
-    FindNext, FindPrevious, FindReferences, GoBack, GoForward, GoToDefinition, GoToLine, NextTab,
-    OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
-    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
+    FindNext, FindPrevious, FindReferences, GoBack, GoForward, GoToDefinition, GoToLine,
+    LocateInTree, NextTab, OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer,
+    RunInTerminal, SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline,
+    TogglePreview, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -1211,18 +1212,17 @@ impl BrowseView {
         cx.notify();
     }
 
-    /// The Locate button: shows the file of the active tab in the file tree.
+    /// The file of the active tab of `project`, when the file tree shows it.
+    fn active_tree_file(&self, project: ProjectId) -> Option<&Path> {
+        let p = self.projects.get(&project)?;
+        tree_file(&p.tabs.get(p.active?)?.uri, &p.tree.root)
+    }
+
+    /// The Locate buttons and Navigate → Locate in Project Tree: shows the file of the active tab
+    /// in the file tree.
     fn locate_active(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
-        let Some(p) = self.projects.get(&id) else {
-            return;
-        };
-        let Some(path) = p
-            .active
-            .and_then(|ix| p.tabs.get(ix))
-            .and_then(|t| tree_file(&t.uri, &p.tree.root))
-            .map(Path::to_path_buf)
-        else {
+        let Some(path) = self.active_tree_file(id).map(Path::to_path_buf) else {
             return;
         };
         self.locate(id, &path, cx);
@@ -3321,6 +3321,7 @@ impl Render for BrowseView {
             p.scroll_to_located();
         }
         let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
+        let can_locate = self.active_tree_file(id).is_some();
         let ui = self.session.read(cx).ui(cx);
         let (file_panel_width, outline_width) = (ui.file_panel_width, ui.outline_width);
         let available = view_width(
@@ -3551,6 +3552,10 @@ impl Render for BrowseView {
                 d.on_action(
                     cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)),
                 )
+            })
+            // Only a file of the project has a row in the tree; for others the menu item is grey.
+            .when(can_locate, |d| {
+                d.on_action(cx.listener(|this, _: &LocateInTree, _, cx| this.locate_active(cx)))
             })
             .on_action(cx.listener(|this, _: &GoToDefinition, window, cx| {
                 this.request_nav(NavKind::Definitions, window, cx)
