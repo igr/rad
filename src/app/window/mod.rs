@@ -215,7 +215,14 @@ impl RadWindow {
                 window,
                 |this, _, ev: &SessionEvent, window, cx| {
                     if let SessionEvent::SelectionChanged = ev {
-                        this.update_title(window, cx)
+                        this.update_title(window, cx);
+                        // Also when another window or a closed project changed the selection,
+                        // typing goes to the tab that the project shows.
+                        if this.session.read(cx).ui(cx).active_view == ViewKind::Terminal
+                            && !window.has_active_dialog(cx)
+                        {
+                            this.focus_current_view(window, cx)
+                        }
                     }
                 },
             ),
@@ -409,14 +416,14 @@ impl RadWindow {
         );
     }
 
-    /// Terminal: the session's name becomes a text field in the header.
+    /// Terminal: asks for the session's new name in the Rename Session dialog.
     fn rename_session(&mut self, a: &RenameSession, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal
             .update(cx, |t, cx| t.start_rename(a.id, window, cx));
     }
 
-    /// ⌘W closes the active editor tab in Browse and the shown session in Terminal (asking first
-    /// when it runs). It never closes the window.
+    /// ⌘W closes the active editor tab in Browse and the selected tab in Terminal (asking first
+    /// when its session runs). It never closes the window.
     fn close_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.session.read(cx).ui(cx).active_view {
             ViewKind::Browse => self
@@ -928,10 +935,10 @@ impl Render for RadWindow {
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
                 this.session.update(cx, |s, cx| s.request_refresh(true, cx))
             }))
-            .on_action(cx.listener(|this, _: &NewShell, window, cx| {
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 this.apply_view(ViewKind::Terminal, window, cx);
                 this.terminal
-                    .update(cx, |t, cx| t.new_shell_for_selected(window, cx));
+                    .update(cx, |t, cx| t.open_new_session(window, cx));
             }))
             .on_action(cx.listener(|this, a: &RunInTerminal, window, cx| {
                 let Some(project) = this.session.read(cx).selected_project(cx) else {

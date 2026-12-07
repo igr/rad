@@ -12,7 +12,6 @@ use gpui_kit::component::{
     h_flex,
     label::Label,
     menu::ContextMenuExt as _,
-    resizable::{h_resizable, resizable_panel},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -25,7 +24,6 @@ use super::ghostty::TerminalEvent;
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
-use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::{
     NextSession, PreviousSession, RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT, step_index,
 };
@@ -67,14 +65,116 @@ impl TerminalSession {
     }
 }
 
+/// A tab of a project's row in the Terminal view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Session(TerminalSessionId),
+    /// The New Session tab, with the start buttons.
+    New,
+}
+
+/// A project's tabs, while RAD runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProjectTabs {
+    /// `None` until a tab is selected: the row's first tab shows.
+    selected: Option<Tab>,
+    /// A New Session tab is open next to sessions. A project without sessions always has the
+    /// lone one.
+    new_open: bool,
+}
+
+/// `project`'s row: its sessions in the order of `sessions` (every session of the window, as id
+/// and project), then the New Session tab when it is open or the project has no session.
+fn row(
+    sessions: &[(TerminalSessionId, ProjectId)],
+    project: ProjectId,
+    new_open: bool,
+) -> Vec<Tab> {
+    let mut tabs: Vec<Tab> = sessions
+        .iter()
+        .filter(|(_, p)| *p == project)
+        .map(|(id, _)| Tab::Session(*id))
+        .collect();
+    if new_open || tabs.is_empty() {
+        tabs.push(Tab::New);
+    }
+    tabs
+}
+
+impl ProjectTabs {
+    /// The tab that shows: the selected one when `row` has it, else the row's first.
+    fn shown(&self, row: &[Tab]) -> Tab {
+        self.selected
+            .filter(|tab| row.contains(tab))
+            .unwrap_or(row[0])
+    }
+
+    /// ⌘T and +: opens the New Session tab next to the project's sessions, or selects the lone
+    /// one.
+    fn open_new(&mut self, has_sessions: bool) {
+        self.new_open |= has_sessions;
+        self.selected = Some(Tab::New);
+    }
+
+    /// Session `id` started and shows. A start from the page closes the New Session tab; a start
+    /// at once leaves an open one open.
+    fn started(&mut self, id: TerminalSessionId, from_page: bool) {
+        if from_page {
+            self.new_open = false;
+        }
+        self.selected = Some(Tab::Session(id));
+    }
+
+    /// Tab `closing` of `row`, the row before the close, closes. When it showed, the tab at its
+    /// place shows, or the one before when it was the last. `sessions_left`: the project still
+    /// has sessions.
+    fn closed(&mut self, row: &[Tab], closing: Tab, sessions_left: bool) {
+        let shown = self.shown(row);
+        if shown == closing {
+            let rest: Vec<Tab> = row.iter().copied().filter(|t| *t != closing).collect();
+            let ix = row.iter().position(|t| *t == closing).unwrap_or(0);
+            self.selected = rest
+                .get(ix)
+                .or_else(|| ix.checked_sub(1).and_then(|i| rest.get(i)))
+                .copied();
+        } else {
+            self.selected = Some(shown);
+        }
+        if closing == Tab::New || !sessions_left {
+            self.new_open = false;
+        }
+    }
+}
+
+/// Tab `number` of `row`, counted from 1 (⌥1–⌥9).
+fn numbered_tab(row: &[Tab], number: usize) -> Option<Tab> {
+    row.get(number.checked_sub(1)?).copied()
+}
+
+/// The error to show under `project`'s tabs.
+fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Option<&str> {
+    error
+        .as_ref()
+        .filter(|(p, _)| *p == project)
+        .map(|(_, e)| e.as_str())
+}
+
+/// The tab after (`forward`) or before `current` in `row`, going round at its ends (⇧⌘[ ⇧⌘]).
+fn neighbor_tab(row: &[Tab], current: Tab, forward: bool) -> Option<Tab> {
+    let current = row.iter().position(|t| *t == current);
+    step_index(current, row.len(), forward).map(|ix| row[ix])
+}
+
 pub struct TerminalPanel {
     session: Entity<Session>,
     /// Where a Command-clicked file of the project opens.
     browse: Entity<BrowseView>,
     sessions: Vec<TerminalSession>,
-    active: Option<TerminalSessionId>,
+    /// Each open project's tabs, while RAD runs.
+    tabs: HashMap<ProjectId, ProjectTabs>,
     shown: bool,
-    error: Option<String>,
+    /// The last failed start, with its project. It shows under that project's tabs only.
+    error: Option<(ProjectId, String)>,
     next_id: u64,
     focus: FocusHandle,
     /// The Claude and Codex folders that are open, while RAD runs, with how many sessions each
@@ -84,8 +184,6 @@ pub struct TerminalPanel {
     past: HashMap<(Agent, PathBuf), Option<Vec<PastSession>>>,
     /// The user's home folder, where `.claude` and `.codex` are.
     home: PathBuf,
-    /// The list of sessions and the terminal.
-    panels: FittedLayout,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -154,16 +252,17 @@ impl TerminalPanel {
         });
         let sub = cx.subscribe(&session, |this, _, event, cx| {
             if let SessionEvent::SelectionChanged = event {
-                // Selecting another project never changes or moves an existing session.
-                this.select_first_for_selected_project(cx);
+                // The newly selected project shows its own row.
+                this.sync_visibility(cx);
                 this.load_past(cx);
+                cx.notify();
             }
         });
         Self {
             session,
             browse,
             sessions: Vec::new(),
-            active: None,
+            tabs: HashMap::new(),
             shown: false,
             error: None,
             next_id: 1,
@@ -173,7 +272,6 @@ impl TerminalPanel {
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
-            panels: FittedLayout::default(),
             _poll: poll,
             _subscriptions: vec![sub],
         }
@@ -205,20 +303,42 @@ impl TerminalPanel {
         }
     }
 
-    fn select_first_for_selected_project(&mut self, cx: &mut Context<Self>) {
-        let selected = self.session.read(cx).selected_project(cx);
-        let active_project = self
-            .active
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
-            .map(|s| s.project_id);
-        if selected.is_some()
-            && active_project != selected
-            && let Some(first) = self
-                .sessions
-                .iter()
-                .find(|s| Some(s.project_id) == selected)
-        {
-            self.active = Some(first.id);
+    fn selected_project(&self, cx: &App) -> Option<ProjectId> {
+        self.session.read(cx).selected_project(cx)
+    }
+
+    fn has_sessions(&self, project: ProjectId) -> bool {
+        self.sessions.iter().any(|s| s.project_id == project)
+    }
+
+    /// `project`'s row of tabs.
+    fn project_row(&self, project: ProjectId) -> Vec<Tab> {
+        let sessions: Vec<_> = self.sessions.iter().map(|s| (s.id, s.project_id)).collect();
+        let new_open = self.tabs.get(&project).is_some_and(|t| t.new_open);
+        row(&sessions, project, new_open)
+    }
+
+    /// The tab that `project` shows.
+    fn shown_tab(&self, project: ProjectId) -> Tab {
+        let tabs = self.tabs.get(&project).copied().unwrap_or_default();
+        tabs.shown(&self.project_row(project))
+    }
+
+    /// The session that the selected project shows; `None` for its New Session page.
+    fn shown_session(&self, cx: &App) -> Option<&TerminalSession> {
+        match self.shown_tab(self.selected_project(cx)?) {
+            Tab::Session(id) => self.sessions.iter().find(|s| s.id == id),
+            Tab::New => None,
+        }
+    }
+
+    /// After the shown tab changed: shows its terminal and gives it the focus. The New Session
+    /// page reads the past sessions of its open folders.
+    fn tab_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_visibility(cx);
+        self.focus_active(window, cx);
+        if self.shown_session(cx).is_none() {
+            self.load_past(cx);
         }
         cx.notify();
     }
@@ -291,58 +411,68 @@ impl TerminalPanel {
         }
     }
 
+    /// Only the shown session's terminal is visible, while the Terminal view shows.
     fn sync_visibility(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_session(cx).filter(|_| self.shown).map(|s| s.id);
         for s in &self.sessions {
-            let visible = self.shown && Some(s.id) == self.active;
+            let visible = Some(s.id) == shown;
             s.terminal.update(cx, |t, _| t.set_visible(visible));
         }
     }
 
+    /// Focuses the shown session's terminal, or the view itself for the New Session page, so its
+    /// keys work there too.
     pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(s) = self
-            .active
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
-        {
-            s.terminal.update(cx, |t, cx| t.focus(window, cx));
-        } else {
-            self.focus.focus(window, cx);
+        match self.shown_session(cx).map(|s| s.terminal.clone()) {
+            Some(terminal) => terminal.update(cx, |t, cx| t.focus(window, cx)),
+            None => self.focus.focus(window, cx),
         }
     }
 
-    pub fn select(&mut self, id: TerminalSessionId, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = Some(id);
-        self.sync_visibility(cx);
-        self.focus_active(window, cx);
-        cx.notify();
+    fn select_tab(
+        &mut self,
+        project: ProjectId,
+        tab: Tab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs.entry(project).or_default().selected = Some(tab);
+        self.tab_changed(window, cx);
     }
 
-    /// ⌥1–⌥9: selects session `number` of the Sessions list.
+    /// ⌥1–⌥9: selects tab `number` of the selected project's row.
     fn select_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let ws = self.session.read(cx);
-        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
-        if let Some(id) = numbered(&open, &self.sessions, |s| s.project_id, number).map(|s| s.id) {
-            self.select(id, window, cx);
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        if let Some(tab) = numbered_tab(&self.project_row(project), number) {
+            self.select_tab(project, tab, window, cx);
         }
     }
 
-    /// ⇧⌘[ ⇧⌘]: selects the session above or below the active one in the Sessions list.
+    /// ⇧⌘[ ⇧⌘]: selects the tab before or after the shown one in the selected project's row.
     fn step_session(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ws = self.session.read(cx);
-        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
-        let active = self.active;
-        let next = neighbor(
-            &open,
-            &self.sessions,
-            |s| s.project_id,
-            |s| Some(s.id) == active,
-            forward,
-        );
-        if let Some(id) = next.map(|s| s.id) {
-            self.select(id, window, cx);
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        let row = self.project_row(project);
+        if let Some(tab) = neighbor_tab(&row, self.shown_tab(project), forward) {
+            self.select_tab(project, tab, window, cx);
         }
     }
 
-    /// Starts a session for `project`. `command == None` starts the built-in Terminal.
+    /// ⌘T, + and Terminal → New Session: opens the selected project's New Session tab.
+    pub fn open_new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        let has_sessions = self.has_sessions(project);
+        self.tabs.entry(project).or_default().open_new(has_sessions);
+        self.tab_changed(window, cx);
+    }
+
+    /// Starts a session for `project` at once (New Shell, a justfile ▶). `command == None` starts
+    /// the built-in Terminal.
     pub fn start(
         &mut self,
         project: ProjectId,
@@ -350,16 +480,32 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_in(project, command, false, window, cx);
+    }
+
+    /// Starts a session and shows its tab. `from_page`: from the New Session page, whose tab
+    /// closes then.
+    fn start_in(
+        &mut self,
+        project: ProjectId,
+        command: Option<ShellCommand>,
+        from_page: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.spawn_session(project, command, window, cx) {
-            Ok(id) => {
+            Ok(session) => {
+                let id = session.id;
+                self.sessions.push(session);
+                self.tabs.entry(project).or_default().started(id, from_page);
                 self.error = None;
-                self.active = Some(id);
-                self.sync_visibility(cx);
-                self.focus_active(window, cx);
+                self.tab_changed(window, cx);
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                self.error = Some((project, e));
+                cx.notify();
+            }
         }
-        cx.notify();
     }
 
     fn spawn_session(
@@ -368,7 +514,7 @@ impl TerminalPanel {
         command: Option<ShellCommand>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Result<TerminalSessionId, String> {
+    ) -> Result<TerminalSession, String> {
         let ws = self.session.read(cx);
         let project = ws
             .store(cx)
@@ -417,7 +563,7 @@ impl TerminalPanel {
             this.open_clicked_path(id, path, window, cx);
         });
         self.next_id += 1;
-        self.sessions.push(TerminalSession {
+        Ok(TerminalSession {
             id,
             project_id,
             title,
@@ -426,8 +572,7 @@ impl TerminalPanel {
             terminal,
             state: SessionState::Running,
             _events: events,
-        });
-        Ok(id)
+        })
     }
 
     /// A Command-click on a path in session `id`. A file of the session's project opens in Browse,
@@ -457,40 +602,45 @@ impl TerminalPanel {
         }
     }
 
-    /// Restarts an exited session in place with the same command.
+    /// Starts an exited session again with the same command, in its tab's place. When the start
+    /// fails, the ended session stays.
     pub fn restart(&mut self, id: TerminalSessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
         let project = self.sessions[ix].project_id;
         let command = self.sessions[ix].command.clone();
-        self.remove_session(id, cx);
-        self.start(project, command, window, cx);
+        match self.spawn_session(project, command, window, cx) {
+            Ok(session) => {
+                let new_id = session.id;
+                // The ended session drops here.
+                self.sessions[ix] = session;
+                self.tabs.entry(project).or_default().started(new_id, false);
+                self.error = None;
+                self.tab_changed(window, cx);
+            }
+            Err(e) => {
+                self.error = Some((project, e));
+                cx.notify();
+            }
+        }
     }
 
     /// Stops an owned session. Dropping the terminal closes its PTY; the component signals the
     /// process group it created (SIGHUP), never processes found by name.
     fn remove_session(&mut self, id: TerminalSessionId, cx: &mut Context<Self>) {
-        if let Some(ix) = self.sessions.iter().position(|s| s.id == id) {
-            drop(self.sessions.remove(ix));
-        }
-        if self.active == Some(id) {
-            let selected = self.session.read(cx).selected_project(cx);
-            self.active = self
-                .sessions
-                .iter()
-                .find(|s| Some(s.project_id) == selected)
-                .or_else(|| self.sessions.last())
-                .map(|s| s.id);
-        }
+        let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
+            return;
+        };
+        let project = self.sessions[ix].project_id;
+        let before = self.project_row(project);
+        drop(self.sessions.remove(ix));
+        let left = self.has_sessions(project);
+        self.tabs
+            .entry(project)
+            .or_default()
+            .closed(&before, Tab::Session(id), left);
         cx.notify();
-    }
-
-    pub fn title(&self, id: TerminalSessionId) -> Option<String> {
-        self.sessions
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| s.title.clone())
     }
 
     /// Gives session `id` a new name. It lasts while the session runs.
@@ -508,11 +658,12 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(title) = self.title(id) else {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
             return;
         };
-        if self.active != Some(id) {
-            self.select(id, window, cx);
+        let (project, title) = (s.project_id, s.title.clone());
+        if self.shown_tab(project) != Tab::Session(id) {
+            self.select_tab(project, Tab::Session(id), window, cx);
         }
         crate::app::name_dialog(
             "Rename Session",
@@ -524,11 +675,28 @@ impl TerminalPanel {
         );
     }
 
-    /// Closes the shown session, asking first when its process is still running.
+    /// ⌘W: closes the shown tab, asking first when its session still runs.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.active {
-            self.request_close(id, window, cx);
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        match self.shown_tab(project) {
+            Tab::Session(id) => self.request_close(id, window, cx),
+            Tab::New => self.close_new(project, window, cx),
         }
+    }
+
+    /// Closes `project`'s New Session tab. The lone one of a project without sessions stays.
+    fn close_new(&mut self, project: ProjectId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_sessions(project) {
+            return;
+        }
+        let before = self.project_row(project);
+        self.tabs
+            .entry(project)
+            .or_default()
+            .closed(&before, Tab::New, true);
+        self.tab_changed(window, cx);
     }
 
     /// Closes a session, asking first when its process is still running.
@@ -543,7 +711,7 @@ impl TerminalPanel {
         };
         if !s.is_running() {
             self.remove_session(id, cx);
-            self.sync_visibility(cx);
+            self.tab_changed(window, cx);
             return;
         }
         crate::app::confirm(
@@ -551,9 +719,9 @@ impl TerminalPanel {
             "The running process and its children in this session will be stopped. Its output \
              will be lost.",
             "Terminate",
-            move |this, _, cx| {
+            move |this, window, cx| {
                 this.remove_session(id, cx);
-                this.sync_visibility(cx);
+                this.tab_changed(window, cx);
             },
             window,
             cx,
@@ -571,18 +739,14 @@ impl TerminalPanel {
         for id in ids {
             self.remove_session(id, cx);
         }
+        self.tabs.remove(&project);
+        self.error.take_if(|(p, _)| *p == project);
     }
 
     pub fn terminate_all(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<_> = self.sessions.iter().map(|s| s.id).collect();
         for id in ids {
             self.remove_session(id, cx);
-        }
-    }
-
-    pub fn new_shell_for_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(project) = self.session.read(cx).selected_project(cx) {
-            self.start(project, None, window, cx);
         }
     }
 
@@ -642,7 +806,7 @@ impl TerminalPanel {
                 .child(SharedString::from(name))
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start(project, command.clone(), window, cx)
+                    this.start_in(project, command.clone(), true, window, cx)
                 })),
         )
     }
@@ -703,7 +867,7 @@ impl TerminalPanel {
                         gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start(project, Some(command.clone()), window, cx)
+                        this.start_in(project, Some(command.clone()), true, window, cx)
                     }))
                     .into_any_element()
             })
@@ -726,86 +890,56 @@ impl TerminalPanel {
         rows
     }
 
-    fn render_session_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let dark = cx.theme().mode.is_dark();
-        let ws = self.session.read(cx);
-        let selected_project = ws.selected_project(cx);
-        let mut col = v_flex().flex_shrink_0().gap_1().p_2();
-        if let Some(project) = selected_project.and_then(|id| ws.store(cx).project(id)) {
-            let project_id = project.id;
-            // Terminal and the agents are built in; then the commands of config.json.
-            let agents = crate::config::agents(cx);
-            let extra = cx
-                .try_global::<ShellCommands>()
-                .map(|c| history::extra_commands(&c.0, &agents.built_in_commands()))
-                .unwrap_or_default();
-            let folder = project.root.clone();
-            let mut ix = 0;
-            col = col.child(self.start_row(project_id, None, None, ix, dark, cx));
-            for agent in Agent::ALL {
-                if !agents.get(agent).enabled {
-                    continue;
-                }
-                ix += 1;
-                let command = Some(agent.command(&agents.get(agent).command));
-                let folder_of = Some(agent).filter(|a| a.lists_sessions());
-                col = col.child(self.start_row(project_id, command, folder_of, ix, dark, cx));
-                if let Some(&listed) = self.open_folders.get(&agent) {
-                    col = col.children(self.past_rows(project_id, agent, listed, &folder, cx));
-                }
-            }
-            for command in extra {
-                ix += 1;
-                col = col.child(self.start_row(project_id, Some(command), None, ix, dark, cx));
-            }
-        }
-        col = col.child(div().h_2());
-        col = col.child(
-            Label::new("Sessions")
-                .text_xs()
-                .text_color(cx.theme().muted_foreground),
-        );
-        if self.sessions.is_empty() {
-            col = col.child(
-                Label::new("No sessions yet")
+    /// The selected project's row: a tab for each session, the New Session tab, then +.
+    fn render_tabs(
+        &self,
+        project: ProjectId,
+        row: &[Tab],
+        shown: Tab,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let theme = cx.theme();
+        let has_sessions = self.has_sessions(project);
+        let mut bar = h_flex()
+            .id("terminal-tabs")
+            .overflow_x_scroll()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar);
+        for &tab in row {
+            let active = tab == shown;
+            let label = |text: String| {
+                Label::new(text)
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground),
-            );
-        }
-        let open: Vec<ProjectId> = ws.open_projects(cx).map(|p| p.id).collect();
-        for (project, mine) in by_open_project(&open, &self.sessions, |s| s.project_id) {
-            let name = ws.store(cx).project(project).map(|p| p.name.clone());
-            col = col.child(
-                Label::new(name.unwrap_or_default())
-                    .text_xs()
-                    .font_semibold()
-                    .mt_1(),
-            );
-            for s in mine {
-                let id = s.id;
-                let active = Some(id) == self.active;
-                col = col.child(
-                    h_flex()
-                        .id(("session-row", id.0))
-                        .gap_1()
-                        .px_2()
-                        .py_1()
-                        .rounded(cx.theme().radius)
-                        .when(active, |d| d.bg(cx.theme().accent))
-                        .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
-                        .cursor_pointer()
+                    .when(!active, |l| l.text_color(theme.muted_foreground))
+            };
+            let base = h_flex()
+                .gap_1()
+                .pl_3()
+                .pr_1()
+                .py_1()
+                .border_r_1()
+                .border_color(theme.border)
+                .when(active, |d| d.bg(theme.tab_active))
+                .cursor_pointer();
+            let element = match tab {
+                Tab::Session(id) => {
+                    let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+                        continue;
+                    };
+                    base.id(("terminal-tab", id.0))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                            this.select(id, window, cx);
+                            this.select_tab(project, tab, window, cx);
                             if ev.click_count() == 2 {
                                 window.dispatch_action(Box::new(RenameSession { id }), cx);
                             }
                         }))
+                        .context_menu(move |menu, _, _| {
+                            menu.menu("Rename", Box::new(RenameSession { id }))
+                        })
                         .child(command_icon(s.command.as_ref(), dark))
-                        .child(
-                            Label::new(format!("{} #{}", s.title, id.0))
-                                .text_sm()
-                                .flex_1(),
-                        )
+                        .child(label(format!("{} #{}", s.title, id.0)))
                         .child(
                             div()
                                 .flex_none()
@@ -813,68 +947,220 @@ impl TerminalPanel {
                                 .rounded_full()
                                 .bg(state_color(&s.state, cx)),
                         )
-                        .context_menu(move |menu, _, _| {
-                            menu.menu("Rename", Box::new(RenameSession { id }))
-                        }),
-                );
+                        .child(
+                            Button::new(("close-terminal-tab", id.0))
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    // The tab under the button must not take the click too.
+                                    cx.stop_propagation();
+                                    this.request_close(id, window, cx)
+                                })),
+                        )
+                        .into_any_element()
+                }
+                Tab::New => base
+                    .id("terminal-new-tab")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_tab(project, Tab::New, window, cx)
+                    }))
+                    .child(Icon::new(IconName::Plus).xsmall())
+                    .child(label("New Session".into()))
+                    // The lone New Session tab of a project without sessions does not close.
+                    .when(has_sessions, |d| {
+                        d.child(
+                            Button::new("close-new-tab")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_new(project, window, cx)
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            };
+            bar = bar.child(element);
+        }
+        bar.child(
+            Button::new("new-session")
+                .xsmall()
+                .ghost()
+                .mx_1()
+                .icon(IconName::Plus)
+                .tooltip("New Session (⌘T)")
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
+        )
+    }
+
+    /// The New Session page: the start buttons, with the Claude and Codex folders.
+    fn render_new_session_page(
+        &self,
+        project: ProjectId,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let mut col = v_flex()
+            .w(px(420.))
+            .max_w_full()
+            .gap_1()
+            .pt_8()
+            .pb_4()
+            .px_2();
+        let folder = self
+            .session
+            .read(cx)
+            .store(cx)
+            .project(project)
+            .map(|p| p.root.clone());
+        if let Some(folder) = folder {
+            // Terminal and the agents are built in; then the commands of config.json.
+            let agents = crate::config::agents(cx);
+            let extra = cx
+                .try_global::<ShellCommands>()
+                .map(|c| history::extra_commands(&c.0, &agents.built_in_commands()))
+                .unwrap_or_default();
+            let mut ix = 0;
+            col = col.child(self.start_row(project, None, None, ix, dark, cx));
+            for agent in Agent::ALL {
+                if !agents.get(agent).enabled {
+                    continue;
+                }
+                ix += 1;
+                let command = Some(agent.command(&agents.get(agent).command));
+                let folder_of = Some(agent).filter(|a| a.lists_sessions());
+                col = col.child(self.start_row(project, command, folder_of, ix, dark, cx));
+                if let Some(&listed) = self.open_folders.get(&agent) {
+                    col = col.children(self.past_rows(project, agent, listed, &folder, cx));
+                }
+            }
+            for command in extra {
+                ix += 1;
+                col = col.child(self.start_row(project, Some(command), None, ix, dark, cx));
             }
         }
-        // Open folders and many sessions can be taller than the window. No right border: the
-        // divider next to it draws that line.
+        // Open folders can be taller than the view.
         v_flex()
-            .id("session-list")
+            .id("new-session-page")
             .size_full()
             .overflow_y_scroll()
-            .bg(crate::config::colors(cx).panel_background)
+            .items_center()
             .child(col)
     }
-}
 
-/// The sessions as the Sessions list shows them: by open project, in the order of the open
-/// projects; each project's sessions in start order.
-fn by_open_project<'a, T>(
-    open: &[ProjectId],
-    sessions: &'a [T],
-    project_of: impl Fn(&T) -> ProjectId,
-) -> Vec<(ProjectId, Vec<&'a T>)> {
-    open.iter()
-        .map(|&p| {
-            let mine: Vec<&T> = sessions.iter().filter(|s| project_of(s) == p).collect();
-            (p, mine)
-        })
-        .filter(|(_, mine)| !mine.is_empty())
-        .collect()
-}
+    /// A session: the line with its name, folder and state, the terminal, and the bar with the
+    /// session's commands.
+    fn render_session(
+        &self,
+        s: &TerminalSession,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let project_name = self
+            .session
+            .read(cx)
+            .store(cx)
+            .project(s.project_id)
+            .map(|p| p.name.clone())
+            .unwrap_or_else(|| "removed project".into());
+        let id = s.id;
+        let running = s.is_running();
+        let header = h_flex()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(command_icon(s.command.as_ref(), dark))
+            .child(
+                Label::new(format!("{} — {}", project_name, s.title))
+                    .text_sm()
+                    .font_semibold(),
+            )
+            .child(
+                Label::new(platform::tilde(&s.cwd))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .flex_1()
+                    .truncate(),
+            )
+            .child(
+                Label::new(match &s.state {
+                    SessionState::Running => "Running",
+                    SessionState::Exited => "Exited",
+                })
+                .text_xs()
+                .text_color(state_color(&s.state, cx)),
+            );
+        // The session's commands, as Browse and Review have theirs in the bar at the bottom.
+        let bar = crate::app::layout::bottom_bar(cx)
+            .child(
+                Button::new("rename-session")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(IconName::Pencil))
+                    .label("Rename")
+                    .tooltip("Or double-click the session's tab")
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(RenameSession { id }), cx)
+                    }),
+            )
+            .child(div().flex_1())
+            .when(!running, |bar| {
+                bar.child(
+                    Button::new("restart")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::Play))
+                        .label("Start Again")
+                        .on_click(
+                            cx.listener(move |this, _, window, cx| this.restart(id, window, cx)),
+                        ),
+                )
+            })
+            .child(
+                Button::new("close-session")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(if running {
+                        IconName::CircleStop
+                    } else {
+                        IconName::X
+                    }))
+                    .label(if running { "Terminate" } else { "Close" })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.request_close(id, window, cx)),
+                    ),
+            );
+        v_flex()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().min_h_0().child(s.terminal.clone()))
+            .child(bar)
+    }
 
-/// Session `number` of the Sessions list, counted from 1.
-fn numbered<'a, T>(
-    open: &[ProjectId],
-    sessions: &'a [T],
-    project_of: impl Fn(&T) -> ProjectId,
-    number: usize,
-) -> Option<&'a T> {
-    let index = number.checked_sub(1)?;
-    by_open_project(open, sessions, project_of)
-        .into_iter()
-        .flat_map(|(_, mine)| mine)
-        .nth(index)
-}
-
-/// The session after (`forward`) or before the active one in the Sessions list, going round at
-/// its ends.
-fn neighbor<'a, T>(
-    open: &[ProjectId],
-    sessions: &'a [T],
-    project_of: impl Fn(&T) -> ProjectId,
-    is_active: impl Fn(&T) -> bool,
-    forward: bool,
-) -> Option<&'a T> {
-    let list: Vec<&T> = by_open_project(open, sessions, project_of)
-        .into_iter()
-        .flat_map(|(_, mine)| mine)
-        .collect();
-    let current = list.iter().position(|s| is_active(s));
-    step_index(current, list.len(), forward).map(|ix| list[ix])
+    /// The red line with the last start's error.
+    fn render_error(&self, error: String, cx: &Context<Self>) -> impl IntoElement {
+        h_flex()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .bg(cx.theme().danger.opacity(0.12))
+            .child(Icon::new(IconName::CircleAlert).small())
+            .child(Label::new(error).text_sm().flex_1())
+            .child(
+                Button::new("dismiss-error")
+                    .xsmall()
+                    .ghost()
+                    .label("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.error = None;
+                        cx.notify();
+                    })),
+            )
+    }
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
@@ -889,7 +1175,7 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
     }
 }
 
-/// The color of a session's state, in the session list and the header: while it runs, the
+/// The color of a session's state, in the session's tab and the header: while it runs, the
 /// green of the Projects bar's open mark; once it exited, red.
 fn state_color(state: &SessionState, cx: &App) -> Hsla {
     match state {
@@ -899,182 +1185,40 @@ fn state_color(state: &SessionState, cx: &App) -> Hsla {
 }
 
 impl Render for TerminalPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_visibility(cx);
         let dark = cx.theme().mode.is_dark();
-        let active = self
-            .active
-            .and_then(|id| self.sessions.iter().find(|s| s.id == id));
-        let ws = self.session.read(cx);
-        let main: AnyElement = match active {
-            Some(s) => {
-                let project_name = ws
-                    .store(cx)
-                    .project(s.project_id)
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| "removed project".into());
-                let id = s.id;
-                let running = s.is_running();
-                let header = h_flex()
-                    .gap_2()
-                    .px_3()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(command_icon(s.command.as_ref(), dark))
-                    .child(
-                        Label::new(format!("{} — {}", project_name, s.title))
-                            .text_sm()
-                            .font_semibold(),
-                    )
-                    .child(
-                        Label::new(platform::tilde(&s.cwd))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .child(
-                        Label::new(match &s.state {
-                            SessionState::Running => "Running",
-                            SessionState::Exited => "Exited",
-                        })
-                        .text_xs()
-                        .text_color(state_color(&s.state, cx)),
-                    );
-                // The session's commands, as Browse and Review have theirs in the bar at the
-                // bottom.
-                let bar = crate::app::layout::bottom_bar(cx)
-                    .child(
-                        Button::new("rename-session")
-                            .small()
-                            .ghost()
-                            .icon(Icon::new(IconName::Pencil))
-                            .label("Rename")
-                            .tooltip("Or double-click the session in the list")
-                            .on_click(move |_, window, cx| {
-                                window.dispatch_action(Box::new(RenameSession { id }), cx)
-                            }),
-                    )
-                    .child(div().flex_1())
-                    .when(!running, |bar| {
-                        bar.child(
-                            Button::new("restart")
-                                .small()
-                                .ghost()
-                                .icon(Icon::new(IconName::Play))
-                                .label("Start Again")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.restart(id, window, cx)
-                                })),
-                        )
-                    })
-                    .child(
-                        Button::new("close-session")
-                            .small()
-                            .ghost()
-                            .icon(Icon::new(if running {
-                                IconName::CircleStop
-                            } else {
-                                IconName::X
-                            }))
-                            .label(if running { "Terminate" } else { "Close" })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_close(id, window, cx)
-                            })),
-                    );
+        let body = match self.selected_project(cx) {
+            Some(project) => {
+                let error = project_error(&self.error, project)
+                    .map(|e| self.render_error(e.to_string(), cx));
+                let row = self.project_row(project);
+                let shown = self.shown_tab(project);
+                let session = match shown {
+                    Tab::Session(id) => self.sessions.iter().find(|s| s.id == id),
+                    Tab::New => None,
+                };
+                let main = match session {
+                    Some(s) => self.render_session(s, dark, cx).into_any_element(),
+                    None => self
+                        .render_new_session_page(project, dark, cx)
+                        .into_any_element(),
+                };
                 v_flex()
                     .size_full()
-                    .child(header)
-                    .child(div().flex_1().min_h_0().child(s.terminal.clone()))
-                    .child(bar)
-                    .into_any_element()
+                    .child(self.render_tabs(project, &row, shown, dark, cx))
+                    .children(error)
+                    .child(div().flex_1().min_h_0().child(main))
             }
-            None => v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .gap_2()
-                .child(
-                    Label::new("No terminal session selected")
+            None => v_flex().size_full().child(
+                v_flex().flex_1().items_center().justify_center().child(
+                    Label::new("No open project. Open one in the Projects bar.")
+                        .text_sm()
                         .text_color(cx.theme().muted_foreground),
-                )
-                .when(ws.selected_project(cx).is_some(), |d| {
-                    d.child(
-                        Button::new("start-shell-empty")
-                            .label("Start a Shell in the Selected Project")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.new_shell_for_selected(window, cx)
-                            })),
-                    )
-                })
-                .when(ws.selected_project(cx).is_none(), |d| {
-                    d.child(Label::new("No open project. Open one in the Projects bar.").text_sm())
-                })
-                .into_any_element(),
-        };
-        let error = self.error.clone();
-        let right = v_flex()
-            .size_full()
-            .min_w_0()
-            .when_some(error, |d, e| {
-                d.child(
-                    h_flex()
-                        .gap_2()
-                        .px_3()
-                        .py_2()
-                        .bg(cx.theme().danger.opacity(0.12))
-                        .child(Icon::new(gpui_kit::assets::IconName::CircleAlert).small())
-                        .child(Label::new(e).text_sm().flex_1())
-                        .child(
-                            Button::new("dismiss-error")
-                                .xsmall()
-                                .ghost()
-                                .label("Dismiss")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.error = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
-            .child(main);
-        // In a narrow window the list gives up width, so the terminal keeps room.
-        let (list_width, available) = {
-            let ui = self.session.read(cx).ui(cx);
-            (
-                ui.terminal_list_width,
-                view_width(
-                    f32::from(window.viewport_size().width),
-                    ui.sidebar_visible,
-                    ui.sidebar_width,
                 ),
-            )
+            ),
         };
-        let fits = fit_sides(available, &[(list_width, SIDE_MIN)]);
-        let state = self.panels.state(&fits, cx);
-        let session = self.session.clone();
-        let layout = h_resizable("terminal-layout")
-            .with_state(&state)
-            .on_resize(move |state, _, cx| {
-                let sizes = state.read(cx).sizes().clone();
-                session.update(cx, |s, cx| {
-                    s.update_ui(cx, |ui| {
-                        if let Some(w) = sizes.first() {
-                            ui.terminal_list_width = f32::from(*w);
-                        }
-                    })
-                });
-            })
-            .child(
-                resizable_panel()
-                    .size(px(list_width))
-                    .size_range(fits[0].range(160.0..600.0))
-                    .fixed()
-                    .child(self.render_session_list(cx)),
-            )
-            .child(resizable_panel().child(right));
-        h_flex()
+        v_flex()
             .size_full()
             .key_context(TERMINAL_VIEW_CONTEXT)
             .track_focus(&self.focus)
@@ -1089,7 +1233,7 @@ impl Render for TerminalPanel {
                     this.step_session(true, window, cx)
                 }),
             )
-            .child(layout)
+            .child(body)
     }
 }
 
@@ -1111,55 +1255,135 @@ fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, us
 
 #[cfg(test)]
 mod tests {
-    use super::{by_open_project, clicked_path, neighbor, numbered};
+    use super::{
+        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, numbered_tab,
+        project_error, row,
+    };
     use crate::projects::model::ProjectId;
 
     #[test]
-    fn the_list_groups_sessions_by_open_project_and_alt_numbers_count_its_rows() {
-        let (a, b, closed) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
-        // (session, project), in start order.
-        let sessions = [(1, b), (2, a), (3, closed), (4, b)];
-        let groups: Vec<(ProjectId, Vec<i32>)> = by_open_project(&[a, b], &sessions, |s| s.1)
-            .into_iter()
-            .map(|(p, g)| (p, g.iter().map(|s| s.0).collect()))
-            .collect();
-        assert_eq!(groups, vec![(a, vec![2]), (b, vec![1, 4])]);
-        let number = |n| numbered(&[a, b], &sessions, |s| s.1, n).map(|s| s.0);
+    fn a_project_row_has_its_sessions_then_the_new_session_tab() {
+        let (a, b, c) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
+        let s = |n| Tab::Session(TerminalSessionId(n));
+        let sessions = [
+            (TerminalSessionId(1), a),
+            (TerminalSessionId(2), b),
+            (TerminalSessionId(3), a),
+        ];
+        assert_eq!(row(&sessions, a, false), [s(1), s(3)]);
+        assert_eq!(row(&sessions, a, true), [s(1), s(3), Tab::New]);
+        assert_eq!(row(&sessions, b, false), [s(2)]);
+        // Without sessions the row is the New Session tab, once.
+        assert_eq!(row(&sessions, c, false), [Tab::New]);
+        assert_eq!(row(&sessions, c, true), [Tab::New]);
+    }
+
+    #[test]
+    fn without_sessions_the_lone_new_session_tab_shows_until_a_start_at_once() {
+        let a = ProjectId::new();
+        let mut tabs = ProjectTabs::default();
+        assert_eq!(tabs.shown(&row(&[], a, tabs.new_open)), Tab::New);
+        // ⌘T selects the lone tab and opens no second one.
+        tabs.open_new(false);
         assert_eq!(
-            [number(1), number(2), number(3), number(4), number(0)],
-            [Some(2), Some(1), Some(4), None, None]
+            tabs,
+            ProjectTabs {
+                selected: Some(Tab::New),
+                new_open: false
+            }
+        );
+        // New Shell in the Projects bar, or a justfile ▶.
+        tabs.started(TerminalSessionId(4), false);
+        let after = row(&[(TerminalSessionId(4), a)], a, tabs.new_open);
+        assert_eq!(after, [Tab::Session(TerminalSessionId(4))]);
+        assert_eq!(tabs.shown(&after), Tab::Session(TerminalSessionId(4)));
+    }
+
+    #[test]
+    fn a_start_from_the_page_closes_the_new_session_tab_and_a_start_at_once_keeps_it() {
+        let s = |n| Tab::Session(TerminalSessionId(n));
+        let mut tabs = ProjectTabs {
+            selected: Some(s(1)),
+            new_open: false,
+        };
+        tabs.open_new(true);
+        tabs.open_new(true);
+        assert_eq!(
+            tabs,
+            ProjectTabs {
+                selected: Some(Tab::New),
+                new_open: true
+            }
+        );
+        tabs.started(TerminalSessionId(2), false);
+        assert_eq!(
+            tabs,
+            ProjectTabs {
+                selected: Some(s(2)),
+                new_open: true
+            }
+        );
+        tabs.open_new(true);
+        tabs.started(TerminalSessionId(3), true);
+        assert_eq!(
+            tabs,
+            ProjectTabs {
+                selected: Some(s(3)),
+                new_open: false
+            }
         );
     }
 
     #[test]
-    fn up_and_down_go_through_the_list_and_round_at_its_ends() {
-        let (a, b, closed) = (ProjectId::new(), ProjectId::new(), ProjectId::new());
-        // The list shows 2, then 1 and 4; session 3 belongs to a closed project.
-        let sessions = [(1, b), (2, a), (3, closed), (4, b)];
-        let step = |active: Option<i32>, forward| {
-            neighbor(
-                &[a, b],
-                &sessions,
-                |s| s.1,
-                |s| Some(s.0) == active,
-                forward,
-            )
-            .map(|s| s.0)
+    fn after_a_close_the_tab_at_its_place_shows_or_the_one_before_for_the_last() {
+        let s = |n| Tab::Session(TerminalSessionId(n));
+        let close = |row: &[Tab], shown: Tab, closing: Tab, sessions_left: bool| {
+            let mut tabs = ProjectTabs {
+                selected: Some(shown),
+                new_open: row.contains(&Tab::New),
+            };
+            tabs.closed(row, closing, sessions_left);
+            tabs
         };
-        assert_eq!(step(Some(2), true), Some(1));
-        assert_eq!(step(Some(1), true), Some(4));
-        assert_eq!(step(Some(4), true), Some(2));
-        assert_eq!(step(Some(2), false), Some(4));
-        assert_eq!(step(Some(1), false), Some(2));
-        assert_eq!(step(None, true), Some(2));
-        assert_eq!(step(None, false), Some(4));
-        // A session that the list does not show counts as none.
-        assert_eq!(step(Some(3), true), Some(2));
-        let none: [(i32, ProjectId); 0] = [];
+        let three = [s(1), s(2), s(3)];
+        assert_eq!(close(&three, s(2), s(2), true).selected, Some(s(3)));
+        assert_eq!(close(&three, s(3), s(3), true).selected, Some(s(2)));
+        // A tab that does not show closes: the shown one stays.
+        assert_eq!(close(&three, s(1), s(3), true).selected, Some(s(1)));
+        let new_closed = close(&[s(1), Tab::New], Tab::New, Tab::New, true);
         assert_eq!(
-            neighbor(&[a], &none, |s| s.1, |_| true, true).map(|s| s.0),
-            None
+            new_closed,
+            ProjectTabs {
+                selected: Some(s(1)),
+                new_open: false
+            }
         );
+        // The last session closes: the lone New Session tab shows.
+        let last = close(&[s(1), Tab::New], s(1), s(1), false);
+        assert!(!last.new_open);
+        assert_eq!(last.shown(&[Tab::New]), Tab::New);
+        assert_eq!(
+            close(&[s(1)], s(1), s(1), false).shown(&[Tab::New]),
+            Tab::New
+        );
+        // A selected session that is gone (its project closed): the row's first tab shows.
+        let gone = ProjectTabs {
+            selected: Some(s(9)),
+            new_open: false,
+        };
+        assert_eq!(gone.shown(&[s(1), Tab::New]), s(1));
+    }
+
+    #[test]
+    fn alt_numbers_and_steps_go_through_the_row_and_round_at_its_ends() {
+        let s = |n| Tab::Session(TerminalSessionId(n));
+        let r = [s(1), s(2), Tab::New];
+        let numbers = [1, 3, 4, 0].map(|n| numbered_tab(&r, n));
+        assert_eq!(numbers, [Some(s(1)), Some(Tab::New), None, None]);
+        assert_eq!(neighbor_tab(&r, s(1), true), Some(s(2)));
+        assert_eq!(neighbor_tab(&r, Tab::New, true), Some(s(1)));
+        assert_eq!(neighbor_tab(&r, s(1), false), Some(Tab::New));
+        assert_eq!(neighbor_tab(&[Tab::New], Tab::New, true), Some(Tab::New));
     }
 
     #[test]
@@ -1191,5 +1415,17 @@ mod tests {
             Some((folder.join("src"), None))
         );
         assert_eq!(clicked_path("src/b.rs:1", folder), None);
+    }
+
+    #[test]
+    fn an_error_shows_only_under_its_projects_tabs() {
+        let (a, b) = (ProjectId::new(), ProjectId::new());
+        let error = Some((a, "Cannot start a terminal: ~/a is missing.".to_string()));
+        assert_eq!(
+            project_error(&error, a),
+            Some("Cannot start a terminal: ~/a is missing.")
+        );
+        assert_eq!(project_error(&error, b), None);
+        assert_eq!(project_error(&None, a), None);
     }
 }

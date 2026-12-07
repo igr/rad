@@ -113,9 +113,6 @@ pub struct UiState {
     pub review_tree: bool,
     #[serde(default = "default_review_tree_width")]
     pub review_tree_width: f32,
-    /// The width of the Terminal view's list of sessions.
-    #[serde(default = "default_terminal_list_width")]
-    pub terminal_list_width: f32,
 }
 
 /// What Review compares.
@@ -148,9 +145,6 @@ fn default_review_list_width() -> f32 {
 fn default_review_tree_width() -> f32 {
     UiState::DEFAULT.review_tree_width
 }
-fn default_terminal_list_width() -> f32 {
-    UiState::DEFAULT.terminal_list_width
-}
 
 impl UiState {
     pub const DEFAULT: UiState = UiState {
@@ -165,7 +159,6 @@ impl UiState {
         review_mode: ReviewMode::Uncommitted,
         review_tree: false,
         review_tree_width: 360.,
-        terminal_list_width: 230.,
     };
 
     /// Opens or closes Review's Tree.
@@ -682,13 +675,14 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_list_width_is_saved() {
-        // A window saved before the list could be resized gets the list's old width.
-        let mut ui: UiState = serde_json::from_str(r#"{"active_view":"terminal"}"#).unwrap();
-        assert_eq!(ui.terminal_list_width, 230.0);
-        ui.terminal_list_width = 320.0;
-        let back: UiState = serde_json::from_str(&serde_json::to_string(&ui).unwrap()).unwrap();
-        assert_eq!(back.terminal_list_width, 320.0);
+    fn a_saved_terminal_list_width_still_loads() {
+        // The Terminal view had a list of sessions, with its width, until 2026-12-07.
+        let ui: UiState =
+            serde_json::from_str(r#"{"active_view":"terminal","terminal_list_width":320.0}"#)
+                .unwrap();
+        assert_eq!(ui.active_view, ViewKind::Terminal);
+        let json = serde_json::to_string(&ui).unwrap();
+        assert!(!json.contains("terminal_list_width"), "{json}");
     }
 
     #[test]
@@ -1077,7 +1071,6 @@ mod tests {
             review_mode: ReviewMode::BranchCommits,
             review_tree: true,
             review_tree_width: 420.,
-            terminal_list_width: 310.,
         };
         let w = WindowState::new(Some(&layout), vec![a]);
         assert_eq!(w.open, vec![a]);

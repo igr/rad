@@ -1463,6 +1463,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - A picture that no longer shows is freed: its copy on the GPU, in each window, and GPUI's decoded copy. Review frees the pictures of a change when another change shows. Browse frees a picture when its tab closes or its file changes. A picture tab that is open but not in front keeps its copies, so it shows again at once. Before, the GPU copy stayed until the window closed, also in Browse.
 - The zoom keys run outside drawing, so they look up the picture with GPUI's `get_asset`; its `use_asset` panics there because no view is being drawn. No test can reach this or the freeing: RAD's tests have no GPUI window. Manual checks #195, #197 and #198 cover them.
 
+## Terminal tabs and the New Session page (2026-12-07)
+
+- The owner asked to remove the bar on the left of the Terminal view, to give each session a tab as Browse gives each file, and to move the start buttons to a New Session page. The page shows when a project has no session, and a new session always starts from it. The tabs are per project, as in Browse.
+- The row shows the selected project's sessions: icon, name and number, state dot and ×. Then comes "New Session" when it is open, then +. ⌘T (now Terminal → New Session), + and the menu open the New Session tab, or select it. A start from the page puts the session's tab in its place. New Shell in the Projects bar and a justfile ▶ start at once. A project without a session has only the New Session tab, which does not close.
+- ⌥1–⌥9, ⇧⌘[ ⇧⌘] and ⌘W work on the row's tabs. After a close, the tab at its place shows, or the one before. Start Again keeps the tab in its place. A double-click on a tab, or Rename in its right-click menu, renames the session.
+- The red message of a failed start shows only under its project's tabs. When the selected project changes in the Terminal view, also from another window or by a close, typing goes to the tab that the project shows.
+- Gone: the list with its "Sessions" rows, the drag of its edge and its saved width (`terminal_list_width`; an old `projects.json` still loads), the empty page with "Start a Shell in the Selected Project", and the action `NewShell` (now `NewSession`).
+- Tests: `a_project_row_has_its_sessions_then_the_new_session_tab`, `without_sessions_the_lone_new_session_tab_shows_until_a_start_at_once`, `a_start_from_the_page_closes_the_new_session_tab_and_a_start_at_once_keeps_it`, `after_a_close_the_tab_at_its_place_shows_or_the_one_before_for_the_last`, `alt_numbers_and_steps_go_through_the_row_and_round_at_its_ends`, `a_saved_terminal_list_width_still_loads`, `an_error_shows_only_under_its_projects_tabs`, and the menu and key tests with New Session. Manual checks #199–#203 are not run yet.
+- The website's Terminal screenshots show the old list; update them with the next release.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

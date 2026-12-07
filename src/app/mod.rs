@@ -50,7 +50,7 @@ actions!(
         GoToDefinition,
         FindReferences,
         CopyReference,
-        NewShell,
+        NewSession,
         ToggleOutline,
         TogglePreview,
         ToggleEditMode,
@@ -106,7 +106,7 @@ pub struct RenameSession {
     pub id: crate::terminal::panel::TerminalSessionId,
 }
 
-/// Terminal view: select session `number` of the Sessions list, counted from 1 (⌥1–⌥9).
+/// Terminal view: select tab `number` of the selected project's row, counted from 1 (⌥1–⌥9).
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = rad, no_json)]
 pub struct SelectSession {
@@ -227,7 +227,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-p", ToggleProjects, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-shift-p", SelectProject, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-r", Refresh, Some(WINDOW_CONTEXT)),
-        KeyBinding::new("cmd-t", NewShell, Some(WINDOW_CONTEXT)),
+        KeyBinding::new("cmd-t", NewSession, Some(WINDOW_CONTEXT)),
         // In Review ⌘T opens and closes the Tree instead.
         KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-down", OpenInBrowse, Some(REVIEW_CONTEXT)),
@@ -255,7 +255,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // ⇧⌘[ ⇧⌘]: the editor tab before and after.
         KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
-        // The same keys for the session before and after in the Sessions list, also while a
+        // The same keys for the tab before and after in the Terminal view's row, also while a
         // terminal has focus.
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
@@ -466,7 +466,7 @@ fn review_menu() -> Menu {
 /// The Terminal menu. Agent Settings… opens the settings of the agents.
 fn terminal_menu() -> Menu {
     Menu::new("Terminal").items([
-        MenuItem::action("New Shell in Selected Project", NewShell),
+        MenuItem::action("New Session", NewSession),
         MenuItem::separator(),
         MenuItem::action("Previous Session", PreviousSession),
         MenuItem::action("Next Session", NextSession),
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(
             items,
             [
-                "New Shell in Selected Project (rad::NewShell)",
+                "New Session (rad::NewSession)",
                 "-",
                 "Previous Session (rad::PreviousSession)",
                 "Next Session (rad::NextSession)",
@@ -767,12 +767,12 @@ mod tests {
             assert!(does("cmd-m", names, &Minimize), "cmd-m in {names:?}");
             assert!(does("cmd-`", names, &NextWindow), "cmd-` in {names:?}");
         }
-        // ⌘T: a new shell, except in Review, where it opens and closes the Tree.
-        assert!(does("cmd-t", &editor, &NewShell));
-        assert!(does("cmd-t", &terminal, &NewShell));
-        assert!(does("cmd-t", &terminal_view, &NewShell));
+        // ⌘T: the New Session tab, except in Review, where it opens and closes the Tree.
+        assert!(does("cmd-t", &editor, &NewSession));
+        assert!(does("cmd-t", &terminal, &NewSession));
+        assert!(does("cmd-t", &terminal_view, &NewSession));
         assert!(does("cmd-t", &review, &ToggleTree));
-        // ⌥1–⌥9: a session of the list in the Terminal view, an editor tab in Browse.
+        // ⌥1–⌥9: a tab of the row in the Terminal view, an editor tab in Browse.
         let browse_view = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT];
         let numbers = [
             "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
