@@ -24,9 +24,7 @@ use super::ghostty::TerminalEvent;
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
-use crate::app::{
-    NextSession, PreviousSession, RenameSession, SelectSession, TERMINAL_VIEW_CONTEXT, step_index,
-};
+use crate::app::{NextSession, PreviousSession, RenameSession, TERMINAL_VIEW_CONTEXT, step_index};
 use crate::browse::BrowseView;
 use crate::browse::document::DocUri;
 use crate::browse::quick_open::{file_and_place, place_reveal};
@@ -144,11 +142,6 @@ impl ProjectTabs {
             self.new_open = false;
         }
     }
-}
-
-/// Tab `number` of `row`, counted from 1 (⌥1–⌥9).
-fn numbered_tab(row: &[Tab], number: usize) -> Option<Tab> {
-    row.get(number.checked_sub(1)?).copied()
 }
 
 /// The Ghostty settings for a gap of `padding` points around a terminal's text.
@@ -467,16 +460,6 @@ impl TerminalPanel {
     ) {
         self.tabs.entry(project).or_default().selected = Some(tab);
         self.tab_changed(window, cx);
-    }
-
-    /// ⌥1–⌥9: selects tab `number` of the selected project's row.
-    fn select_number(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(project) = self.selected_project(cx) else {
-            return;
-        };
-        if let Some(tab) = numbered_tab(&self.project_row(project), number) {
-            self.select_tab(project, tab, window, cx);
-        }
     }
 
     /// ⇧⌘[ ⇧⌘]: selects the tab before or after the shown one in the selected project's row.
@@ -1264,9 +1247,6 @@ impl Render for TerminalPanel {
             .size_full()
             .key_context(TERMINAL_VIEW_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, a: &SelectSession, window, cx| {
-                this.select_number(a.number, window, cx)
-            }))
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
                 this.step_session(false, window, cx)
             }))
@@ -1298,8 +1278,8 @@ fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, us
 #[cfg(test)]
 mod tests {
     use super::{
-        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, numbered_tab,
-        padding_config, project_error, row,
+        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, padding_config,
+        project_error, row,
     };
     use crate::projects::model::ProjectId;
 
@@ -1417,11 +1397,9 @@ mod tests {
     }
 
     #[test]
-    fn alt_numbers_and_steps_go_through_the_row_and_round_at_its_ends() {
+    fn steps_go_through_the_row_and_round_at_its_ends() {
         let s = |n| Tab::Session(TerminalSessionId(n));
         let r = [s(1), s(2), Tab::New];
-        let numbers = [1, 3, 4, 0].map(|n| numbered_tab(&r, n));
-        assert_eq!(numbers, [Some(s(1)), Some(Tab::New), None, None]);
         assert_eq!(neighbor_tab(&r, s(1), true), Some(s(2)));
         assert_eq!(neighbor_tab(&r, Tab::New, true), Some(s(1)));
         assert_eq!(neighbor_tab(&r, s(1), false), Some(Tab::New));

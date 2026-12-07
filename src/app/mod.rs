@@ -106,20 +106,6 @@ pub struct RenameSession {
     pub id: crate::terminal::panel::TerminalSessionId,
 }
 
-/// Terminal view: select tab `number` of the selected project's row, counted from 1 (⌥1–⌥9).
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = rad, no_json)]
-pub struct SelectSession {
-    pub number: usize,
-}
-
-/// Browse: select editor tab `number`, counted from 1 (⌥1–⌥9).
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = rad, no_json)]
-pub struct SelectTab {
-    pub number: usize,
-}
-
 /// Right-click menus of files and projects: shows `path` in Finder.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = rad, no_json)]
@@ -279,24 +265,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd--", ZoomOutPicture, Some(PICTURE_CONTEXT)),
         KeyBinding::new("cmd-0", FitPicture, Some(PICTURE_CONTEXT)),
     ]);
-    let numbers = [
-        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
-    ];
-    bindings.extend(numbers.into_iter().zip(1..).map(|(key, number)| {
-        KeyBinding::new(key, SelectSession { number }, Some(TERMINAL_VIEW_CONTEXT))
-    }));
-    // Browse's editor tabs: ⌥1–⌥9; in the code editor too, but not in a search field, where some
-    // keyboard layouts type [ ] { } | with them. The code editor's binding comes after the search
-    // field's, so it wins there.
-    let search_field = Some("RadBrowse > Input");
-    let code_editor = Some("RadBrowse > Input && mode == editor");
-    for (key, number) in numbers.into_iter().zip(1..) {
-        bindings.extend([
-            KeyBinding::new(key, SelectTab { number }, Some(BROWSE_CONTEXT)),
-            KeyBinding::new(key, NoAction, search_field),
-            KeyBinding::new(key, SelectTab { number }, code_editor),
-        ]);
-    }
     bindings
 }
 
@@ -772,33 +740,24 @@ mod tests {
         assert!(does("cmd-t", &terminal, &NewSession));
         assert!(does("cmd-t", &terminal_view, &NewSession));
         assert!(does("cmd-t", &review, &ToggleTree));
-        // ⌥1–⌥9: a tab of the row in the Terminal view, an editor tab in Browse.
+        // ⌥1–⌥9 are no shortcuts: some keyboard layouts type [ ] { } | with ⌥ and a digit, in the
+        // editor, a search field and the terminal program alike.
         let browse_view = ["Root", WINDOW_CONTEXT, BROWSE_CONTEXT];
-        let numbers = [
-            "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
-        ];
-        for (key, number) in numbers.into_iter().zip(1..) {
-            for names in [&terminal[..], &terminal_view[..]] {
-                assert!(
-                    does(key, names, &SelectSession { number }),
-                    "{key} in {names:?}"
-                );
+        for key in [
+            "alt-0", "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8",
+            "alt-9",
+        ] {
+            for names in [
+                &terminal[..],
+                &terminal_view[..],
+                &editor[..],
+                &browse_view[..],
+                &search_field[..],
+                &review[..],
+            ] {
+                assert!(found(key, names).is_none(), "{key} in {names:?}");
             }
-            for names in [&editor[..], &browse_view[..]] {
-                assert!(
-                    does(key, names, &SelectTab { number }),
-                    "{key} in {names:?}"
-                );
-            }
-            assert!(found(key, &review).is_none(), "{key} is not for Review");
-            // Some keyboard layouts type [ ] { } | with ⌥ and a digit.
-            assert!(
-                found(key, &search_field).is_none(),
-                "{key} must type in a search field"
-            );
         }
-        assert!(found("alt-0", &terminal).is_none());
-        assert!(found("alt-0", &editor).is_none());
         // ⇧⌘[ ⇧⌘]: the tab before and after, and the session before and after. RAD does not take
         // ⌘⌥← ⌘⌥→, nor ⌘↑ ⌘↓: the editor and the terminal program keep them.
         let not_rads = ["alt-cmd-left", "alt-cmd-right", "cmd-up", "cmd-down"];

@@ -1489,6 +1489,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - RAD's fork of gpui-libghostty got `TerminalOptions::extra_config` (commit 12df025 on `rad-open-url`): Ghostty settings written after the colors, kept by theme updates. `Cargo.toml` pins that commit.
 - Tests: `terminal_padding_is_8_unless_the_file_says_otherwise`, `the_padding_goes_to_both_sides_of_the_terminal`, and in the fork `extra_config_follows_the_theme`, `theme_updates_keep_the_extra_config` and `terminal_options_have_no_extra_config_by_default`. Manual check #205 is not run yet.
 
+## No ⌥1–⌥9 shortcuts (2026-12-07)
+
+- The owner asked to remove ⌥1–⌥9 as shortcuts. They selected Terminal's tabs and Browse's editor tabs; on some keyboard layouts ⌥ and a digit type [ ] { } or |. Now the editor, a field or the terminal program gets them. ⇧⌘[ ⇧⌘] still step through the tabs.
+- Gone: the actions `SelectSession` and `SelectTab`, and their bindings.
+- Test: `each_shortcut_reaches_its_action` checks that ⌥0–⌥9 are bound nowhere. Manual check #206 is not run yet.
+- The website still lists ⌥1–⌥9 (two lines in `site/index.html`); update them with the next release.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

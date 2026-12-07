@@ -37,8 +37,8 @@ use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
     NextTab, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousTab, ReimportProject,
-    RestartLanguageServer, RunInTerminal, SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode,
-    ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
+    RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline,
+    TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -839,7 +839,7 @@ impl BrowseView {
         }
     }
 
-    /// Shows tab `ix` of `project` (a click on the tab, ⌥1–⌥9).
+    /// Shows tab `ix` of `project` (a click on the tab).
     fn activate_tab(
         &mut self,
         project: ProjectId,
@@ -888,18 +888,6 @@ impl BrowseView {
         match shown {
             Some(ix) => self.keep_tab(project, ix, cx),
             None => self.open_location(project, uri, None, window, cx),
-        }
-    }
-
-    /// ⌥1–⌥9: shows tab `number` of the selected project, counted from 1.
-    fn select_numbered_tab(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.selected(cx) else { return };
-        if let Some(ix) = self
-            .projects
-            .get(&id)
-            .and_then(|p| numbered_tab(number, p.tabs.len()))
-        {
-            self.activate_tab(id, ix, window, cx);
         }
     }
 
@@ -1911,11 +1899,6 @@ fn data_url_picture(url: &str) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
-/// Tab `number` (⌥1–⌥9), counted from 1, if that many tabs are open.
-fn numbered_tab(number: usize, count: usize) -> Option<usize> {
-    number.checked_sub(1).filter(|ix| *ix < count)
-}
-
 /// Where a file opens among the tabs.
 #[derive(Debug, PartialEq, Eq)]
 enum TabPlace {
@@ -2480,7 +2463,7 @@ impl BrowseView {
             .map(Path::to_path_buf);
         let disk_changed = tab.dirty && entry.is_some_and(|e| e.revision != tab.shown_revision);
         // A picture or a message stands in for the editor, so it takes the editor's focus: Browse's
-        // keys keep working, and ⌥1–⌥9 can leave the tab.
+        // keys keep working, and ⇧⌘[ ⇧⌘] can leave the tab.
         let focus = tab.editor.read(cx).focus_handle(cx);
         let lossy = matches!(entry.map(|e| &e.content), Some(Content::LossyText { .. }));
         let picture = match (&tab.uri, entry) {
@@ -3557,9 +3540,6 @@ impl Render for BrowseView {
                 cx.listener(|this, _: &ToggleEditMode, window, cx| this.toggle_edit(window, cx)),
             )
             .on_action(cx.listener(|this, _: &SaveFile, window, cx| this.save_active(window, cx)))
-            .on_action(cx.listener(|this, a: &SelectTab, window, cx| {
-                this.select_numbered_tab(a.number, window, cx)
-            }))
             .on_action(
                 cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)),
             )
@@ -3590,9 +3570,8 @@ mod tests {
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
         RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, is_definition_click,
-        language_label, leads_to_definition, nav_reply_action, numbered_tab, released_uris,
-        result_row_height, reveals_text, saved_active, tab_place, touch_recent, tree_file,
-        tree_row_icons,
+        language_label, leads_to_definition, nav_reply_action, released_uris, result_row_height,
+        reveals_text, saved_active, tab_place, touch_recent, tree_file, tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
@@ -3695,14 +3674,6 @@ mod tests {
         }
         assert_eq!(recent.len(), RECENT_FILES);
         assert_eq!(recent[0], PathBuf::from(format!("{}.rs", RECENT_FILES + 4)));
-    }
-
-    #[test]
-    fn a_tab_key_picks_the_tab_of_its_number() {
-        assert_eq!(numbered_tab(1, 3), Some(0));
-        assert_eq!(numbered_tab(3, 3), Some(2));
-        assert_eq!(numbered_tab(4, 3), None);
-        assert_eq!(numbered_tab(0, 3), None);
     }
 
     #[test]
