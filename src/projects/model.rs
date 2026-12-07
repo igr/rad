@@ -263,6 +263,9 @@ pub struct SavedDocument {
     pub cursor_offset: usize,
     #[serde(default)]
     pub scroll_y: f64,
+    /// The preview tab of Browse; a single click in the tree replaces its file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
 }
 
 /// Every project, the groups, the windows and the per-project state that all windows share.
@@ -1123,5 +1126,35 @@ mod tests {
             vec![b]
         );
         assert_eq!(s.open_projects(7).count(), 0);
+    }
+
+    #[test]
+    fn a_saved_preview_tab_keeps_its_flag() {
+        let doc = SavedDocument {
+            uri: "file:///p/a.rs".into(),
+            cursor_offset: 0,
+            scroll_y: 0.0,
+            preview: true,
+        };
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(json.contains("\"preview\":true"), "{json}");
+        assert_eq!(serde_json::from_str::<SavedDocument>(&json).unwrap(), doc);
+    }
+
+    #[test]
+    fn a_kept_tab_is_saved_without_the_flag() {
+        let doc = SavedDocument {
+            uri: "file:///p/a.rs".into(),
+            cursor_offset: 0,
+            scroll_y: 0.0,
+            preview: false,
+        };
+        assert!(!serde_json::to_string(&doc).unwrap().contains("preview"));
+    }
+
+    #[test]
+    fn an_old_saved_tab_reads_as_kept() {
+        let doc: SavedDocument = serde_json::from_str(r#"{"uri":"file:///p/a.rs"}"#).unwrap();
+        assert!(!doc.preview);
     }
 }

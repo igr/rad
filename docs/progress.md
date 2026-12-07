@@ -1399,6 +1399,23 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `git_housekeeping_alone_is_no_change`, `refs_the_index_and_files_still_count_next_to_housekeeping`, `a_linked_worktree_drops_the_shared_objects_and_its_own_reflog`, `an_overflow_is_never_dropped`.
 - Manual check #185 is not run yet.
 
+## Preview tabs and Open with Default App (2026-12-07)
+
+- The owner asked for two changes in Browse. A binary file gets a button to open it in its default app, with the wording used before. A single click in the tree opens a file in one preview tab with an italic name, and the next single click uses the same tab. A double click, or editing, keeps the tab, and its name is then not italic.
+- A binary file and a file too large to show have a button "Open with Default App" under the message, the name of the tree's right-click item. Only a file on disk has it: a Git version from Review and a library source do not.
+- A single click on a file in the tree shows it in the project's preview tab. With no preview tab, the click adds one at the end; a preview tab that is used again keeps its place. A file that has a tab already only shows that tab.
+- A double click on the file in the tree, a double click on its tab, and ⌘E keep the tab. A double click comes as a single click first, so the file goes into the preview tab and then stays there.
+- Go to File, the search results, Go to Definition, Find References, Back and Forward, Open in Browse from Review and file links in the Terminal open tabs that stay.
+- Each project has at most one preview tab. `projects.json` saves `"preview": true` on its document; the other documents do not have the key.
+- Tests: `binary_and_too_large_files_offer_their_default_app`, `a_file_with_a_tab_shows_that_tab`, `a_single_click_reuses_the_preview_tab`, `a_single_click_without_a_preview_tab_adds_one`, `other_ways_to_open_never_take_the_preview_tab`, `a_saved_preview_tab_keeps_its_flag`, `a_kept_tab_is_saved_without_the_flag`, `an_old_saved_tab_reads_as_kept`.
+- Manual checks #186 and #187 are not run yet.
+
+## Edit mode shows a bold name (2026-12-07)
+
+- The owner asked to replace the green tab of edit mode (⌘E) with a bold name.
+- A tab in edit mode now has its name in bold, on the tab's usual background. The dot for unsaved changes and the close button have their usual colors. A preview tab has an italic name; ⌘E keeps it, so a name is never bold and italic at once.
+- No unit test: the change is only the look of the tab. Manual check #188 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

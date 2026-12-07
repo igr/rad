@@ -80,6 +80,9 @@ struct Tab {
     editing: bool,
     /// The text is not the file's text: it has unsaved changes. Only in edit mode.
     dirty: bool,
+    /// The preview tab (its name in italic): a single click in the tree shows its file here, and
+    /// the next one replaces it. At most one per project.
+    preview: bool,
     /// The recipes of a justfile, for its ▶ strip; empty for other files.
     recipes: Vec<justfile::Recipe>,
     run_marks: RunMarks,
@@ -457,12 +460,17 @@ impl BrowseView {
                     id,
                     uri,
                     Some(Reveal::Bytes(doc.cursor_offset..doc.cursor_offset)),
+                    false,
                     window,
                     cx,
                 );
-                if let Some(p) = self.projects.get_mut(&id)
-                    && let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix))
-                {
+                let Some(p) = self.projects.get_mut(&id) else {
+                    continue;
+                };
+                // At most one preview tab, also when projects.json has more.
+                let preview = doc.preview && !p.tabs.iter().any(|t| t.preview);
+                if let Some(tab) = p.active.and_then(|ix| p.tabs.get_mut(ix)) {
+                    tab.preview |= preview;
                     // A document another tab already loaded shows at once.
                     if tab.pending.is_none() {
                         let y = doc.scroll_y;
@@ -521,6 +529,7 @@ impl BrowseView {
                             uri,
                             cursor_offset,
                             scroll_y: t.pending_scroll.unwrap_or(0.0),
+                            preview: t.preview,
                         });
                     }
                     let editor = t.editor.read(cx);
@@ -528,6 +537,7 @@ impl BrowseView {
                         uri,
                         cursor_offset: editor.cursor(),
                         scroll_y: editor.scroll_y_f64(),
+                        preview: t.preview,
                     })
                 })
                 .collect();
@@ -592,6 +602,30 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_location_as(project, uri, reveal, false, window, cx);
+    }
+
+    /// A single click on a file in the tree: shows it in the preview tab.
+    fn open_preview(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_location_as(project, uri, None, true, window, cx);
+    }
+
+    /// `open_location`; with `preview` the file goes into the preview tab.
+    fn open_location_as(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        reveal: Option<Reveal>,
+        preview: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.session.read(cx).selected_project(cx) != Some(project) {
             self.session
                 .update(cx, |s, cx| s.select_project(project, cx));
@@ -602,7 +636,7 @@ impl BrowseView {
         {
             p.history.push(current);
         }
-        self.open_tab(project, uri, reveal, window, cx);
+        self.open_tab(project, uri, reveal, preview, window, cx);
         self.focus_main(window, cx);
         self.save_ui(cx);
     }
@@ -612,6 +646,7 @@ impl BrowseView {
         project: ProjectId,
         uri: DocUri,
         reveal: Option<Reveal>,
+        preview: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -624,46 +659,20 @@ impl BrowseView {
         {
             p.tree.reveal(path);
         }
-        let ix = match p.tabs.iter().position(|t| t.uri == uri) {
-            Some(ix) => ix,
-            None => {
-                let language = uri.language();
-                let editor = cx.new(|cx| {
-                    EditorState::new(window, cx)
-                        .language(language)
-                        .line_number(true)
-                        .searchable(true)
-                        .soft_wrap(false)
-                });
-                editor.update(cx, |e, cx| e.set_readonly(true, cx));
-                let sub = cx.subscribe_in(&editor, window, |this, editor, ev, window, cx| {
-                    match ev {
-                        InputEvent::Change => this.text_changed(editor, cx),
-                        // Unsaved text lasts only while the editor has focus. It loses focus also
-                        // when another tab, view or app comes to the front.
-                        InputEvent::Blur => {
-                            this.save_tab(editor, window, cx);
-                        }
-                        _ => {}
-                    }
-                    cx.notify()
-                });
-                let observe = matches!(&uri, DocUri::File(path) if justfile::is_justfile(path))
-                    .then(|| cx.observe(&editor, |_, _, cx| cx.notify()));
-                p.tabs.push(Tab {
-                    uri: uri.clone(),
-                    editor,
-                    shown_revision: 0,
-                    pending: None,
-                    pending_scroll: None,
-                    source: !matches!(&uri, DocUri::File(path) if document::is_svg(path)),
-                    editing: false,
-                    dirty: false,
-                    recipes: Vec::new(),
-                    run_marks: Rc::default(),
-                    _sub: sub,
-                    _observe: observe,
-                });
+        let place = {
+            let tabs: Vec<(&DocUri, bool)> = p.tabs.iter().map(|t| (&t.uri, t.preview)).collect();
+            tab_place(&tabs, &uri, preview)
+        };
+        let mut replaced = None;
+        let ix = match place {
+            TabPlace::Shown(ix) => ix,
+            TabPlace::Preview(ix) => {
+                let old = std::mem::replace(&mut p.tabs[ix], new_tab(&uri, true, window, cx));
+                replaced = Some(old.uri);
+                ix
+            }
+            TabPlace::New => {
+                p.tabs.push(new_tab(&uri, preview, window, cx));
                 p.tabs.len() - 1
             }
         };
@@ -686,6 +695,9 @@ impl BrowseView {
             self.load_doc(uri.clone(), window, cx);
         } else {
             self.sync_tabs(&uri, window, cx);
+        }
+        if let Some(old) = replaced {
+            self.release_doc(&old, cx);
         }
         self.load_tree_dirs(cx);
         cx.notify();
@@ -837,6 +849,38 @@ impl BrowseView {
         cx.notify();
     }
 
+    /// Tab `ix` of `project` stops being the preview tab (a double click on it).
+    fn keep_tab(&mut self, project: ProjectId, ix: usize, cx: &mut Context<Self>) {
+        if let Some(tab) = self
+            .projects
+            .get_mut(&project)
+            .and_then(|p| p.tabs.get_mut(ix))
+            && tab.preview
+        {
+            tab.preview = false;
+            self.save_ui(cx);
+            cx.notify();
+        }
+    }
+
+    /// A double click on a file in the tree: its tab stays.
+    fn keep_file(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self
+            .projects
+            .get(&project)
+            .and_then(|p| p.tabs.iter().position(|t| t.uri == uri));
+        match shown {
+            Some(ix) => self.keep_tab(project, ix, cx),
+            None => self.open_location(project, uri, None, window, cx),
+        }
+    }
+
     /// ⌥1–⌥9: shows tab `number` of the selected project, counted from 1.
     fn select_numbered_tab(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
@@ -902,10 +946,12 @@ impl BrowseView {
         }
         if let Some(tab) = tab_of(&mut self.projects, &editor) {
             tab.editing = true;
+            tab.preview = false;
             // An SVG picture or a Markdown preview shows the text.
             tab.source = true;
         }
         editor.update(cx, |e, cx| e.focus(window, cx));
+        self.save_ui(cx);
         cx.notify();
     }
 
@@ -1039,19 +1085,24 @@ impl BrowseView {
             }
             other => other,
         };
+        self.release_doc(&tab.uri, cx);
+        self.save_ui(cx);
+        cx.notify();
+    }
+
+    /// Forgets the document of `uri` once no tab shows it.
+    fn release_doc(&mut self, uri: &DocUri, cx: &mut Context<Self>) {
         let still_open = self
             .projects
             .values()
-            .any(|p| p.tabs.iter().any(|t| t.uri == tab.uri));
+            .any(|p| p.tabs.iter().any(|t| &t.uri == uri));
         if !still_open {
-            self.docs.remove(&tab.uri);
-            self.loading.remove(&tab.uri);
+            self.docs.remove(uri);
+            self.loading.remove(uri);
             let viewer = cx.entity_id();
             self.language
-                .update(cx, |l, cx| l.document_closed(&tab.uri, viewer, cx));
+                .update(cx, |l, cx| l.document_closed(uri, viewer, cx));
         }
-        self.save_ui(cx);
-        cx.notify();
     }
 
     /// Goes back or forward: `step` is `History::back` or `History::forward`.
@@ -1087,6 +1138,7 @@ impl BrowseView {
             project,
             entry.uri.clone(),
             Some(Reveal::Bytes(entry.selection)),
+            false,
             window,
             cx,
         );
@@ -1881,6 +1933,71 @@ fn numbered_tab(number: usize, count: usize) -> Option<usize> {
     number.checked_sub(1).filter(|ix| *ix < count)
 }
 
+/// Where a file opens among the tabs.
+#[derive(Debug, PartialEq, Eq)]
+enum TabPlace {
+    /// The tab that already shows the file.
+    Shown(usize),
+    /// The preview tab, which the file replaces.
+    Preview(usize),
+    /// A new tab at the end.
+    New,
+}
+
+/// Where `uri` opens among `tabs` (each tab's file and preview flag, in order). With `preview`
+/// (a single click in the tree) it replaces the file of the preview tab.
+fn tab_place(tabs: &[(&DocUri, bool)], uri: &DocUri, preview: bool) -> TabPlace {
+    if let Some(ix) = tabs.iter().position(|(u, _)| *u == uri) {
+        return TabPlace::Shown(ix);
+    }
+    match tabs.iter().position(|(_, p)| *p) {
+        Some(ix) if preview => TabPlace::Preview(ix),
+        _ => TabPlace::New,
+    }
+}
+
+/// A tab for `uri`, read-only, with an empty editor until its text is loaded.
+fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<BrowseView>) -> Tab {
+    let language = uri.language();
+    let editor = cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language(language)
+            .line_number(true)
+            .searchable(true)
+            .soft_wrap(false)
+    });
+    editor.update(cx, |e, cx| e.set_readonly(true, cx));
+    let sub = cx.subscribe_in(&editor, window, |this, editor, ev, window, cx| {
+        match ev {
+            InputEvent::Change => this.text_changed(editor, cx),
+            // Unsaved text lasts only while the editor has focus. It loses focus also when another
+            // tab, view or app comes to the front.
+            InputEvent::Blur => {
+                this.save_tab(editor, window, cx);
+            }
+            _ => {}
+        }
+        cx.notify()
+    });
+    let observe = matches!(uri, DocUri::File(path) if justfile::is_justfile(path))
+        .then(|| cx.observe(&editor, |_, _, cx| cx.notify()));
+    Tab {
+        uri: uri.clone(),
+        editor,
+        shown_revision: 0,
+        pending: None,
+        pending_scroll: None,
+        source: !matches!(uri, DocUri::File(path) if document::is_svg(path)),
+        editing: false,
+        dirty: false,
+        preview,
+        recipes: Vec::new(),
+        run_marks: Rc::default(),
+        _sub: sub,
+        _observe: observe,
+    }
+}
+
 /// Whether opening at `reveal` points into the text (a search match, a line, a definition), so an
 /// SVG opens as its source. Back and Forward bring an empty selection, which does not.
 fn reveals_text(reveal: &Reveal) -> bool {
@@ -2054,7 +2171,7 @@ impl BrowseView {
                                 .into_any_element(),
                         })
                         .when(row.note.is_none(), |d| {
-                            d.on_click(move |_, window, cx| {
+                            d.on_click(move |ev: &ClickEvent, window, cx| {
                                 let path = path.clone();
                                 let _ = view.update(cx, |this, cx| {
                                     let Some(id) = this.selected(cx) else { return };
@@ -2066,14 +2183,10 @@ impl BrowseView {
                                         this.load_tree_dirs(cx);
                                         this.save_ui(cx);
                                         cx.notify();
+                                    } else if ev.click_count() == 1 {
+                                        this.open_preview(id, DocUri::File(path), window, cx);
                                     } else {
-                                        this.open_location(
-                                            id,
-                                            DocUri::File(path),
-                                            None,
-                                            window,
-                                            cx,
-                                        );
+                                        this.keep_file(id, DocUri::File(path), window, cx);
                                     }
                                 });
                             })
@@ -2262,17 +2375,8 @@ impl BrowseView {
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().tab_bar);
-        // A tab in edit mode has the green of a branch badge; paler while another tab shows.
-        let colors = crate::config::colors(cx);
         for (ix, tab) in p.tabs.iter().enumerate() {
             let active = p.active == Some(ix);
-            let editing = tab.editing;
-            let green = if active {
-                colors.branch_badge
-            } else {
-                colors.branch_badge.opacity(0.6)
-            };
-            let on_green = colors.branch_badge_foreground;
             let missing = matches!(
                 self.docs.get(&tab.uri).map(|d| &d.content),
                 Some(Content::Missing)
@@ -2295,32 +2399,33 @@ impl BrowseView {
                     .border_r_1()
                     .border_color(cx.theme().border)
                     .when(active, |d| d.bg(cx.theme().tab_active))
-                    .when(editing, |d| d.bg(green))
                     .cursor_pointer()
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                             .build(window, cx)
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.activate_tab(id, ix, window, cx);
+                        if ev.click_count() >= 2 {
+                            this.keep_tab(id, ix, cx);
+                        }
                     }))
                     .child(
                         Label::new(title)
                             .text_sm()
+                            // Edit mode (⌘E).
+                            .when(tab.editing, |l| l.font_bold())
+                            .when(tab.preview, |l| l.italic())
                             .when(missing, |l| l.line_through())
-                            .when(!active, |l| l.text_color(cx.theme().muted_foreground))
-                            .when(editing, |l| l.text_color(on_green)),
+                            .when(!active, |l| l.text_color(cx.theme().muted_foreground)),
                     )
                     // Unsaved changes.
-                    .when(tab.dirty, |d| {
-                        d.child(Label::new("●").text_xs().text_color(on_green))
-                    })
+                    .when(tab.dirty, |d| d.child(Label::new("●").text_xs()))
                     .child(
                         Button::new(("close-tab", ix))
                             .xsmall()
                             .ghost()
                             .icon(IconName::Close)
-                            .when(editing, |b| b.text_color(on_green))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 // The tab under the button must not take the click too: it
                                 // would select the closed tab's place.
@@ -2397,6 +2502,9 @@ impl BrowseView {
         let message = entry
             .and_then(|e| e.content.describe())
             .filter(|_| !tab.dirty);
+        let default_app = entry
+            .and_then(|e| document::default_app_path(&tab.uri, &e.content))
+            .map(Path::to_path_buf);
         let disk_changed = tab.dirty && entry.is_some_and(|e| e.revision != tab.shown_revision);
         // A picture or a message stands in for the editor, so it takes the editor's focus: Browse's
         // keys keep working, and ⌥1–⌥9 can leave the tab.
@@ -2564,7 +2672,21 @@ impl BrowseView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .child(Label::new(m).text_color(cx.theme().muted_foreground)),
+                    .gap_2()
+                    .child(Label::new(m).text_color(cx.theme().muted_foreground))
+                    .when_some(default_app, |el, path| {
+                        el.child(
+                            Button::new("open-default-app")
+                                .small()
+                                .label("Open with Default App")
+                                .on_click(move |_, window, cx| {
+                                    window.dispatch_action(
+                                        Box::new(OpenWithDefaultApp { path: path.clone() }),
+                                        cx,
+                                    )
+                                }),
+                        )
+                    }),
             ),
             None => {
                 let editing = tab.editing;
@@ -3401,9 +3523,10 @@ mod tests {
     use super::tree::{Entry, FileTree, Row};
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
-        RowIcon, caret_on_target, checker_squares, copy_reference, data_url_picture,
+        RowIcon, TabPlace, caret_on_target, checker_squares, copy_reference, data_url_picture,
         is_definition_click, language_label, leads_to_definition, nav_reply_action, numbered_tab,
-        released_uris, result_row_height, reveals_text, saved_active, touch_recent, tree_row_icons,
+        released_uris, result_row_height, reveals_text, saved_active, tab_place, touch_recent,
+        tree_row_icons,
     };
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
@@ -3514,6 +3637,48 @@ mod tests {
         assert_eq!(numbered_tab(3, 3), Some(2));
         assert_eq!(numbered_tab(4, 3), None);
         assert_eq!(numbered_tab(0, 3), None);
+    }
+
+    #[test]
+    fn a_file_with_a_tab_shows_that_tab() {
+        let (a, b) = (DocUri::File("/p/a".into()), DocUri::File("/p/b".into()));
+        let tabs = [(&a, false), (&b, true)];
+        assert_eq!(tab_place(&tabs, &b, true), TabPlace::Shown(1));
+        assert_eq!(tab_place(&tabs, &a, true), TabPlace::Shown(0));
+        assert_eq!(tab_place(&tabs, &b, false), TabPlace::Shown(1));
+    }
+
+    #[test]
+    fn a_single_click_reuses_the_preview_tab() {
+        let (a, b, c) = (
+            DocUri::File("/p/a".into()),
+            DocUri::File("/p/b".into()),
+            DocUri::File("/p/c".into()),
+        );
+        assert_eq!(
+            tab_place(&[(&a, false), (&b, true)], &c, true),
+            TabPlace::Preview(1)
+        );
+    }
+
+    #[test]
+    fn a_single_click_without_a_preview_tab_adds_one() {
+        let (a, c) = (DocUri::File("/p/a".into()), DocUri::File("/p/c".into()));
+        assert_eq!(tab_place(&[(&a, false)], &c, true), TabPlace::New);
+        assert_eq!(tab_place(&[], &c, true), TabPlace::New);
+    }
+
+    #[test]
+    fn other_ways_to_open_never_take_the_preview_tab() {
+        let (a, b, c) = (
+            DocUri::File("/p/a".into()),
+            DocUri::File("/p/b".into()),
+            DocUri::File("/p/c".into()),
+        );
+        assert_eq!(
+            tab_place(&[(&a, false), (&b, true)], &c, false),
+            TabPlace::New
+        );
     }
 
     #[test]

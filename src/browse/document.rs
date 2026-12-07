@@ -277,6 +277,14 @@ impl Content {
     }
 }
 
+/// The file to open in its default app: a file on disk that Browse cannot show as text.
+pub fn default_app_path<'a>(uri: &'a DocUri, content: &Content) -> Option<&'a Path> {
+    match (uri, content) {
+        (DocUri::File(path), Content::Binary { .. } | Content::TooLarge { .. }) => Some(path),
+        _ => None,
+    }
+}
+
 /// Whether new content differs from what a document holds.
 pub fn content_changed(old: &Content, new: &Content) -> bool {
     match (old, new) {
@@ -786,5 +794,25 @@ mod tests {
             read_file(&dir.path().join("nope")),
             Content::Missing
         ));
+    }
+
+    #[test]
+    fn binary_and_too_large_files_offer_their_default_app() {
+        let file = DocUri::File("/p/app.bin".into());
+        assert_eq!(
+            default_app_path(&file, &Content::Binary { size: 3 }),
+            Some(Path::new("/p/app.bin"))
+        );
+        assert_eq!(
+            default_app_path(&file, &Content::TooLarge { size: 9 }),
+            Some(Path::new("/p/app.bin"))
+        );
+        assert_eq!(default_app_path(&file, &Content::Text("a".into())), None);
+        assert_eq!(default_app_path(&file, &Content::Missing), None);
+        let not_a_file = DocUri::Virtual("jdt://contents/a.class".into());
+        assert_eq!(
+            default_app_path(&not_a_file, &Content::Binary { size: 3 }),
+            None
+        );
     }
 }
