@@ -607,8 +607,8 @@ impl TerminalPanel {
         }
     }
 
-    /// Starts an exited session again with the same command, in its tab's place. When the start
-    /// fails, the ended session stays.
+    /// Starts an exited session again with the same command and name, in its tab's place. When
+    /// the start fails, the ended session stays.
     pub fn restart(&mut self, id: TerminalSessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
             return;
@@ -616,8 +616,10 @@ impl TerminalPanel {
         let project = self.sessions[ix].project_id;
         let command = self.sessions[ix].command.clone();
         match self.spawn_session(project, command, window, cx) {
-            Ok(session) => {
+            Ok(mut session) => {
                 let new_id = session.id;
+                // A renamed session keeps its name.
+                session.title = std::mem::take(&mut self.sessions[ix].title);
                 // The ended session drops here.
                 self.sessions[ix] = session;
                 self.tabs.entry(project).or_default().started(new_id, false);
@@ -648,7 +650,7 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Gives session `id` a new name. It lasts while the session runs.
+    /// Gives session `id` a new name. It lasts while RAD runs, also after Start Again.
     pub fn rename(&mut self, id: TerminalSessionId, name: String, cx: &mut Context<Self>) {
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
             s.title = name;

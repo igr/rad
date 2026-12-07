@@ -1478,6 +1478,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner chose this from the open points of the terminal tabs review. Browse's and Terminal's tab rows now scroll to a tab when it becomes the selected one: a new tab, a click, ⌥1–⌥9, ⇧⌘[ ⇧⌘]. Otherwise the row stays where it was scrolled by hand. In Terminal, + now stays at the row's right end when the tabs do not fit.
 - Test: `a_tab_row_scrolls_once_each_time_another_tab_shows`. Manual check #204 is not run yet.
 
+## Start Again keeps a renamed session's name (2026-12-07)
+
+- The owner chose this from the open points of the terminal tabs review. Start Again already kept the tab in its place; now it also keeps the name given with Rename. The number is new, as before.
+- No automated test: the change is in the code that starts terminals, which tests cannot run. Manual check #202 now renames the session before Start Again.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
