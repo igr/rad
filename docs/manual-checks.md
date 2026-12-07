@@ -660,6 +660,14 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 | --- | --- | --- | --- |
 | 192 | In Review, in the light and the dark theme, look at the bottom row. Then make the window narrower, step by step, until all buttons show only their icons | A thin vertical line is between Update and New Branch…, the same line as after Locate in Browse's bar. In a narrower window the buttons give up their labels in the usual order (Refresh first, Push last), and no button is cut off or pushed out of the row | Not run |
 
+## Back and Forward removed (added 2026-12-07)
+
+Browse no longer has Back and Forward. Their steps in #18, #56, #74, #76, #101, #113, #117, #119, #167 and #181 no longer apply.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 193 | In Browse, open a file and use Go to Definition to open another file. Look at the line above the editor and open the Navigate menu. In the read-only file press ⌘[ and ⌘]. Then press ⌘E, select two lines, and press ⌘] and ⌘[ | The line above the editor has no ← and → arrows. Navigate has no Back and Forward. In the read-only file ⌘[ and ⌘] do nothing: no other file opens. In edit mode ⌘] indents the two lines and ⌘[ outdents them | Not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

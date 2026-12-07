@@ -39,8 +39,6 @@ actions!(
         Minimize,
         Zoom,
         CloseTab,
-        GoBack,
-        GoForward,
         QuickOpen,
         LocateInTree,
         FindInFile,
@@ -239,8 +237,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-g", FindNext, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-g", FindPrevious, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("cmd-[", GoBack, Some(BROWSE_CONTEXT)),
-        KeyBinding::new("cmd-]", GoForward, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-b", GoToDefinition, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-u", FindReferences, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-o", ToggleOutline, Some(BROWSE_CONTEXT)),
@@ -249,8 +245,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-e", ToggleEditMode, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-s", SaveFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, browse_input),
-        KeyBinding::new("cmd-[", GoBack, browse_input),
-        KeyBinding::new("cmd-]", GoForward, browse_input),
         // ⇧⌘[ ⇧⌘]: the editor tab before and after.
         KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
@@ -426,9 +420,6 @@ fn navigate_menu() -> Menu {
         MenuItem::action("Go to Definition", GoToDefinition),
         MenuItem::action("Find References", FindReferences),
         MenuItem::action("Open in Browse", OpenInBrowse),
-        MenuItem::separator(),
-        MenuItem::action("Back", GoBack),
-        MenuItem::action("Forward", GoForward),
         MenuItem::separator(),
         MenuItem::action("Previous Tab", PreviousTab),
         MenuItem::action("Next Tab", NextTab),
@@ -631,9 +622,6 @@ mod tests {
                 "Go to Definition (rad::GoToDefinition)",
                 "Find References (rad::FindReferences)",
                 "Open in Browse (rad::OpenInBrowse)",
-                "-",
-                "Back (rad::GoBack)",
-                "Forward (rad::GoForward)",
                 "-",
                 "Previous Tab (rad::PreviousTab)",
                 "Next Tab (rad::NextTab)",
@@ -852,14 +840,12 @@ mod tests {
         // ⌘Enter in the commit message goes to the message field, which commits.
         let message = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, "Input"];
         assert!(found("cmd-enter", &message).is_none());
-        let browse: [(&'static str, &dyn Action); 13] = [
+        let browse: [(&'static str, &dyn Action); 11] = [
             ("alt-cmd-c", &CopyReference),
             ("cmd-e", &ToggleEditMode),
             ("cmd-s", &SaveFile),
             ("cmd-k", &QuickOpen),
             ("cmd-shift-f", &FindInProject),
-            ("cmd-[", &GoBack),
-            ("cmd-]", &GoForward),
             ("cmd-b", &GoToDefinition),
             ("cmd-u", &FindReferences),
             ("cmd-o", &ToggleOutline),
@@ -874,6 +860,11 @@ mod tests {
                 found(key, &terminal).is_none(),
                 "{key} reaches the terminal"
             );
+        }
+        // Browse has no Back and Forward: ⌘[ and ⌘] are the editor's own Outdent and Indent.
+        for key in ["cmd-[", "cmd-]"] {
+            assert!(does(key, &editor, &ShowReview), "{key} in the editor");
+            assert!(found(key, &browse_view).is_none(), "{key} in Browse");
         }
         // Also in the find field, where Enter and ⇧Enter do the same.
         assert!(does("cmd-g", &search_field, &FindNext));

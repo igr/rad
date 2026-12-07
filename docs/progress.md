@@ -1437,7 +1437,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Both bars draw it with `layout::bar_divider`. Review's row counts the line's width when it decides which buttons keep their labels in a narrow window.
 - No unit test: the change is only the look of the row. Manual check #192 is not run yet.
 
+## Back and Forward removed (2026-12-07)
+
+- The owner found the ← and → buttons above the editor confusing: they opened earlier files in the current tab. They asked to remove the feature.
+- Gone: the two arrows, ⌘[ and ⌘], Navigate → Back and Forward, and the navigation history (`src/browse/history.rs`).
+- ⌘[ and ⌘] now reach the editor's own Outdent and Indent. In edit mode they change the indent of the caret's line or the selected lines; in a read-only file they do nothing.
+- Tests: `each_shortcut_reaches_its_action` checks that Browse no longer takes ⌘[ and ⌘]; `the_navigate_menu_locates_the_open_file_in_the_project_tree` lists the menu without Back and Forward. Manual check #193 is not run yet.
+- The website's Browse card still says "with Back and Forward"; update it with the next release.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
-2. Optional: IME support in the terminal component (upstream), scroll-restore check for Back/Forward on long files.
+2. Optional: IME support in the terminal component (upstream).

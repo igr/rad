@@ -29,8 +29,6 @@ gpui_kit::assets::icon_assets!(
         LoaderCircle,
         Columns2,
         Rows2,
-        ArrowLeft,
-        ArrowRight,
         Braces,
         Box,
         Hash,

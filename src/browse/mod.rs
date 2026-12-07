@@ -1,6 +1,5 @@
 pub mod document;
 mod file_icons;
-pub mod history;
 pub mod justfile;
 pub mod outline;
 pub mod quick_open;
@@ -16,8 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
-    WindowExt as _,
+    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
@@ -34,10 +32,9 @@ use gpui_kit::*;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
-    FindNext, FindPrevious, FindReferences, GoBack, GoForward, GoToDefinition, GoToLine,
-    LocateInTree, NextTab, OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer,
-    RunInTerminal, SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline,
-    TogglePreview, step_index,
+    FindNext, FindPrevious, FindReferences, GoToDefinition, GoToLine, LocateInTree, NextTab,
+    OpenWithDefaultApp, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal,
+    SaveFile, SelectTab, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, step_index,
 };
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
@@ -45,7 +42,6 @@ use crate::platform::tilde;
 use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::projects::session::{Session, SessionEvent};
 use document::{Content, DocUri};
-use history::{History, NavEntry};
 use outline::{OutlineItem, OutlineRow};
 use quick_open::{LinePicker, QuickOpen};
 use search::TextMatch;
@@ -133,7 +129,6 @@ struct ProjectBrowse {
     active: Option<usize>,
     /// Files shown in a tab, newest first, as paths from the project folder (for Go to File).
     recent: Vec<PathBuf>,
-    history: History,
     left: LeftMode,
     search: Option<SearchPanel>,
     results: Option<ResultsPanel>,
@@ -156,7 +151,6 @@ impl ProjectBrowse {
             tabs: Vec::new(),
             active: None,
             recent: Vec::new(),
-            history: History::default(),
             left: LeftMode::Files,
             search: None,
             results: None,
@@ -592,18 +586,7 @@ impl BrowseView {
         p.tabs.get_mut(p.active?)
     }
 
-    fn current_entry(&self, project: ProjectId, cx: &App) -> Option<NavEntry> {
-        let p = self.projects.get(&project)?;
-        let tab = p.tabs.get(p.active?)?;
-        let editor = tab.editor.read(cx);
-        Some(NavEntry {
-            uri: tab.uri.clone(),
-            selection: editor.selected_range(),
-            scroll_y: editor.scroll_y_f64(),
-        })
-    }
-
-    /// Opens `uri` in `project`, optionally revealing a location and recording history.
+    /// Opens `uri` in `project`, optionally revealing a location.
     pub fn open_location(
         &mut self,
         project: ProjectId,
@@ -641,11 +624,6 @@ impl BrowseView {
                 .update(cx, |s, cx| s.select_project(project, cx));
         }
         self.ensure_project(window, cx);
-        if let Some(current) = self.current_entry(project, cx)
-            && let Some(p) = self.projects.get_mut(&project)
-        {
-            p.history.push(current);
-        }
         self.open_tab(project, uri, reveal, preview, window, cx);
         self.focus_main(window, cx);
         self.save_ui(cx);
@@ -1032,8 +1010,8 @@ impl BrowseView {
         saved
     }
 
-    /// Jumps (Definition, References, Back, Forward, the Outline) do not run while the active tab
-    /// has unsaved changes; a note says so.
+    /// Jumps (Definition, References, the Outline) do not run while the active tab has unsaved
+    /// changes; a note says so.
     fn jump_blocked(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(name) = self
             .active_tab(cx)
@@ -1112,54 +1090,6 @@ impl BrowseView {
             let viewer = cx.entity_id();
             self.language
                 .update(cx, |l, cx| l.document_closed(uri, viewer, cx));
-        }
-    }
-
-    /// Goes back or forward: `step` is `History::back` or `History::forward`.
-    fn go(
-        &mut self,
-        step: fn(&mut History, Option<NavEntry>) -> Option<NavEntry>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.jump_blocked(window, cx) {
-            return;
-        }
-        let Some(id) = self.selected(cx) else { return };
-        let current = self.current_entry(id, cx);
-        let target = self
-            .projects
-            .get_mut(&id)
-            .and_then(|p| step(&mut p.history, current));
-        if let Some(t) = target {
-            self.restore_entry(id, t, window, cx);
-        }
-    }
-
-    fn restore_entry(
-        &mut self,
-        project: ProjectId,
-        entry: NavEntry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let scroll = entry.scroll_y;
-        self.open_tab(
-            project,
-            entry.uri.clone(),
-            Some(Reveal::Bytes(entry.selection)),
-            false,
-            window,
-            cx,
-        );
-        self.focus_main(window, cx);
-        self.save_ui(cx);
-        if let Some(p) = self.projects.get(&project)
-            && let Some(tab) = p.active.and_then(|ix| p.tabs.get(ix))
-            && tab.pending.is_none()
-        {
-            tab.editor
-                .update(cx, |e, cx| e.set_scroll_y_f64(scroll, cx));
         }
     }
 
@@ -1605,10 +1535,7 @@ impl BrowseView {
             return;
         }
         let Some(id) = self.selected(cx) else { return };
-        if let Some(current) = self.current_entry(id, cx)
-            && let Some(p) = self.projects.get_mut(&id)
-        {
-            p.history.push(current);
+        if let Some(p) = self.projects.get_mut(&id) {
             p.nav_generation += 1;
         }
         let Some(tab) = self.active_tab(cx) else {
@@ -2643,8 +2570,6 @@ impl BrowseView {
             _ => None,
         };
         let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
-        let can_back = p.history.can_go_back();
-        let can_forward = p.history.can_go_forward();
         let mut col = v_flex().size_full().child(
             h_flex()
                 .gap_2()
@@ -2697,25 +2622,7 @@ impl BrowseView {
                                 cx.listener(move |this, _, _, cx| this.toggle_source(id, cx)),
                             ),
                     )
-                })
-                .child(
-                    Button::new("nav-back")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(gpui_kit::assets::IconName::ArrowLeft))
-                        .tooltip("Back (⌘[)")
-                        .disabled(!can_back)
-                        .on_click(cx.listener(|this, _, w, cx| this.go(History::back, w, cx))),
-                )
-                .child(
-                    Button::new("nav-forward")
-                        .xsmall()
-                        .ghost()
-                        .icon(Icon::new(gpui_kit::assets::IconName::ArrowRight))
-                        .tooltip("Forward (⌘])")
-                        .disabled(!can_forward)
-                        .on_click(cx.listener(|this, _, w, cx| this.go(History::forward, w, cx))),
-                ),
+                }),
         );
         if let Some(path) = picture {
             return col
@@ -3538,14 +3445,6 @@ impl Render for BrowseView {
             .size_full()
             .key_context(BROWSE_CONTEXT)
             .track_focus(&self.focus)
-            .on_action(
-                cx.listener(|this, _: &GoBack, window, cx| this.go(History::back, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &GoForward, window, cx| {
-                    this.go(History::forward, window, cx)
-                }),
-            )
             // Only a tab that has a reference handles it, so Edit → Copy Path is off on
             // dependency sources and Git snapshots.
             .when(can_copy_reference, |d| {
