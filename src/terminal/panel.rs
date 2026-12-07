@@ -172,6 +172,9 @@ pub struct TerminalPanel {
     sessions: Vec<TerminalSession>,
     /// Each open project's tabs, while RAD runs.
     tabs: HashMap<ProjectId, ProjectTabs>,
+    tab_scroll: ScrollHandle,
+    /// The shown tab that the row scrolled to last.
+    scrolled_to: Option<(ProjectId, Tab)>,
     shown: bool,
     /// The last failed start, with its project. It shows under that project's tabs only.
     error: Option<(ProjectId, String)>,
@@ -263,6 +266,8 @@ impl TerminalPanel {
             browse,
             sessions: Vec::new(),
             tabs: HashMap::new(),
+            tab_scroll: ScrollHandle::new(),
+            scrolled_to: None,
             shown: false,
             error: None,
             next_id: 1,
@@ -901,12 +906,11 @@ impl TerminalPanel {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let has_sessions = self.has_sessions(project);
-        let mut bar = h_flex()
+        let mut tabs = h_flex()
             .id("terminal-tabs")
+            .min_w_0()
             .overflow_x_scroll()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.tab_bar);
+            .track_scroll(&self.tab_scroll);
         for &tab in row {
             let active = tab == shown;
             let label = |text: String| {
@@ -982,17 +986,23 @@ impl TerminalPanel {
                     })
                     .into_any_element(),
             };
-            bar = bar.child(element);
+            tabs = tabs.child(element);
         }
-        bar.child(
-            Button::new("new-session")
-                .xsmall()
-                .ghost()
-                .mx_1()
-                .icon(IconName::Plus)
-                .tooltip("New Session (⌘T)")
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
-        )
+        // + stays in view when the tabs do not fit.
+        h_flex()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.tab_bar)
+            .child(tabs)
+            .child(
+                Button::new("new-session")
+                    .xsmall()
+                    .ghost()
+                    .mx_1()
+                    .icon(IconName::Plus)
+                    .tooltip("New Session (⌘T)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
+            )
     }
 
     /// The New Session page: the start buttons, with the Claude and Codex folders.
@@ -1190,10 +1200,15 @@ impl Render for TerminalPanel {
         let dark = cx.theme().mode.is_dark();
         let body = match self.selected_project(cx) {
             Some(project) => {
-                let error = project_error(&self.error, project)
-                    .map(|e| self.render_error(e.to_string(), cx));
                 let row = self.project_row(project);
                 let shown = self.shown_tab(project);
+                if crate::app::layout::scroll_to_shown(&mut self.scrolled_to, (project, shown))
+                    && let Some(ix) = row.iter().position(|t| *t == shown)
+                {
+                    self.tab_scroll.scroll_to_item(ix);
+                }
+                let error = project_error(&self.error, project)
+                    .map(|e| self.render_error(e.to_string(), cx));
                 let session = match shown {
                     Tab::Session(id) => self.sessions.iter().find(|s| s.id == id),
                     Tab::New => None,

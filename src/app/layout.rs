@@ -194,6 +194,16 @@ impl FittedLayout {
     }
 }
 
+/// Whether a row of tabs scrolls to its shown tab `shown`: once each time another tab shows, so
+/// that a scroll of the row by hand stays. `last`: the tab it scrolled to last.
+pub fn scroll_to_shown<K: PartialEq>(last: &mut Option<K>, shown: K) -> bool {
+    if last.as_ref() == Some(&shown) {
+        return false;
+    }
+    *last = Some(shown);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -283,5 +293,15 @@ mod tests {
             max: 460.,
         };
         assert_eq!(wide.range(220.0..700.0), px(220.)..px(460.));
+    }
+
+    #[test]
+    fn a_tab_row_scrolls_once_each_time_another_tab_shows() {
+        let mut last = None;
+        assert!(scroll_to_shown(&mut last, 1));
+        // Later frames leave a scroll of the row by hand alone.
+        assert!(!scroll_to_shown(&mut last, 1));
+        assert!(scroll_to_shown(&mut last, 2));
+        assert!(scroll_to_shown(&mut last, 1));
     }
 }

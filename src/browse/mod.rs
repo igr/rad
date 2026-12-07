@@ -29,7 +29,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::layout::{FittedLayout, fit_sides, view_width};
+use crate::app::layout::{FittedLayout, fit_sides, scroll_to_shown, view_width};
 use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
 };
@@ -208,6 +208,9 @@ pub struct BrowseView {
     picture_area: Rc<Cell<Size<Pixels>>>,
     /// The pictures drawn while their tab is open, to free once the tab closes or the file changes.
     drawn_pictures: Vec<PathBuf>,
+    tab_scroll: ScrollHandle,
+    /// The active tab that the row scrolled to last.
+    scrolled_to: Option<(ProjectId, DocUri)>,
     definition: DefinitionProbe,
     _subscriptions: Vec<Subscription>,
 }
@@ -255,6 +258,8 @@ impl BrowseView {
             outline_panels: FittedLayout::default(),
             picture_area: Rc::default(),
             drawn_pictures: Vec::new(),
+            tab_scroll: ScrollHandle::new(),
+            scrolled_to: None,
             definition: DefinitionProbe::default(),
             _subscriptions: subs,
         }
@@ -2339,6 +2344,7 @@ impl BrowseView {
         let mut bar = h_flex()
             .id("tabs")
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().tab_bar);
@@ -3307,6 +3313,13 @@ impl Render for BrowseView {
             && !self.drawn_pictures.contains(&path)
         {
             self.drawn_pictures.push(path);
+        }
+        if let Some(p) = self.projects.get(&id)
+            && let Some(ix) = p.active
+            && let Some(tab) = p.tabs.get(ix)
+            && scroll_to_shown(&mut self.scrolled_to, (id, tab.uri.clone()))
+        {
+            self.tab_scroll.scroll_to_item(ix);
         }
         let center = v_flex()
             .size_full()

@@ -1473,6 +1473,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `a_project_row_has_its_sessions_then_the_new_session_tab`, `without_sessions_the_lone_new_session_tab_shows_until_a_start_at_once`, `a_start_from_the_page_closes_the_new_session_tab_and_a_start_at_once_keeps_it`, `after_a_close_the_tab_at_its_place_shows_or_the_one_before_for_the_last`, `alt_numbers_and_steps_go_through_the_row_and_round_at_its_ends`, `a_saved_terminal_list_width_still_loads`, `an_error_shows_only_under_its_projects_tabs`, and the menu and key tests with New Session. Manual checks #199–#203 are not run yet.
 - The website's Terminal screenshots show the old list; update them with the next release.
 
+## Tab rows scroll to the selected tab (2026-12-07)
+
+- The owner chose this from the open points of the terminal tabs review. Browse's and Terminal's tab rows now scroll to a tab when it becomes the selected one: a new tab, a click, ⌥1–⌥9, ⇧⌘[ ⇧⌘]. Otherwise the row stays where it was scrolled by hand. In Terminal, + now stays at the row's right end when the tabs do not fit.
+- Test: `a_tab_row_scrolls_once_each_time_another_tab_shows`. Manual check #204 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
