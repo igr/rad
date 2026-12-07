@@ -126,6 +126,18 @@ impl Terminal {
         self.theme.apply(&mut self.surface, &theme)
     }
 
+    /// Applies new extra Ghostty settings (`TerminalOptions::extra_config`), with `theme`, to the
+    /// running terminal.
+    pub fn update_config(
+        &mut self,
+        theme: TerminalTheme,
+        extra_config: String,
+        cx: &mut App,
+    ) -> Result<(), String> {
+        self.theme.set_extra_config(extra_config);
+        self.update_theme(theme, cx)
+    }
+
     pub fn focus<T>(&mut self, window: &mut Window, cx: &mut Context<T>) {
         self.set_visible(true);
         self.focus.focus(window, cx);

@@ -180,6 +180,7 @@ RAD writes the file with defaults when it is missing. When the file lacks a sett
 | `agents.<name>.command` | What your login shell runs to start the agent, in its own syntax: a name (such as `clauded`), a path or a name with arguments. A resume adds its arguments after it, such as `clauded --resume <id>`. Empty: `claude`, `codex`, `opencode` or `agy` |
 | `show_claude`, `show_codex`, `show_opencode`, and `hooks` in an agent's settings | Settings of older versions. RAD ignores them and does not remove them; you can remove them. Save in Agent Settings writes the agents without `hooks` |
 | `compact_folders` | Browse's file tree joins a chain of folders that each hold only one folder on one row, such as `src/main/java`; one click opens or closes the chain. `true` by default. View → Compact Folders sets it too. A value that is not `true` or `false` gives a note and uses `true` |
+| `terminal_padding` | The gap between a terminal's text and its edges, in points, in the terminal's background color. `8` by default; Ghostty's own default is 2. A whole number from 0 to 40; another value gives a note and uses `8`. Running terminals take a change without a restart |
 
 The code font must be installed on the Mac. A font that is not installed shows a note and RAD uses Menlo: GPUI cannot draw text in a missing font. RAD reads the list of fonts once, so restart RAD after you install a font. The terminal does not use the code font: it draws its text with its own engine.
 

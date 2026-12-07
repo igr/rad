@@ -1483,6 +1483,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner chose this from the open points of the terminal tabs review. Start Again already kept the tab in its place; now it also keeps the name given with Rename. The number is new, as before.
 - No automated test: the change is in the code that starts terminals, which tests cannot run. Manual check #202 now renames the session before Start Again.
 
+## Terminal padding (2026-12-07)
+
+- The owner asked for a bit more gap around the terminals. New setting `terminal_padding` in `config.json`: the gap in points, 8 by default (Ghostty's default is 2), a whole number from 0 to 40. Ghostty draws the gap in the terminal's background color, and a click in it still goes to the terminal. Running terminals take a change when `config.json` is read again.
+- RAD's fork of gpui-libghostty got `TerminalOptions::extra_config` (commit 12df025 on `rad-open-url`): Ghostty settings written after the colors, kept by theme updates. `Cargo.toml` pins that commit.
+- Tests: `terminal_padding_is_8_unless_the_file_says_otherwise`, `the_padding_goes_to_both_sides_of_the_terminal`, and in the fork `extra_config_follows_the_theme`, `theme_updates_keep_the_extra_config` and `terminal_options_have_no_extra_config_by_default`. Manual check #205 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

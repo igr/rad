@@ -151,6 +151,11 @@ fn numbered_tab(row: &[Tab], number: usize) -> Option<Tab> {
     row.get(number.checked_sub(1)?).copied()
 }
 
+/// The Ghostty settings for a gap of `padding` points around a terminal's text.
+fn padding_config(padding: u32) -> String {
+    format!("window-padding-x = {padding}\nwindow-padding-y = {padding}\n")
+}
+
 /// The error to show under `project`'s tabs.
 fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Option<&str> {
     error
@@ -238,6 +243,20 @@ impl TerminalPanel {
         }
     }
 
+    /// Gives the running terminals the padding of a changed `config.json`.
+    fn apply_padding(&mut self, cx: &mut Context<Self>) {
+        let config = padding_config(crate::config::terminal_padding(cx));
+        let theme = theme_colors(cx).unwrap_or(GHOSTTY_COLORS);
+        for s in &self.sessions {
+            let applied = s
+                .terminal
+                .update(cx, |t, cx| t.update_config(theme, config.clone(), cx));
+            if let Err(e) = applied {
+                log::warn!("terminal {:?}: the padding did not apply: {e}", s.id);
+            }
+        }
+    }
+
     pub fn new(
         session: Entity<Session>,
         browse: Entity<BrowseView>,
@@ -278,7 +297,12 @@ impl TerminalPanel {
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             _poll: poll,
-            _subscriptions: vec![sub],
+            _subscriptions: vec![
+                sub,
+                cx.observe_global::<crate::config::TerminalPadding>(|this, cx| {
+                    this.apply_padding(cx)
+                }),
+            ],
         }
     }
 
@@ -553,6 +577,7 @@ impl TerminalPanel {
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
         options.focus_on_spawn = self.shown;
         options.quiet_login = true;
+        options.extra_config = padding_config(crate::config::terminal_padding(cx));
         options.configuration = match theme_colors(cx) {
             Some(theme) => TerminalConfiguration::Custom(theme),
             None => TerminalConfiguration::Default,
@@ -1274,7 +1299,7 @@ fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, us
 mod tests {
     use super::{
         ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, numbered_tab,
-        project_error, row,
+        padding_config, project_error, row,
     };
     use crate::projects::model::ProjectId;
 
@@ -1432,6 +1457,14 @@ mod tests {
             Some((folder.join("src"), None))
         );
         assert_eq!(clicked_path("src/b.rs:1", folder), None);
+    }
+
+    #[test]
+    fn the_padding_goes_to_both_sides_of_the_terminal() {
+        assert_eq!(
+            padding_config(8),
+            "window-padding-x = 8\nwindow-padding-y = 8\n"
+        );
     }
 
     #[test]
