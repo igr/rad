@@ -1542,6 +1542,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Now Go to File ranks in tiers. First come the files whose name, or name without its extension, is the query, in any case. Then the files whose name starts with the query, then the files whose name has its letters in order, and last the files that match only by their path. In a tier, the old score and then the path give the order. A query with a slash matches the path, as before.
 - Test: `go_to_file_lists_the_files_named_as_the_query_first`, which failed first. Manual check #215.
 
+## Go to File lists files that Git ignores (2026-12-08)
+
+- The owner saw that Go to File (⌘K) did not list files that are not in Git.
+- Cause: Go to File and Find in Project walk the project with Git's ignore rules: the project's `.gitignore` files, the global excludes file and `.git/info/exclude`. Files that Git does not track yet were listed; files that Git ignores were not.
+- Now Go to File lists them too, after the other files of the same tier. To show them all in place would be noisy: RAD's own `.tools/` folder (the Zig toolchain) has 20,370 ignored files, against 262 files in Git. A second walk without the ignore rules finds them. It can take 0.3 s, so Go to File first lists the other files, as fast as before, and adds the ignored ones when that walk ends. The line under the list says how many files Git ignores. The build folders and `.DS_Store` stay out of both walks. Find in Project still skips what Git ignores.
+- With an empty field, the recent files are now the ones that are still on disk, not the ones that a walk listed. So ⌘K and Enter open the file before, also while the ignored files are not listed yet.
+- Tests: `go_to_file_lists_ignored_files_after_the_others_of_their_tier` is new. `listing_keeps_ignored_files_apart_and_skips_build_dirs_and_ds_store` (was `listing_and_text_search_respect_ignores_and_build_dirs`) and `an_empty_field_lists_the_recent_files_that_still_exist` check the new behavior. All three failed first. Manual check #216.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

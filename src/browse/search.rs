@@ -1,6 +1,6 @@
-//! Filename and text search over a project, honoring ignore rules.
+//! Go to File's list and the text search over a project. The text search skips what Git ignores;
+//! Go to File lists those files after the others.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,34 +24,38 @@ pub const MAX_FILES: usize = 100_000;
 pub const MAX_TEXT_MATCHES: usize = 2_000;
 const MAX_SEARCH_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
-fn walker(root: &Path) -> ignore::Walk {
+/// Walks `root` without the build folders and `.DS_Store`. With `ignores`, it also skips what Git
+/// ignores (also outside a repository) and what `.ignore` files name.
+fn walker(root: &Path, ignores: bool) -> ignore::Walk {
     ignore::WalkBuilder::new(root)
+        .standard_filters(ignores)
         .hidden(false)
-        .git_ignore(true)
-        .git_global(true)
-        .git_exclude(true)
-        .parents(true)
         .follow_links(false)
         .require_git(false)
         .filter_entry(|e| {
-            let is_dir = e.file_type().is_some_and(|t| t.is_dir());
-            !(is_dir
-                && e.depth() > 0
-                && DEFAULT_EXCLUDED_DIRS.contains(&e.file_name().to_string_lossy().as_ref()))
+            let name = e.file_name().to_string_lossy();
+            if e.file_type().is_some_and(|t| t.is_dir()) {
+                !(e.depth() > 0 && DEFAULT_EXCLUDED_DIRS.contains(&name.as_ref()))
+            } else {
+                name != ".DS_Store"
+            }
         })
         .build()
 }
 
 pub struct FileList {
-    /// Paths relative to the root.
+    /// Paths relative to the root, sorted.
     pub files: Vec<PathBuf>,
+    /// The files that Git ignores, outside the build folders, sorted.
+    pub ignored: Vec<PathBuf>,
     pub truncated: bool,
 }
 
-pub fn list_files(root: &Path, cancel: &AtomicBool) -> FileList {
+/// The files under `root` as paths from it, sorted, at most `MAX_FILES`; true when there were more.
+fn walk_files(root: &Path, ignores: bool, cancel: &AtomicBool) -> (Vec<PathBuf>, bool) {
     let mut files = Vec::new();
     let mut truncated = false;
-    for entry in walker(root).flatten() {
+    for entry in walker(root, ignores).flatten() {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -66,7 +70,32 @@ pub fn list_files(root: &Path, cancel: &AtomicBool) -> FileList {
         }
     }
     files.sort();
-    FileList { files, truncated }
+    (files, truncated)
+}
+
+/// The files that Git does not ignore. `with_ignored` adds the others.
+pub fn list_files(root: &Path, cancel: &AtomicBool) -> FileList {
+    let (files, truncated) = walk_files(root, true, cancel);
+    FileList {
+        files,
+        ignored: Vec::new(),
+        truncated,
+    }
+}
+
+/// `list` with the files that Git ignores, from a second walk without the ignore rules. That walk
+/// can take much longer, so Go to File lists the other files first.
+pub fn with_ignored(list: &FileList, root: &Path, cancel: &AtomicBool) -> FileList {
+    let (all, more) = walk_files(root, false, cancel);
+    let ignored = all
+        .into_iter()
+        .filter(|p| list.files.binary_search(p).is_err())
+        .collect();
+    FileList {
+        files: list.files.clone(),
+        ignored,
+        truncated: list.truncated || more,
+    }
 }
 
 /// Subsequence match with bonuses for word starts, the file name and consecutive characters.
@@ -137,10 +166,19 @@ fn file_rank(query: &str, path: &Path) -> Option<(u8, i64)> {
     Some((tier, score))
 }
 
-pub fn rank_files(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let mut scored: Vec<((u8, i64), &PathBuf)> = files
+/// The files that match `query`, best first. In a tier, the `ignored` files (by Git) come after the
+/// others.
+pub fn rank_files(
+    files: &[PathBuf],
+    ignored: &[PathBuf],
+    query: &str,
+    limit: usize,
+) -> Vec<PathBuf> {
+    let mut scored: Vec<((u8, bool, i64), &PathBuf)> = files
         .iter()
-        .filter_map(|p| file_rank(query, p).map(|rank| (rank, p)))
+        .map(|p| (p, true))
+        .chain(ignored.iter().map(|p| (p, false)))
+        .filter_map(|(p, kept)| file_rank(query, p).map(|(tier, score)| ((tier, kept, score), p)))
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     scored
@@ -150,20 +188,21 @@ pub fn rank_files(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> 
         .collect()
 }
 
-/// Go to File's list. With an empty field: the recent files (newest first) that still exist,
-/// without the active one. Without such files, or with a query: the files that match, best first.
+/// Go to File's list. With an empty field: the recent files (newest first) that are still in
+/// `root`, without the active one. Without such files, or with a query: the files that match, best
+/// first.
 pub fn go_to_file_list(
-    files: &[PathBuf],
+    list: &FileList,
+    root: &Path,
     recent: &[PathBuf],
     active: Option<&Path>,
     query: &str,
     limit: usize,
 ) -> Vec<PathBuf> {
     if query.is_empty() {
-        let known: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
         let shown: Vec<PathBuf> = recent
             .iter()
-            .filter(|r| Some(r.as_path()) != active && known.contains(r.as_path()))
+            .filter(|r| Some(r.as_path()) != active && root.join(r).is_file())
             .take(limit)
             .cloned()
             .collect();
@@ -171,7 +210,7 @@ pub fn go_to_file_list(
             return shown;
         }
     }
-    rank_files(files, query, limit)
+    rank_files(&list.files, &list.ignored, query, limit)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -246,7 +285,7 @@ pub fn text_search(
     cancel: &Arc<AtomicBool>,
 ) -> TextSearchOutcome {
     let mut outcome = TextSearchOutcome::default();
-    for entry in walker(root).flatten() {
+    for entry in walker(root, true).flatten() {
         if cancel.load(Ordering::Relaxed) {
             outcome.cancelled = true;
             break;
@@ -284,25 +323,43 @@ mod tests {
 
     #[test]
     fn an_empty_field_lists_the_recent_files_that_still_exist() {
-        let files = ["b.rs", "a.rs", "c.rs"].map(PathBuf::from);
-        let recent = ["c.rs", "gone.rs", "b.rs", "a.rs"].map(PathBuf::from);
-        // Newest first, without a file that is gone and without the active one.
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["b.rs", "a.rs", "c.rs", "local.rs"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        // The files that Git ignores (local.rs) are not listed yet.
+        let list = FileList {
+            files: ["b.rs", "a.rs", "c.rs"].map(PathBuf::from).to_vec(),
+            ignored: Vec::new(),
+            truncated: false,
+        };
+        let (files, ignored) = (&list.files, &list.ignored);
+        let recent = ["c.rs", "gone.rs", "local.rs", "b.rs", "a.rs"].map(PathBuf::from);
+        // Newest first, without a file that is gone and without the active one. A file that Git
+        // ignores counts too, also before the ignored files are listed.
         assert_eq!(
-            go_to_file_list(&files, &recent, Some(Path::new("b.rs")), "", 50),
-            ["c.rs", "a.rs"].map(PathBuf::from)
+            go_to_file_list(&list, dir.path(), &recent, Some(Path::new("b.rs")), "", 50),
+            ["c.rs", "local.rs", "a.rs"].map(PathBuf::from)
         );
         // A query, or no recent file, lists the files that match, best first.
         assert_eq!(
-            go_to_file_list(&files, &recent, None, "a", 50),
-            rank_files(&files, "a", 50)
+            go_to_file_list(&list, dir.path(), &recent, None, "a", 50),
+            rank_files(files, ignored, "a", 50)
         );
         assert_eq!(
-            go_to_file_list(&files, &[], None, "", 50),
-            rank_files(&files, "", 50)
+            go_to_file_list(&list, dir.path(), &[], None, "", 50),
+            rank_files(files, ignored, "", 50)
         );
         assert_eq!(
-            go_to_file_list(&files, &recent[..1], Some(Path::new("c.rs")), "", 50),
-            rank_files(&files, "", 50)
+            go_to_file_list(
+                &list,
+                dir.path(),
+                &recent[..1],
+                Some(Path::new("c.rs")),
+                "",
+                50
+            ),
+            rank_files(files, ignored, "", 50)
         );
     }
 
@@ -322,7 +379,7 @@ mod tests {
         .iter()
         .map(PathBuf::from)
         .collect();
-        let ranked = rank_files(&files, "main", 3);
+        let ranked = rank_files(&files, &[], "main", 3);
         assert_eq!(ranked.len(), 3);
         assert!(!ranked.contains(&PathBuf::from("zz.txt")));
     }
@@ -340,7 +397,7 @@ mod tests {
         .iter()
         .map(PathBuf::from)
         .collect();
-        let ranked = |query| rank_files(&files, query, 10);
+        let ranked = |query| rank_files(&files, &[], query, 10);
         let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
         // The name is the query, in any case; then the names that start with it; then the names
         // that hold its letters in order; then the paths that do.
@@ -369,7 +426,27 @@ mod tests {
     }
 
     #[test]
-    fn listing_and_text_search_respect_ignores_and_build_dirs() {
+    fn go_to_file_lists_ignored_files_after_the_others_of_their_tier() {
+        let files = ["src/main.rs", "src/model.rs", "src/environment.rs"].map(PathBuf::from);
+        let ignored = [".tools/zig/main.zig", ".tools/zig/mod.zig", ".env"].map(PathBuf::from);
+        let ranked = |query| rank_files(&files, &ignored, query, 10);
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        // Both names are the query: the project's own file comes first.
+        assert_eq!(
+            ranked("main"),
+            paths(&["src/main.rs", ".tools/zig/main.zig"])
+        );
+        // An ignored file whose name is the query comes before a name that only starts with it.
+        assert_eq!(
+            ranked("mod"),
+            paths(&[".tools/zig/mod.zig", "src/model.rs"])
+        );
+        // A file that Git ignores is found.
+        assert_eq!(ranked(".env"), paths(&[".env"]));
+    }
+
+    #[test]
+    fn listing_keeps_ignored_files_apart_and_skips_build_dirs_and_ds_store() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("src")).unwrap();
@@ -384,8 +461,12 @@ mod tests {
         std::fs::write(root.join("target/classes/A.class"), "target target").unwrap();
         std::fs::write(root.join("gen/G.java"), "target").unwrap();
         std::fs::write(root.join("src/bin.dat"), b"target\0\0").unwrap();
+        std::fs::write(root.join(".DS_Store"), b"\0").unwrap();
+        std::fs::write(root.join("gen/.DS_Store"), b"\0").unwrap();
         let cancel = Arc::new(AtomicBool::new(false));
         let list = list_files(root, &cancel);
+        assert!(list.ignored.is_empty());
+        let list = with_ignored(&list, root, &cancel);
         assert_eq!(
             list.files,
             vec![
@@ -394,6 +475,7 @@ mod tests {
                 PathBuf::from("src/bin.dat")
             ]
         );
+        assert_eq!(list.ignored, vec![PathBuf::from("gen/G.java")]);
         let re = build_regex("TARGET", false, false).unwrap();
         let out = text_search(root, &re, &cancel);
         assert_eq!(out.matches.len(), 1);

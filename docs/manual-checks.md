@@ -766,11 +766,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | 213 | Open the Tree, make a commit from a shell, and watch the new commit's age for 3 minutes without ⌘R | The age counts up: "1 second ago", then more seconds, then "2 minutes ago" and "3 minutes ago" | Not run |
 | 214 | In default-dark, click a commit in the Tree and select text of its message in the details. Select text in the editor (Browse) and in a search field | The selected text shows clearly in blue in all three | Not run |
 
-## Go to File's order (added 2026-12-08)
+## Go to File's order and the files Git ignores (added 2026-12-08)
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 215 | In Browse, in a project with `frontend/src/Foo.java`, `src/FooBar.java`, `src/AFoo.java` and `src/foo/Bar.java`, press ⌘K and type `Foo.java`. Then type `foo.java`, then `Foo`, then `foo/Bar` | With `Foo.java`, Foo.java is first, then FooBar.java, then AFoo.java, and Bar.java is last: first a file whose name is the text, then names that start with it, then names that have its letters in order, then files that match only by their path. With `foo.java` and with `Foo`, Foo.java is first too. `foo/Bar` finds Bar.java | **Passed** (2026-12-08, checked by the owner in `dist/RAD.app`) |
+| 216 | In a Git project with an ignored file (for example `.env`, named in `.gitignore`), an ignored folder with a file in it, a `target` folder and a `.DS_Store`: press ⌘K and look at the line under the list. Type the ignored file's name, then a name that an ignored file and a file in Git both have. Open an ignored file with Go to File, then another file, then press ⌘K and Enter | The line under the list says how many files there are and how many Git ignores. The ignored files are listed, also the one in the ignored folder; a file in Git comes before an ignored file that matches as well. Files in `target` and `.DS_Store` are not listed. ⌘K and Enter open the ignored file again | **Passed** (2026-12-08, checked by the owner in `dist/RAD.app`) |
 
 ## End-to-end walkthrough (M6)
 

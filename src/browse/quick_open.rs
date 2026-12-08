@@ -58,12 +58,24 @@ impl QuickOpen {
         );
         let r = root.clone();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-            let cancel = AtomicBool::new(false);
+            let (root, cancel) = (r.clone(), AtomicBool::new(false));
             let list = cx
-                .background_spawn(async move { search::list_files(&r, &cancel) })
+                .background_spawn(async move { search::list_files(&root, &cancel) })
+                .await;
+            let list = Arc::new(list);
+            let shown = this.update(cx, |this, cx| {
+                this.files = Some(list.clone());
+                this.rank(cx);
+            });
+            if shown.is_err() {
+                return;
+            }
+            let cancel = AtomicBool::new(false);
+            let all = cx
+                .background_spawn(async move { search::with_ignored(&list, &r, &cancel) })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.files = Some(Arc::new(list));
+                this.files = Some(Arc::new(all));
                 this.rank(cx);
             });
         });
@@ -95,13 +107,14 @@ impl QuickOpen {
             cx.notify();
             return;
         };
-        let (recent, active) = (self.recent.clone(), self.active.clone());
+        let (root, recent, active) = (self.root.clone(), self.recent.clone(), self.active.clone());
         self._rank_task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let results = cx
                     .background_spawn(async move {
                         search::go_to_file_list(
-                            &files.files,
+                            &files,
+                            &root,
                             &recent,
                             active.as_deref(),
                             &query,
@@ -148,8 +161,16 @@ impl Render for QuickOpen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = match &self.files {
             None => "Listing files…".to_string(),
-            Some(f) if f.truncated => format!("{} files listed (limit reached)", f.files.len()),
-            Some(f) => format!("{} files", f.files.len()),
+            Some(f) => {
+                let mut text = format!("{} files", f.files.len());
+                if !f.ignored.is_empty() {
+                    text += &format!(", {} ignored by Git", f.ignored.len());
+                }
+                if f.truncated {
+                    text += " (limit reached)";
+                }
+                text
+            }
         };
         let mut list = v_flex()
             .id("qo-list")
