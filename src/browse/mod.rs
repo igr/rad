@@ -368,7 +368,8 @@ impl BrowseView {
                         h_flex().justify_end().child(
                             Button::new("show-apply")
                                 .small()
-                                .primary()
+                                .ghost()
+                                .icon(IconName::Check)
                                 .label("Apply")
                                 .on_click(move |_, window, cx| {
                                     let _ =
