@@ -114,10 +114,33 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
     Some(score)
 }
 
+/// How well `path` matches `query`, in tiers: the file name (or the name without its extension)
+/// is the query, in any case; the name starts with it; the name holds its letters in order; only
+/// the whole path does. The score orders the files of a tier.
+fn file_rank(query: &str, path: &Path) -> Option<(u8, i64)> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let Some(score) = fuzzy_score(query, &name) else {
+        return fuzzy_score(query, &path.to_string_lossy()).map(|score| (0, score));
+    };
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let tier = if name.eq_ignore_ascii_case(query) || stem.eq_ignore_ascii_case(query) {
+        3
+    } else if name
+        .as_bytes()
+        .get(..query.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(query.as_bytes()))
+    {
+        2
+    } else {
+        1
+    };
+    Some((tier, score))
+}
+
 pub fn rank_files(files: &[PathBuf], query: &str, limit: usize) -> Vec<PathBuf> {
-    let mut scored: Vec<(i64, &PathBuf)> = files
+    let mut scored: Vec<((u8, i64), &PathBuf)> = files
         .iter()
-        .filter_map(|p| fuzzy_score(query, &p.to_string_lossy()).map(|s| (s, p)))
+        .filter_map(|p| file_rank(query, p).map(|rank| (rank, p)))
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     scored
@@ -302,6 +325,47 @@ mod tests {
         let ranked = rank_files(&files, "main", 3);
         assert_eq!(ranked.len(), 3);
         assert!(!ranked.contains(&PathBuf::from("zz.txt")));
+    }
+
+    #[test]
+    fn go_to_file_lists_the_files_named_as_the_query_first() {
+        let files: Vec<PathBuf> = [
+            "frontend/src/main/java/com/acme/Foo.java",
+            "src/FooBar.java",
+            "src/main/java/com/acme/AFoo.java",
+            "src/main/java/com/acme/FooService.java",
+            "src/main/java/com/acme/foo/Bar.java",
+            "zz.txt",
+        ]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+        let ranked = |query| rank_files(&files, query, 10);
+        let paths = |list: &[&str]| list.iter().map(PathBuf::from).collect::<Vec<_>>();
+        // The name is the query, in any case; then the names that start with it; then the names
+        // that hold its letters in order; then the paths that do.
+        assert_eq!(
+            ranked("Foo.java"),
+            paths(&[
+                "frontend/src/main/java/com/acme/Foo.java",
+                "src/FooBar.java",
+                "src/main/java/com/acme/FooService.java",
+                "src/main/java/com/acme/AFoo.java",
+                "src/main/java/com/acme/foo/Bar.java",
+            ])
+        );
+        assert_eq!(ranked("foo.java")[0], files[0]);
+        // The name without its extension counts as the name.
+        assert_eq!(
+            ranked("Foo")[..3],
+            paths(&[
+                "frontend/src/main/java/com/acme/Foo.java",
+                "src/FooBar.java",
+                "src/main/java/com/acme/FooService.java",
+            ])
+        );
+        // A path still finds its file.
+        assert_eq!(ranked("acme/foo/Bar")[0], files[4]);
     }
 
     #[test]

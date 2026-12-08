@@ -1535,6 +1535,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Selection (#143): the kit shows a text selection at 30% opacity at most. Islands' `#214283` at 30% was almost the color of the commit's details. default-dark now selects in `#3871E1`, Islands' blue, which shows in the editor, the panels and the details.
 - Tests: `a_modifier_pressed_or_released_alone_reaches_ghostty_as_its_key`, `down_and_up_step_through_the_changes_of_the_list`, `tag_badges_are_grey_and_show_on_a_selected_row`, `selected_text_shows_in_the_editor_the_panels_and_the_commits_details`, `ages_read_as_git_writes_them` and `the_tree_redraws_each_second_while_its_newest_age_counts_seconds` are new, and `each_shortcut_reaches_its_action` checks ↓ ↑ in Review; all failed first. The modifier keys, the tooltip, the focus after Go to File and the redraws need a GPUI window, which RAD's tests do not have. Manual checks #207–#214.
 
+## Go to File lists file names first (2026-12-08)
+
+- The owner typed `Foo.java` in Go to File (⌘K), and Foo.java came only after other files.
+- Cause: the match took the letters of the query from the left of the whole path. A letter in a folder name, such as the f of `frontend/`, took the match away from the file name, and the file got a low score.
+- Now Go to File ranks in tiers. First come the files whose name, or name without its extension, is the query, in any case. Then the files whose name starts with the query, then the files whose name has its letters in order, and last the files that match only by their path. In a tier, the old score and then the path give the order. A query with a slash matches the path, as before.
+- Test: `go_to_file_lists_the_files_named_as_the_query_first`, which failed first. Manual check #215.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
