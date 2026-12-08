@@ -44,6 +44,8 @@ pub struct Terminal {
     tick_task: Option<Task<()>>,
     visible: bool,
     window_focused: bool,
+    /// The modifier keys that Ghostty was last told are down.
+    mods: gpui::Modifiers,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -109,6 +111,7 @@ impl Terminal {
                 tick_task: None,
                 visible: true,
                 window_focused: false,
+                mods: gpui::Modifiers::default(),
                 _subscriptions: subscriptions,
             };
             terminal.sync_focus(window);
@@ -136,12 +139,38 @@ impl Terminal {
     pub fn set_visible(&mut self, visible: bool) {
         self.visible = visible;
         self.surface.set_visible(visible);
-        self.surface.set_focus(self.visible && self.window_focused);
+        self.apply_focus();
     }
 
     fn sync_focus(&mut self, window: &Window) {
         self.window_focused = self.focus.is_focused(window) && window.is_window_active();
-        self.surface.set_focus(self.visible && self.window_focused);
+        self.apply_focus();
+    }
+
+    fn apply_focus(&mut self) {
+        let focused = self.visible && self.window_focused;
+        // A modifier key let go while the terminal has no focus never reaches it: Ghostty would
+        // keep it down, and underline the link under the pointer.
+        if !focused {
+            self.sync_modifiers(gpui::Modifiers::default());
+        }
+        self.surface.set_focus(focused);
+    }
+
+    /// Tells Ghostty of each modifier key that went down or up, as Ghostty's own app does. Ghostty
+    /// looks for the link under the pointer only on a key or a move to another cell, so ⌘ alone
+    /// must reach it before a ⌘-click at a still pointer.
+    fn sync_modifiers(&mut self, now: gpui::Modifiers) {
+        for (down, keycode) in modifier_keys(self.mods, now) {
+            let action = if down {
+                KeyAction::Press
+            } else {
+                KeyAction::Release
+            };
+            self.surface
+                .key(action, modifiers(now), Modifiers::empty(), keycode, None, 0);
+        }
+        self.mods = now;
     }
 
     fn start_ticking(&mut self, cx: &mut Context<Self>) {
@@ -210,6 +239,7 @@ impl Terminal {
     }
 
     fn send_key(&mut self, action: KeyAction, keystroke: &gpui::Keystroke) {
+        self.sync_modifiers(keystroke.modifiers);
         self.surface.send_key(
             action,
             &keystroke.key,
@@ -219,6 +249,7 @@ impl Terminal {
     }
 
     fn mouse_position(&mut self, position: gpui::Point<Pixels>, input_modifiers: gpui::Modifiers) {
+        self.sync_modifiers(input_modifiers);
         let x = f64::from(f32::from(position.x - self.bounds.origin.x));
         let y = f64::from(f32::from(position.y - self.bounds.origin.y));
         self.surface
@@ -328,6 +359,11 @@ impl Render for Terminal {
                 }
             }))
             .on_key_up(cx.listener(|terminal, event, _, _| terminal.key_up(event)))
+            .on_modifiers_changed(cx.listener(
+                |terminal, event: &gpui::ModifiersChangedEvent, _, _| {
+                    terminal.sync_modifiers(event.modifiers)
+                },
+            ))
     }
 }
 
@@ -404,6 +440,21 @@ fn modifiers(value: gpui::Modifiers) -> Modifiers {
         result.insert(Modifiers::SUPER);
     }
     result
+}
+
+/// The key presses and releases (`true` is down) that take Ghostty from the modifier keys `was` to
+/// `now`, as the Mac's key codes of the left Shift, Control, Option and Command keys.
+fn modifier_keys(was: gpui::Modifiers, now: gpui::Modifiers) -> Vec<(bool, u32)> {
+    [
+        (was.shift, now.shift, 0x38),
+        (was.control, now.control, 0x3B),
+        (was.alt, now.alt, 0x3A),
+        (was.platform, now.platform, 0x37),
+    ]
+    .into_iter()
+    .filter(|(was, now, _)| was != now)
+    .map(|(_, now, keycode)| (now, keycode))
+    .collect()
 }
 
 fn mouse_button(value: gpui::MouseButton) -> MouseButton {
@@ -497,6 +548,33 @@ mod tests {
         assert!(fills([800., 600.], bounds));
         // gpui-fast rounds frames to device pixels.
         assert!(fills([800.5, 599.5], bounds));
+    }
+
+    #[test]
+    fn a_modifier_pressed_or_released_alone_reaches_ghostty_as_its_key() {
+        let none = gpui::Modifiers::default();
+        let command = gpui::Modifiers {
+            platform: true,
+            ..none
+        };
+        let shift_command = gpui::Modifiers {
+            shift: true,
+            ..command
+        };
+        let control_option = gpui::Modifiers {
+            control: true,
+            alt: true,
+            ..none
+        };
+        // The Mac's key codes of the left Shift, Control, Option and Command keys.
+        assert_eq!(modifier_keys(none, command), [(true, 0x37)]);
+        assert_eq!(modifier_keys(command, none), [(false, 0x37)]);
+        assert_eq!(modifier_keys(command, shift_command), [(true, 0x38)]);
+        assert_eq!(
+            modifier_keys(shift_command, control_option),
+            [(false, 0x38), (true, 0x3B), (true, 0x3A), (false, 0x37)]
+        );
+        assert!(modifier_keys(command, command).is_empty());
     }
 
     #[test]

@@ -56,7 +56,7 @@
     "secondary.active.background": "#2B2D30",
     "secondary.foreground": "#D1D3D9",
     "secondary.hover.background": "#40434A",
-    "selection.background": "#214283",
+    "selection.background": "#3871E1",
     "sidebar.background": "#26282C",
     "sidebar.accent.background": "#33353B",
     "sidebar.accent.foreground": "#D1D3D9",
@@ -224,6 +224,8 @@
     "head_badge_foreground": "#FFFFFF",
     "base_badge": "#E8C547",
     "base_badge_foreground": "#1C1917",
+    "tag_badge": "#4E5157",
+    "tag_badge_foreground": "#D1D3D9",
     "terminal": {
       "background": "#191A1C",
       "foreground": "#BCBEC4",

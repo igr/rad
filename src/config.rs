@@ -684,9 +684,12 @@ pub struct Colors {
     pub head_badge_foreground: Hsla,
     pub base_badge: Hsla,
     pub base_badge_foreground: Hsla,
+    /// The badge of a tag in the Review Tree, and its text.
+    pub tag_badge: Hsla,
+    pub tag_badge_foreground: Hsla,
 }
 
-const COLOR_KEYS: [&str; 13] = [
+const COLOR_KEYS: [&str; 15] = [
     "projects_background",
     "projects_active",
     "projects_open_mark",
@@ -700,6 +703,8 @@ const COLOR_KEYS: [&str; 13] = [
     "head_badge_foreground",
     "base_badge",
     "base_badge_foreground",
+    "tag_badge",
+    "tag_badge_foreground",
 ];
 
 pub fn themes_dir(dir: &Path) -> PathBuf {
@@ -860,6 +865,8 @@ fn parse_theme(text: &str) -> Result<(ParsedTheme, Vec<String>), String> {
         head_badge_foreground: color(10),
         base_badge: color(11),
         base_badge_foreground: color(12),
+        tag_badge: color(13),
+        tag_badge_foreground: color(14),
     };
     let terminal = match rad.and_then(|r| r.get("terminal")) {
         None | Some(Value::Null) => None,
@@ -904,7 +911,7 @@ fn terminal_colors(value: &Value) -> Result<TerminalTheme, String> {
 }
 
 /// The `rad` colors of a built-in theme.
-fn default_colors(name: &str) -> [Hsla; 13] {
+fn default_colors(name: &str) -> [Hsla; 15] {
     let value: Value = serde_json::from_str(built_in(name).expect("a built-in theme"))
         .expect("built-in themes parse");
     COLOR_KEYS.map(|key| {
@@ -1921,6 +1928,47 @@ mod tests {
                 let text = contrast(fg, bg);
                 assert!(text >= 4.5, "{badge} text, {name}: {text}");
                 assert!(visible_on(bg, panel), "{badge} on the Tree, {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn tag_badges_are_grey_and_show_on_a_selected_row() {
+        for name in ["default-light", "default-dark"] {
+            let c = built_in_colors(name);
+            let (bg, fg) = (c.tag_badge, c.tag_badge_foreground);
+            assert!(bg.s < 0.15, "grey, {name}: {bg:?}");
+            let text = contrast(fg, bg);
+            assert!(text >= 4.5, "tag text, {name}: {text}");
+            // A Tree row, a selected one, and the commit's details.
+            let block = c
+                .panel_background
+                .blend(kit_theme(name).foreground.opacity(0.04));
+            for (under, color) in [
+                ("the Tree", c.panel_background),
+                ("a selected row", theme_color(name, "accent.background")),
+                ("the commit's details", block),
+            ] {
+                let under_rgb = gpui_kit::Rgba::from(color);
+                assert!(visible_on(bg, under_rgb), "tag on {under}, {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn selected_text_shows_in_the_editor_the_panels_and_the_commits_details() {
+        for name in ["default-light", "default-dark"] {
+            let kit = kit_theme(name);
+            let c = built_in_colors(name);
+            let block = c.panel_background.blend(kit.foreground.opacity(0.04));
+            for (under, color) in [
+                ("the editor", kit.background),
+                ("a panel", c.panel_background),
+                ("the commit's details", block),
+            ] {
+                let shown = Hsla::from(over(kit.selection, gpui_kit::Rgba::from(color)));
+                let ratio = contrast(shown, color);
+                assert!(ratio >= 1.25, "selection on {under}, {name}: {ratio}");
             }
         }
     }

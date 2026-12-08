@@ -48,9 +48,10 @@ use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
 };
 use crate::app::{
-    CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewBranch,
-    OpenInBrowse, PICTURE_CONTEXT, PullBranch, PushBranch, REVIEW_CONTEXT, ShowBranchCommits,
-    ShowUncommitted, ToggleDiffLayout, ToggleTree, UpdateBranch, ZoomInPicture, ZoomOutPicture,
+    CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewBranch, NextChange,
+    OpenInBrowse, PICTURE_CONTEXT, PreviousChange, PullBranch, PushBranch, REVIEW_CONTEXT,
+    ShowBranchCommits, ShowUncommitted, ToggleDiffLayout, ToggleTree, UpdateBranch, ZoomInPicture,
+    ZoomOutPicture,
 };
 use crate::browse::document::{DocUri, GitRev, image_format, is_image, is_svg};
 use crate::browse::{BrowseView, Reveal};
@@ -517,7 +518,7 @@ fn ref_badge(
                 .text_color(theme.foreground)
                 .child(name);
         }
-        RefKind::Tag => (theme.secondary, theme.secondary_foreground),
+        RefKind::Tag => (colors.tag_badge, colors.tag_badge_foreground),
     };
     badge.border_color(bg).bg(bg).text_color(fg).child(name)
 }
@@ -528,6 +529,27 @@ fn checkout_label(target: &CheckoutTarget) -> String {
         CheckoutTarget::Branch(name) => format!("Checkout {name}"),
         CheckoutTarget::Tag(name) => format!("Checkout Tag {name}"),
     }
+}
+
+/// The row of the change that ↓ (`forward`) or ↑ selects: the next or the previous one, or with no
+/// change selected the first or the last one. `None` at either end.
+fn step_change(rows: &[Row], forward: bool) -> Option<usize> {
+    let changes: Vec<(usize, bool)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, row)| match row {
+            Row::Change { selected, .. } => Some((ix, *selected)),
+            _ => None,
+        })
+        .collect();
+    let at = changes.iter().position(|(_, selected)| *selected);
+    let next = match (at, forward) {
+        (None, true) => 0,
+        (None, false) => changes.len().checked_sub(1)?,
+        (Some(at), true) => at + 1,
+        (Some(at), false) => at.checked_sub(1)?,
+    };
+    changes.get(next).map(|(ix, _)| *ix)
 }
 
 fn is_branch(category: Category) -> bool {
@@ -1118,6 +1140,10 @@ pub struct ReviewView {
     /// The worktree whose commit message the `commit_message` command is writing.
     generating: Option<PathBuf>,
     _generate_task: Option<Task<()>>,
+    /// Redraws the open Tree, so that its ages keep up with the clock.
+    _age_tick: Option<Task<()>>,
+    /// The list of changes, which ↓ and ↑ keep in view.
+    list_scroll: UniformListScrollHandle,
     /// The Tree, while it is open.
     tree: Option<TreeState>,
     /// The Tree's rows: a commit takes two lines, a graph-only line one.
@@ -1221,6 +1247,8 @@ impl ReviewView {
             _write_task: None,
             generating: None,
             _generate_task: None,
+            _age_tick: None,
+            list_scroll: UniformListScrollHandle::new(),
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
@@ -1506,6 +1534,25 @@ impl ReviewView {
         }
         self.selection = Some(sel.clone());
         self.load_preview(sel, change, cx);
+    }
+
+    /// ↓ and ↑: selects the next or the previous change of the list.
+    fn step_selection(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let rows = self.list_rows(cx);
+        let Some(ix) = step_change(&rows, forward) else {
+            return;
+        };
+        if let Row::Change {
+            worktree,
+            list,
+            index,
+            ..
+        } = &rows[ix]
+        {
+            self.select(worktree.clone(), list[*index].clone(), cx);
+            self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            cx.notify();
+        }
     }
 
     fn clear_diff(&mut self, cx: &mut Context<Self>) {
@@ -1803,6 +1850,30 @@ impl ReviewView {
         self.show_branches(after == Some(true), window, cx);
     }
 
+    /// Redraws the Tree while it shows a history, as often as `age_refresh` says.
+    fn tick_ages(&mut self, cx: &mut Context<Self>) {
+        self._age_tick = Some(
+            cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                loop {
+                    let delay =
+                        this.update(cx, |this, _| match this.tree.as_ref().map(|t| &t.history) {
+                            Some(Load::Ready(HistoryOutcome::Ready(h))) => {
+                                Some(history::age_refresh(h.newest(), history::unix_now()))
+                            }
+                            _ => None,
+                        });
+                    let Ok(Some(delay)) = delay else {
+                        break;
+                    };
+                    cx.background_executor().timer(delay).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }),
+        );
+    }
+
     /// Reads the local and origin's branches of the shown worktree, as the last fetch saw them,
     /// while the Tree is open. The old lists of the same worktree stay meanwhile. A pick that the
     /// new lists no longer have goes, and the Tree shows HEAD and the local branches again.
@@ -1895,6 +1966,7 @@ impl ReviewView {
         let open = self.session.read(cx).ui(cx).review_tree;
         let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
             self.tree = None;
+            self._age_tick = None;
             return;
         };
         let pick = self.tree_pick(&root);
@@ -1946,6 +2018,7 @@ impl ReviewView {
                     this.tree_list.splice(0..old, rows);
                     t.reading = false;
                     let again = std::mem::take(&mut t.again);
+                    this.tick_ages(cx);
                     cx.notify();
                     if again {
                         this.load_tree(cx);
@@ -3351,6 +3424,7 @@ impl ReviewView {
                 .collect::<Vec<_>>()
         })
         .size_full()
+        .track_scroll(&self.list_scroll)
         .into_any_element()
     }
 
@@ -3653,6 +3727,7 @@ impl ReviewView {
         let view = cx.entity().downgrade();
         let (mono, mono_size) = (theme.mono_font_family.clone(), theme.mono_font_size);
         let line_height = px((f32::from(mono_size) * 1.4).ceil().max(18.));
+        let now = history::unix_now();
         list(self.tree_list.clone(), move |ix, _, _| {
             let code = |text: String| {
                 Label::new(text)
@@ -3735,7 +3810,7 @@ impl ReviewView {
                         .child(refs)
                         .child(div().flex_1())
                         .child(
-                            Label::new(commit.when.clone())
+                            Label::new(history::relative_age(commit.time, now))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .truncate(),
@@ -4242,6 +4317,10 @@ impl Render for ReviewView {
             .track_focus(&self.focus)
             .key_context(REVIEW_CONTEXT)
             .on_action(cx.listener(Self::toggle_layout))
+            .on_action(cx.listener(|this, _: &NextChange, _, cx| this.step_selection(true, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousChange, _, cx| this.step_selection(false, cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &ToggleTree, window, cx| {
                     this.toggle_panel(false, window, cx)
@@ -4907,6 +4986,59 @@ mod tests {
             new_blob: Some("new".into()),
             lines: None,
         }
+    }
+
+    #[test]
+    fn down_and_up_step_through_the_changes_of_the_list() {
+        let list: Arc<[Change]> = Arc::from(vec![
+            picture_change(Category::Staged, ChangeKind::Modified),
+            picture_change(Category::Staged, ChangeKind::Added),
+            picture_change(Category::Unstaged, ChangeKind::Modified),
+        ]);
+        let worktree = PathBuf::from("/w");
+        let change = |index: usize, selected: Option<usize>| Row::Change {
+            worktree: worktree.clone(),
+            list: list.clone(),
+            index,
+            depth: 0,
+            selected: selected == Some(index),
+            checked: None,
+        };
+        let category = |category| Row::Category {
+            category,
+            count: 1,
+            worktree: worktree.clone(),
+            check: None,
+        };
+        let rows = |selected: Option<usize>| {
+            vec![
+                Row::Worktree {
+                    name: "w".into(),
+                    linked: false,
+                    refreshing: false,
+                },
+                category(Category::Staged),
+                change(0, selected),
+                change(1, selected),
+                category(Category::Unstaged),
+                change(2, selected),
+                Row::Note {
+                    text: "note".into(),
+                    tone: Tone::Muted,
+                    retry: None,
+                },
+            ]
+        };
+        // With no change selected, ↓ goes to the first change and ↑ to the last.
+        assert_eq!(step_change(&rows(None), true), Some(2));
+        assert_eq!(step_change(&rows(None), false), Some(5));
+        assert_eq!(step_change(&rows(Some(0)), true), Some(3));
+        // Over the row of the next category.
+        assert_eq!(step_change(&rows(Some(1)), true), Some(5));
+        assert_eq!(step_change(&rows(Some(2)), false), Some(3));
+        // At the ends the selection stays.
+        assert_eq!(step_change(&rows(Some(2)), true), None);
+        assert_eq!(step_change(&rows(Some(0)), false), None);
     }
 
     #[test]

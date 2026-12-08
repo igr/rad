@@ -78,14 +78,14 @@ Findings:
 
 Seen, not asked by the checks:
 
-- A ⌘-click on a path at the point of the previous click, with no pointer move between them, does nothing. After a move, the same ⌘-click opens the path (#137).
-- After ⌘3 back from Browse, the path under the still pointer is underlined although ⌘ is not held. The underline goes away at the next click (#137).
-- In Browse, a tab's path tooltip stayed on screen after the window got narrower, with no mouse move (#202).
-- Right after Go to File opened a file, Edit → Select All was off until a click in the text (#191).
-- ↓ and ↑ do not move the selection in Review's list of changes; only ⌘↓ (Open in Browse) is bound there (#196).
-- In default-light, a tag badge has the selection color (229, 229, 229) as its fill. So on a selected Tree row, a tag shows as text without its pill (#141).
-- The Tree's ages do not change while it shows. A new commit said "1 second ago" for 9 minutes, until the history was read again (#141).
-- In default-dark, selected text in a commit's details is hard to see: the selection color (43, 53, 73) is close to the block's (45, 47, 51) (#143).
+- A ⌘-click on a path at the point of the previous click, with no pointer move between them, does nothing. After a move, the same ⌘-click opens the path (#137). Fixed on 2026-12-08 (RAD tells Ghostty of a modifier key alone); not checked again (#207).
+- After ⌘3 back from Browse, the path under the still pointer is underlined although ⌘ is not held. The underline goes away at the next click (#137). Fixed on 2026-12-08 (a hidden terminal lets its modifier keys go); not checked again (#208).
+- In Browse, a tab's path tooltip stayed on screen after the window got narrower, with no mouse move (#202). Fixed on 2026-12-08; not checked again (#209).
+- Right after Go to File opened a file, Edit → Select All was off until a click in the text (#191). Fixed on 2026-12-08 (Enter no longer also closes the dialog a second time, which gave the focus back to what had it before ⌘K); not checked again (#210).
+- ↓ and ↑ do not move the selection in Review's list of changes; only ⌘↓ (Open in Browse) is bound there (#196). Fixed on 2026-12-08; not checked again (#211).
+- In default-light, a tag badge has the selection color (229, 229, 229) as its fill. So on a selected Tree row, a tag shows as text without its pill (#141). Fixed on 2026-12-08 (tags have their own grey, `tag_badge`); not checked again (#212).
+- The Tree's ages do not change while it shows. A new commit said "1 second ago" for 9 minutes, until the history was read again (#141). Fixed on 2026-12-08; not checked again (#213).
+- In default-dark, selected text in a commit's details is hard to see: the selection color (43, 53, 73) is close to the block's (45, 47, 51) (#143). Fixed on 2026-12-08 (default-dark selects in `#3871E1`); not checked again (#214).
 - This Mac's default browser is a browser chooser (Choosy), so the web link of #137 stopped at its picker.
 
 Batch S41 (2026-12-08, 07:57–08:07, RAD built with the fix of #147) checked #147 again and ran #139. #147 passed: on the first open after a start and after a restart, typed letters went into the search field and the cursor was on HEAD and local branches; after a new branch moved feat/one's row, the cursor was on feat/one, the pick. The rest of #147, the list step of #148 and #139 passed too.
@@ -752,6 +752,19 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
 | 206 | Open three files in Browse. In the editor, in Edit mode, press ⌥1 and ⌥9. In the Terminal view start two shells and press ⌥1 in the second | In the editor the keys type what the keyboard layout gives (on a US layout ¡ and ª), and the tab stays. In the Terminal view the second session stays shown: the key goes to the shell | **Passed** (2026-12-07, batch S34) |
+
+## Fixes of what the night run saw (added 2026-12-08)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 207 | In a shell, run `echo src/main.rs`. Click the path without ⌘ and keep the pointer still. Hold ⌘, then click the same point | With ⌘ held, the path under the still pointer is underlined, and the ⌘-click opens the file in Browse | Not run |
+| 208 | ⌘-click a path in a shell, so Browse shows the file, and keep the pointer still. Let ⌘ go, then press ⌘3 and let ⌘ go | While ⌘ is down after ⌘3 the path may be underlined; once ⌘ is up, the path under the pointer has no underline | Not run |
+| 209 | In Browse open tabs until the row is full. Hover the tab at the right end until its path tooltip shows. Without a mouse move, make the window narrower, so that the pointer is outside it | The tooltip goes away with the resize | Not run |
+| 210 | In Browse click a project's row in the Projects bar, press ⌘K, type a file's name and press Enter. Open the Edit menu, then press ⌘A. In the file tree click a file, press ⌘L, type a line and press Enter. Press ⌘K, type `zzzz` (no match) and press Enter | Go to File shows the file, and the editor has the focus: Edit → Select All is on, and ⌘A selects the text. Go to Line shows the line, and the arrow keys move the caret. With no match, Enter leaves Go to File open | Not run |
+| 211 | In Review, with changed files under Staged and Unstaged, press ↓ before any click. Click a file, press ↓ until the last file, then ↑. Make the window low, so that the list scrolls, and step past its end. Click in the diff and press ↓. Type in the commit message and press ↑ | ↓ with no file selected selects the first file. ↓ and ↑ select the next and the previous file, also across Staged and Unstaged, and the diff follows; at the last file ↓ does nothing. The selected file stays in view. In the diff ↓ scrolls the diff; in the commit message ↑ moves the caret | Not run |
+| 212 | In default-light and default-dark, open the Tree on a repository with a tag (v1.0). Look at the tagged commit's row, click it, and look at its details | The tag is a grey pill on the row, on the selected row and in the details | Not run |
+| 213 | Open the Tree, make a commit from a shell, and watch the new commit's age for 3 minutes without ⌘R | The age counts up: "1 second ago", then more seconds, then "2 minutes ago" and "3 minutes ago" | Not run |
+| 214 | In default-dark, click a commit in the Tree and select text of its message in the details. Select text in the editor (Browse) and in a search field | The selected text shows clearly in blue in all three | Not run |
 
 ## End-to-end walkthrough (M6)
 

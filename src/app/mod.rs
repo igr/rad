@@ -72,6 +72,8 @@ actions!(
         SelectProject,
         ToggleDiffLayout,
         OpenInBrowse,
+        NextChange,
+        PreviousChange,
         ShowUncommitted,
         ShowBranchCommits,
         CommitChecked,
@@ -228,6 +230,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // In Review ⌘T opens and closes the Tree instead.
         KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-down", OpenInBrowse, Some(REVIEW_CONTEXT)),
+        KeyBinding::new("down", NextChange, Some(REVIEW_CONTEXT)),
+        KeyBinding::new("up", PreviousChange, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-shift-w", CloseWindow, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-m", Minimize, Some(WINDOW_CONTEXT)),
@@ -701,6 +705,10 @@ mod tests {
             KeyBinding::new("cmd-[", ShowReview, Some("Input")),
             KeyBinding::new("cmd-]", ShowReview, Some("Input")),
             KeyBinding::new("escape", ShowReview, Some("Input")),
+            KeyBinding::new("down", ShowReview, Some("Input")),
+            KeyBinding::new("up", ShowReview, Some("Input")),
+            KeyBinding::new("down", ShowReview, Some("Diff")),
+            KeyBinding::new("up", ShowReview, Some("Diff")),
         ];
         bindings.extend(key_bindings());
         let keymap = Keymap::new(bindings);
@@ -808,6 +816,23 @@ mod tests {
         // ⌘↓: Open in Browse from Review, as IntelliJ's Jump to Source. The commit message field
         // keeps its own ⌘↓, because its "Input" context is deeper.
         assert!(does("cmd-down", &review, &OpenInBrowse));
+        // ↓ ↑: the next and the previous change in Review's list. A field, such as the commit
+        // message, and the diff keep their own ↓ ↑.
+        assert!(does("down", &review, &NextChange));
+        assert!(does("up", &review, &PreviousChange));
+        for inner in ["Input", "Diff"] {
+            let names = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, inner];
+            assert!(!does("down", &names, &NextChange), "down in {inner}");
+            assert!(!does("up", &names, &PreviousChange), "up in {inner}");
+        }
+        for names in [
+            &editor[..],
+            &browse_view[..],
+            &terminal[..],
+            &terminal_view[..],
+        ] {
+            assert!(!does("down", names, &NextChange), "down in {names:?}");
+        }
         // ⌘L: Go to Line in Browse, as in IntelliJ.
         assert!(does("cmd-l", &editor, &GoToLine));
         assert!(does("cmd-l", &browse_view, &GoToLine));

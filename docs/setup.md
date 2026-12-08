@@ -200,10 +200,11 @@ A theme is a JSON file in the UI kit's theme format (`name`, `mode`, `colors`, `
 | `git_conflict` | Browse file tree: a file with a merge conflict |
 | `branch_badge`, `branch_badge_foreground` | Review Tree: the badge of a branch name, and its text; `branch_badge` also outlines a branch of origin. The branch picker marks the checked-out branch with both |
 | `head_badge`, `head_badge_foreground` | Review Tree: the HEAD badge, and its text |
-| `base_badge`, `base_badge_foreground` | Review: the base button after Branch commits (it shows the base, such as `base: main`, and a click opens Change base) and the Tree's "base" badge on the commit that Branch commits compares against, and their text. A tag uses the kit's secondary color |
+| `base_badge`, `base_badge_foreground` | Review: the base button after Branch commits (it shows the base, such as `base: main`, and a click opens Change base) and the Tree's "base" badge on the commit that Branch commits compares against, and their text |
+| `tag_badge`, `tag_badge_foreground` | Review Tree: the badge of a tag, and its text. It must show on a selected row too, which has the kit's `accent` color |
 | `terminal` | The terminal colors: `background`, `foreground`, and a `palette` of the 16 ANSI colors, each `#rrggbb`. Without it the terminal uses Ghostty's own colors (as `default-light` does). A theme change recolors running terminals |
 
-In `default-dark` the title bar, the Projects bar and the side panels use Islands' main-window color (`#26282C`), and the center uses the darker island color (`#191A1C`). Its terminal uses IntelliJ's console colors.
+In `default-dark` the title bar, the Projects bar and the side panels use Islands' main-window color (`#26282C`), and the center uses the darker island color (`#191A1C`). Its terminal uses IntelliJ's console colors. The kit shows a text selection at 30% opacity at most, so `default-dark` selects in Islands' blue (`#3871E1`), not in IntelliJ's selection color (`#214283`), which would be too faint.
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing `rad` key, or `null`, uses the color of the built-in theme with the same mode. An invalid color does the same and shows a note; invalid `terminal` colors give a note and Ghostty's colors. A theme that is missing or cannot be read uses `default-light` and shows a note. The light Git colors are GitHub's; the dark ones are IntelliJ's.
 

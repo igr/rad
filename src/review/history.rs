@@ -5,6 +5,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, bail};
 
@@ -20,7 +21,7 @@ const FIELD: char = '\x1f';
 /// Starts the subject on a commit's second line.
 const SUBJECT: char = '\x1e';
 /// Two lines per commit, so Git draws the lanes of the second line too.
-const FORMAT: &str = "--format=%x1f%H%x1f%h%x1f%D%x1f%an%x1f%ar%n%x1e%s";
+const FORMAT: &str = "--format=%x1f%H%x1f%h%x1f%D%x1f%an%x1f%at%n%x1e%s";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeCommit {
@@ -30,8 +31,8 @@ pub struct TreeCommit {
     pub refs: String,
     pub subject: String,
     pub author: String,
-    /// Relative date, such as "2 days ago".
-    pub when: String,
+    /// The author date, in seconds since 1970. The Tree shows it as an age, such as "2 days ago".
+    pub time: i64,
 }
 
 /// One item of the text graph: a commit on two lines, or a line with only graph characters.
@@ -147,6 +148,15 @@ pub struct History {
 }
 
 impl History {
+    /// The author date of the newest commit.
+    pub fn newest(&self) -> Option<i64> {
+        self.lines
+            .iter()
+            .filter_map(|l| l.commit.as_ref())
+            .map(|c| c.time)
+            .max()
+    }
+
     /// The ref names of commit `id` as this history shows them. A commit that is not in HEAD's and
     /// the local branches' history has none (it left every branch), unless the history is cut:
     /// then it may be older (`None`). A picked branch's history does not know (`None`).
@@ -171,6 +181,63 @@ pub enum HistoryOutcome {
     Note(String),
 }
 
+/// Seconds since 1970.
+pub fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// The age of `time` at `now` (both in seconds since 1970), as Git's relative dates say it.
+pub fn relative_age(time: i64, now: i64) -> String {
+    let count = |n: i64, one: &str| {
+        let s = if n == 1 { "" } else { "s" };
+        format!("{n} {one}{s}")
+    };
+    let Some(seconds) = now.checked_sub(time).filter(|d| *d >= 0) else {
+        return "in the future".into();
+    };
+    if seconds < 90 {
+        return format!("{} ago", count(seconds, "second"));
+    }
+    let minutes = (seconds + 30) / 60;
+    if minutes < 90 {
+        return format!("{} ago", count(minutes, "minute"));
+    }
+    let hours = (minutes + 30) / 60;
+    if hours < 36 {
+        return format!("{} ago", count(hours, "hour"));
+    }
+    let days = (hours + 12) / 24;
+    if days < 14 {
+        return format!("{} ago", count(days, "day"));
+    }
+    if days < 70 {
+        return format!("{} ago", count((days + 3) / 7, "week"));
+    }
+    if days < 365 {
+        return format!("{} ago", count((days + 15) / 30, "month"));
+    }
+    if days < 1825 {
+        let months = (days * 12 * 2 + 365) / (365 * 2);
+        let years = count(months / 12, "year");
+        return match months % 12 {
+            0 => format!("{years} ago"),
+            m => format!("{years}, {} ago", count(m, "month")),
+        };
+    }
+    format!("{} ago", count((days + 183) / 365, "year"))
+}
+
+/// How soon the Tree's ages may read differently: in a second while the newest commit's age
+/// counts seconds, else in half a minute.
+pub fn age_refresh(newest: Option<i64>, now: i64) -> Duration {
+    match newest.map(|t| now - t) {
+        Some(age) if (0..90).contains(&age) => Duration::from_secs(1),
+        _ => Duration::from_secs(30),
+    }
+}
+
 /// Splits the `git log --graph` output into items: a commit's two lines become one item. Keeps
 /// the first `limit` commits; the flag is true when more followed.
 pub fn parse_history(text: &str, limit: usize) -> (Vec<TreeLine>, bool) {
@@ -193,7 +260,7 @@ pub fn parse_history(text: &str, limit: usize) -> (Vec<TreeLine>, bool) {
         }
         let mut field = fields.split(FIELD).map(str::to_string);
         let mut next = move || field.next().unwrap_or_default();
-        let (id, short, refs, author, when) = (next(), next(), next(), next(), next());
+        let (id, short, refs, author, time) = (next(), next(), next(), next(), next());
         let second = input
             .peek()
             .and_then(|l| l.split_once(SUBJECT))
@@ -212,7 +279,7 @@ pub fn parse_history(text: &str, limit: usize) -> (Vec<TreeLine>, bool) {
                 refs,
                 subject,
                 author,
-                when,
+                time: time.trim().parse().unwrap_or_default(),
             }),
         });
     }
@@ -406,12 +473,57 @@ pub(crate) mod tests {
 
     /// Two lines per commit, as Git prints them with `--graph`: the fields, then the subject
     /// under the lanes that go on.
-    const LOG: &str = "* \x1fAAA\x1faaa\x1fHEAD -> feature\x1fAnn\x1f2 days ago\n\
+    const LOG: &str = "* \x1fAAA\x1faaa\x1fHEAD -> feature\x1fAnn\x1f1700000300\n\
 | \x1eAdd x\n\
-| * \x1fBBB\x1fbbb\x1fmain\x1fBo\x1f3 days ago\n\
+| * \x1fBBB\x1fbbb\x1fmain\x1fBo\x1f1700000200\n\
 | | \x1eFix: a, b\n\
 |/\n\
-* \x1fCCC\x1fccc\x1f\x1fCy\x1f4 days ago\n  \x1eInitial\n";
+* \x1fCCC\x1fccc\x1f\x1fCy\x1f1700000100\n  \x1eInitial\n";
+
+    #[test]
+    fn ages_read_as_git_writes_them() {
+        let now = 1_700_000_000;
+        let age = |seconds: i64| relative_age(now - seconds, now);
+        assert_eq!(age(0), "0 seconds ago");
+        assert_eq!(age(1), "1 second ago");
+        assert_eq!(age(89), "89 seconds ago");
+        assert_eq!(age(90), "2 minutes ago");
+        assert_eq!(age(60), "60 seconds ago");
+        assert_eq!(age(60 * 89 + 29), "89 minutes ago");
+        assert_eq!(age(60 * 90), "2 hours ago");
+        assert_eq!(age(3600), "60 minutes ago");
+        assert_eq!(age(3600 * 35), "35 hours ago");
+        assert_eq!(age(3600 * 36), "2 days ago");
+        assert_eq!(age(86_400), "24 hours ago");
+        assert_eq!(age(86_400 * 13), "13 days ago");
+        assert_eq!(age(86_400 * 14), "2 weeks ago");
+        assert_eq!(age(86_400 * 69), "10 weeks ago");
+        assert_eq!(age(86_400 * 70), "2 months ago");
+        assert_eq!(age(86_400 * 364), "12 months ago");
+        assert_eq!(age(86_400 * 365), "1 year ago");
+        assert_eq!(age(86_400 * 400), "1 year, 1 month ago");
+        assert_eq!(age(86_400 * 800), "2 years, 2 months ago");
+        assert_eq!(age(86_400 * 1825), "5 years ago");
+        assert_eq!(relative_age(now + 5, now), "in the future");
+    }
+
+    #[test]
+    fn the_tree_redraws_each_second_while_its_newest_age_counts_seconds() {
+        let now = 1_700_000_000;
+        assert_eq!(age_refresh(Some(now - 1), now), Duration::from_secs(1));
+        assert_eq!(age_refresh(Some(now - 89), now), Duration::from_secs(1));
+        assert_eq!(age_refresh(Some(now - 90), now), Duration::from_secs(30));
+        assert_eq!(age_refresh(Some(now + 5), now), Duration::from_secs(30));
+        assert_eq!(age_refresh(None, now), Duration::from_secs(30));
+        let (lines, _) = parse_history(LOG, 10);
+        let history = History {
+            lines: lines.into(),
+            cut: false,
+            base_mark: None,
+            pick: TreePick::HeadAndLocal,
+        };
+        assert_eq!(history.newest(), Some(1_700_000_300));
+    }
 
     #[test]
     fn the_text_graph_splits_into_lines_and_commits() {
@@ -431,7 +543,7 @@ pub(crate) mod tests {
             (first.subject.as_str(), first.author.as_str()),
             ("Add x", "Ann")
         );
-        assert_eq!(first.when, "2 days ago");
+        assert_eq!(first.time, 1_700_000_300);
         assert_eq!(lines[1].graph2, "| | ");
         assert_eq!(lines[1].commit.as_ref().unwrap().subject, "Fix: a, b");
         assert_eq!(
@@ -733,7 +845,7 @@ pub(crate) mod tests {
                 refs: refs.into(),
                 subject: "s".into(),
                 author: "a".into(),
-                when: "now".into(),
+                time: 0,
             }),
         };
         let history = |cut| History {

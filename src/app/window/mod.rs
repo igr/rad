@@ -238,6 +238,26 @@ impl RadWindow {
                     this.reload_config(window, cx);
                 }
             }),
+            // GPUI keeps a tooltip while the pointer is in the bounds its element had when the
+            // tooltip came, and a resize sends no mouse event. So after a resize that leaves the
+            // pointer outside the window, a move to outside the window lets the tooltip go.
+            cx.observe_window_bounds(window, |_, window, cx| {
+                let viewport = Bounds::new(Point::default(), window.viewport_size());
+                if viewport.contains(&window.mouse_position()) || window.last_input_was_keyboard() {
+                    return;
+                }
+                window.defer(cx, |window, cx| {
+                    let modifiers = window.modifiers();
+                    window.dispatch_event(
+                        PlatformInput::MouseMove(MouseMoveEvent {
+                            position: point(px(-1.), px(-1.)),
+                            pressed_button: None,
+                            modifiers,
+                        }),
+                        cx,
+                    );
+                });
+            }),
         ];
         let weak = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {

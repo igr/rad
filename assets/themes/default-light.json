@@ -206,6 +206,8 @@
     "head_badge": "#B91C1C",
     "head_badge_foreground": "#FFFFFF",
     "base_badge": "#FACC15",
-    "base_badge_foreground": "#1C1917"
+    "base_badge_foreground": "#1C1917",
+    "tag_badge": "#D4D4D4",
+    "tag_badge_foreground": "#171717"
   }
 }

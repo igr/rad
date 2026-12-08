@@ -193,6 +193,13 @@ impl ProjectBrowse {
     }
 }
 
+/// The OK of a dialog whose field opens what Enter picks and closes the dialog itself. The field
+/// lets Enter go on to the dialog, whose own OK would close it once more, later, and give the focus
+/// back to what had it before the dialog, away from the file just opened.
+fn field_takes_enter(_: &ClickEvent, _: &mut Window, _: &mut App) -> bool {
+    false
+}
+
 pub struct BrowseView {
     session: Entity<Session>,
     pub language: Entity<LanguageManager>,
@@ -1152,7 +1159,11 @@ impl BrowseView {
         let qo = cx.new(|cx| QuickOpen::new(root, id, view, recent, active, window, cx));
         let field = qo.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Go to File").w(px(640.)).child(qo.clone())
+            dialog
+                .title("Go to File")
+                .w(px(640.))
+                .child(qo.clone())
+                .on_ok(field_takes_enter)
         });
         field.update(cx, |q, cx| q.focus(window, cx));
     }
@@ -1254,7 +1265,11 @@ impl BrowseView {
         let picker = cx.new(|cx| LinePicker::new(project, uri, text, view, window, cx));
         let field = picker.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title("Go to Line").w(px(360.)).child(picker.clone())
+            dialog
+                .title("Go to Line")
+                .w(px(360.))
+                .child(picker.clone())
+                .on_ok(field_takes_enter)
         });
         field.update(cx, |p, cx| p.focus(window, cx));
     }
