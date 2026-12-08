@@ -1550,6 +1550,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - With an empty field, the recent files are now the ones that are still on disk, not the ones that a walk listed. So ⌘K and Enter open the file before, also while the ignored files are not listed yet.
 - Tests: `go_to_file_lists_ignored_files_after_the_others_of_their_tier` is new. `listing_keeps_ignored_files_apart_and_skips_build_dirs_and_ds_store` (was `listing_and_text_search_respect_ignores_and_build_dirs`) and `an_empty_field_lists_the_recent_files_that_still_exist` check the new behavior. All three failed first. Manual check #216.
 
+## The line above a terminal is plain (2026-12-08)
+
+- The owner asked for a plainer line above the terminal. It now shows the command's icon, the session's name and its folder.
+- The session's name is in the regular font weight, not semibold.
+- The project's name is gone: the Terminal tabs show the sessions of one project, and the window title names it.
+- Running and Exited are gone: the dot in the session's tab is green while the session runs and red after it ends.
+- No test covers how the line looks. Manual check #217.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

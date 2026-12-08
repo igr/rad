@@ -316,7 +316,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 97 | Light and dark: in Terminal, a running session and an exited one (type `exit` in a shell); look at the session list, the header of each, and an open project's dot in the Projects bar | Each session row ends with a 7 px dot and has no "running" or "exited" text; the running session's dot has the green of the open project's dot, the exited one's is red; the header's "Running" has that green and "Exited" that red | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) |
+| 97 | Light and dark: in Terminal, a running session and an exited one (type `exit` in a shell); look at the session list, the header of each, and an open project's dot in the Projects bar | Each session row ends with a 7 px dot and has no "running" or "exited" text; the running session's dot has the green of the open project's dot, the exited one's is red; the header's "Running" has that green and "Exited" that red | **Passed** (2026-12-02, `dist/RAD.app`, looked at by the owner) (check text outdated: since 2026-12-08 the header has no Running or Exited; see #217) |
 
 ## One bottom bar height; Browse's bar (added 2026-12-02)
 
@@ -629,7 +629,7 @@ Use a data folder made by `tests/fixtures/make-test-workspace.sh`, plus a second
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 175 | In the Terminal view, start a shell and a command session, and look at the line above the terminal | It shows the icon, the project and session name ("work — fish"), the folder ("~/work") and Running or Exited; no shell path (such as `/opt/homebrew/bin/fish`) and no command | **Passed** (2026-12-06, check S22): "work — fish ~/work Running" for the shell and "work — Ends in 4 s ~/work Exited" for a command session that ended |
+| 175 | In the Terminal view, start a shell and a command session, and look at the line above the terminal | It shows the icon, the project and session name ("work — fish"), the folder ("~/work") and Running or Exited; no shell path (such as `/opt/homebrew/bin/fish`) and no command | **Passed** (2026-12-06, check S22): "work — fish ~/work Running" for the shell and "work — Ends in 4 s ~/work Exited" for a command session that ended (check text outdated: since 2026-12-08 the line has no project name and no Running or Exited; see #217) |
 | 176 | In Browse, open a file that has an outline | The outline's header shows only OUTLINE, without the word "structure" | **Passed** (2026-12-06, check S22): `app.yaml`'s outline has OUTLINE alone in its header |
 
 ## Details… popup and the rename dialog (added 2026-12-06)
@@ -772,6 +772,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 215 | In Browse, in a project with `frontend/src/Foo.java`, `src/FooBar.java`, `src/AFoo.java` and `src/foo/Bar.java`, press ⌘K and type `Foo.java`. Then type `foo.java`, then `Foo`, then `foo/Bar` | With `Foo.java`, Foo.java is first, then FooBar.java, then AFoo.java, and Bar.java is last: first a file whose name is the text, then names that start with it, then names that have its letters in order, then files that match only by their path. With `foo.java` and with `Foo`, Foo.java is first too. `foo/Bar` finds Bar.java | **Passed** (2026-12-08, checked by the owner in `dist/RAD.app`) |
 | 216 | In a Git project with an ignored file (for example `.env`, named in `.gitignore`), an ignored folder with a file in it, a `target` folder and a `.DS_Store`: press ⌘K and look at the line under the list. Type the ignored file's name, then a name that an ignored file and a file in Git both have. Open an ignored file with Go to File, then another file, then press ⌘K and Enter | The line under the list says how many files there are and how many Git ignores. The ignored files are listed, also the one in the ignored folder; a file in Git comes before an ignored file that matches as well. Files in `target` and `.DS_Store` are not listed. ⌘K and Enter open the ignored file again | **Passed** (2026-12-08, checked by the owner in `dist/RAD.app`) |
+
+## The line above a terminal (added 2026-12-08)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 217 | In the Terminal view, start a shell, then a command session that ends; look at the line above each terminal and at their tabs | The line shows the command's icon, the session's name in the regular font weight (not bold) and the folder, such as "fish ~/work"; it has no project name and no Running or Exited; the tab's dot is green while the session runs and red after it ends | Not run |
 
 ## End-to-end walkthrough (M6)
 

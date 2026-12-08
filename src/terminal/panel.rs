@@ -1080,14 +1080,6 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground)
                     .flex_1()
                     .truncate(),
-            )
-            .child(
-                Label::new(match &s.state {
-                    SessionState::Running => "Running",
-                    SessionState::Exited => "Exited",
-                })
-                .text_xs()
-                .text_color(state_color(&s.state, cx)),
             );
         // The session's commands, as Browse and Review have theirs in the bar at the bottom.
         let bar = crate::app::layout::bottom_bar(cx)
