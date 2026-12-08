@@ -1,4 +1,5 @@
-//! Layout the views share: the bottom bars, and side panel widths in a narrow window.
+//! Layout the views share: the bottom bars, the header lines, and side panel widths in a narrow
+//! window.
 //!
 //! Side panels (the Projects bar, Browse's files and outline, Review's list and Tree) keep the
 //! width the user gave them. In a window too narrow for that, they give up width, so the middle
@@ -27,6 +28,23 @@ pub fn bottom_bar(cx: &App) -> Div {
         .gap_1()
         .items_center()
         .border_t_1()
+        .border_color(cx.theme().border)
+}
+
+/// The height of every header line: an extra small button (20 px), 2 px above and below it, and
+/// the bottom border.
+pub const HEADER_LINE_HEIGHT: f32 = 25.;
+
+/// The line above Browse's editor, Review's diff and each terminal: all have
+/// [`HEADER_LINE_HEIGHT`], and their text is extra small.
+pub fn header_line(cx: &App) -> Div {
+    h_flex()
+        .flex_none()
+        .h(px(HEADER_LINE_HEIGHT))
+        .px_2()
+        .gap_2()
+        .items_center()
+        .border_b_1()
         .border_color(cx.theme().border)
 }
 

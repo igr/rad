@@ -807,6 +807,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 225 | In a project that has a `target` or `build` folder and files whose names start with a dot, open some folders. Open a second window. Choose View → Show Hidden Files, then View → Show Build Folders. Look at the View menu. Tap Shift twice and type "show". Press Esc twice (the first Esc clears the query), then open Browse's Show popup. Close it, and choose the two menu items again | The View menu has Show Build Folders, Show Hidden Files and Compact Folders together, after a separator. Each choice applies at once in both windows: the dot files, then the build folders leave the tree, and the other open folders stay open. Both items then have no check mark, in the menu and in the palette. `config.json` has `"show_hidden_files": false` and `"show_build_folders": false`. The popup shows both boxes unchecked. The second choices bring the files and folders back, with their check marks | **Passed** (2026-12-08, sandbox run in a RAD Test copy) |
 
+## One header line (added 2026-12-08)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 226 | Open a file in Browse. In Review, click a changed file. In the Terminal view, start a shell, then split its tab with ⇧⌘D. Compare the line under the tabs in Browse, the line above Review's diff and the line above each terminal | The three lines have the same height, the same left padding and the same extra small text. The terminal's line shows the session's icon, its name, its folder and Rename; the name of the half without the focus is grey. Review's line shows the worktree and the path in semibold, then the kind of change, Open in Browse and Split | **Passed** (2026-12-08, sandbox run in a RAD Test copy). In window captures, the four lines (Browse, Review and the two halves) were each 25 pt high, the bottom border included |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

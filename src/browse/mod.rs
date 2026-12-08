@@ -2674,12 +2674,7 @@ impl BrowseView {
         };
         let locatable = tree_file(&tab.uri, &p.tree).is_some();
         let mut col = v_flex().size_full().child(
-            h_flex()
-                .gap_2()
-                .px_2()
-                .py_0p5()
-                .border_b_1()
-                .border_color(cx.theme().border)
+            crate::app::layout::header_line(cx)
                 .when(locatable, |h| h.child(locate_button("locate", cx).xsmall()))
                 .child(
                     Label::new(header)

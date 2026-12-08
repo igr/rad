@@ -1303,16 +1303,11 @@ impl TerminalPanel {
         let id = s.id;
         let running = s.is_running();
         let muted = cx.theme().muted_foreground;
-        let header = h_flex()
-            .gap_2()
-            .px_3()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let header = crate::app::layout::header_line(cx)
             .child(command_icon(s.command.as_ref(), dark))
             .child(
                 Label::new(s.title.clone())
-                    .text_sm()
+                    .text_xs()
                     .when(!focused, |l| l.text_color(muted)),
             )
             .child(

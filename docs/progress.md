@@ -1586,6 +1586,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - In the code, `view_menu` makes the View menu, and the window method `flip_tree_option` serves the three actions `ToggleBuildFolders`, `ToggleHiddenFiles` and `ToggleCompactFolders`.
 - Tests: `the_view_menu_lists_the_file_tree_options_together` and `each_file_tree_option_marks_its_own_view_menu_item` are new. Both failed first. Manual check #225.
 
+## One header line (2026-12-08)
+
+- The owner asked for the line above a terminal to be as high as the line above Browse's editor. The line above Browse's editor, Review's diff and each terminal now comes from one function, `header_line` in `app/layout.rs`. It is 25 px high (`HEADER_LINE_HEIGHT`): an extra small button, 2 px above and below it, and the bottom border.
+- The text on these lines is extra small. The terminal's session name and Review's file path were small before, so their lines were higher. Review's path stays semibold, and the name of the other half of a split tab stays muted.
+- No unit test: the change is in what the views draw. Manual check #226.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
