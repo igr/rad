@@ -3,6 +3,7 @@
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 
 use super::*;
+use crate::app::ui;
 use crate::projects::model::{Group, GroupId, Project, ProjectId};
 use crate::projects::session::Session;
 
@@ -63,15 +64,7 @@ impl RadWindow {
         v_flex()
             .size_full()
             .bg(colors.projects_background)
-            .child(
-                h_flex().px_2().py_1().gap_1().child(
-                    Label::new("PROJECTS")
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground)
-                        .flex_1(),
-                ),
-            )
+            .child(ui::panel_title("Projects", cx))
             .child(
                 v_flex()
                     .id("project-list")
@@ -82,20 +75,16 @@ impl RadWindow {
                     .child(drop_out),
             )
             .child(
-                crate::app::layout::bottom_bar(cx)
+                ui::bottom_bar(cx)
                     .child(
-                        Button::new("projects-add-project")
-                            .small()
-                            .ghost()
+                        ui::bar_button("projects-add-project")
                             .icon(Icon::new(gpui_kit::assets::IconName::FolderPlus))
                             .label("Project")
                             .tooltip("Add Project Folder…")
                             .on_click(cx.listener(|this, _, _, cx| this.add_projects_to(None, cx))),
                     )
                     .child(
-                        Button::new("projects-add-group")
-                            .small()
-                            .ghost()
+                        ui::bar_button("projects-add-group")
                             .icon(Icon::new(gpui_kit::assets::IconName::LayersPlus))
                             .label("Group")
                             .tooltip("New Group…")
@@ -113,8 +102,7 @@ impl RadWindow {
         ws: &Session,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let colors = crate::config::colors(cx);
-        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let rows = crate::config::projects_row_colors(&crate::config::colors(cx));
         let id = project.id;
         let runtime = ws.runtime(id, cx);
         let (status, color) = match runtime.map(|r| (&r.discovery, r.exists)) {
@@ -135,66 +123,59 @@ impl RadWindow {
         };
         let sessions = self.terminal.read(cx).running_for_project(id);
         let is_selected = ws.selected_project(cx) == Some(id);
-        h_flex()
-            .id(SharedString::from(format!("open-{id}")))
-            .w_full()
-            .pl_2()
-            .pr_1()
-            .py_1()
-            .gap_1()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .when(is_selected, |d| d.bg(colors.projects_active))
-            .when(!is_selected, |d| d.hover(|d| d.bg(hover)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.session.update(cx, |s, cx| s.select_project(id, cx));
-                // The click gave keyboard focus to the window; give it back to the view once it
-                // shows the project, as the project chooser does.
-                cx.defer_in(window, |this, window, cx| {
-                    this.focus_current_view(window, cx)
-                });
-            }))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(Icon::new(gpui_kit::assets::IconName::Folder).xsmall())
-                            .child(
-                                Label::new(project.name.clone())
-                                    .text_sm()
-                                    .font_medium()
-                                    .flex_1()
-                                    .truncate(),
+        ui::two_line_row(
+            SharedString::from(format!("open-{id}")),
+            is_selected,
+            rows,
+            cx,
+        )
+        .pr_1()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.session.update(cx, |s, cx| s.select_project(id, cx));
+            // The click gave keyboard focus to the window; give it back to the view once it
+            // shows the project, as the project chooser does.
+            cx.defer_in(window, |this, window, cx| {
+                this.focus_current_view(window, cx)
+            });
+        }))
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(gpui_kit::assets::IconName::Folder).xsmall())
+                        .child(
+                            Label::new(project.name.clone())
+                                .text_sm()
+                                .font_medium()
+                                .flex_1()
+                                .truncate(),
+                        )
+                        .when(sessions > 0, |h| {
+                            h.child(
+                                h_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        Icon::new(gpui_kit::assets::IconName::SquareTerminal)
+                                            .xsmall(),
+                                    )
+                                    .child(Label::new(sessions.to_string()).text_xs()),
                             )
-                            .when(sessions > 0, |h| {
-                                h.child(
-                                    h_flex()
-                                        .gap_0p5()
-                                        .child(
-                                            Icon::new(gpui_kit::assets::IconName::SquareTerminal)
-                                                .xsmall(),
-                                        )
-                                        .child(Label::new(sessions.to_string()).text_xs()),
-                                )
-                            }),
-                    )
-                    .child(Label::new(status).text_xs().text_color(color).truncate()),
-            )
-            .child(
-                Button::new(SharedString::from(format!("close-{id}")))
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Close)
-                    .tooltip("Close Project")
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.request_close_projects(vec![id], window, cx);
-                    })),
-            )
-            .context_menu(self.project_menu(id, ws, cx))
+                        }),
+                )
+                .child(Label::new(status).text_xs().text_color(color).truncate()),
+        )
+        .child(
+            ui::close_button(SharedString::from(format!("close-{id}")))
+                .tooltip("Close Project")
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.request_close_projects(vec![id], window, cx);
+                })),
+        )
+        .context_menu(self.project_menu(id, ws, cx))
     }
 
     /// A group row: the fold chevron, a folder icon and the name.
@@ -204,18 +185,10 @@ impl RadWindow {
         ws: &Session,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let colors = crate::config::colors(cx);
-        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let rows = crate::config::projects_row_colors(&crate::config::colors(cx));
+        let hover = rows.hover;
         let (id, folded) = (group.id, group.folded);
-        h_flex()
-            .id(SharedString::from(format!("group-{id}")))
-            .w_full()
-            .px_2()
-            .py(px(3.))
-            .gap_1()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .hover(|d| d.bg(hover))
+        ui::list_row(SharedString::from(format!("group-{id}")), false, rows, cx)
             .drag_over::<DraggedProject>(move |s, _, _, _| s.bg(hover))
             .on_drop(cx.listener(move |this, d: &DraggedProject, _, cx| {
                 cx.stop_propagation();
@@ -254,19 +227,12 @@ impl RadWindow {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let colors = crate::config::colors(cx);
-        let hover = crate::config::row_colors(cx.theme(), &colors).projects_hover;
+        let rows = crate::config::projects_row_colors(&colors);
+        let hover = rows.hover;
         let id = project.id;
-        h_flex()
-            .id(SharedString::from(format!("list-{id}")))
-            .w_full()
+        ui::list_row(SharedString::from(format!("list-{id}")), false, rows, cx)
             // In a group, the name starts where the group's name does: past its chevron and icon.
             .pl(px(8. + depth as f32 * 32.))
-            .pr_2()
-            .py(px(3.))
-            .gap_1()
-            .rounded(cx.theme().radius)
-            .cursor_pointer()
-            .hover(|d| d.bg(hover))
             .on_click(cx.listener(move |this, _, window, cx| this.open_project(id, window, cx)))
             // A drop on a row puts the project in that row's place (onto itself: no change).
             .drag_over::<DraggedProject>(move |s, _, _, _| s.bg(hover))

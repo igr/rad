@@ -30,10 +30,11 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use crate::app::layout::{FittedLayout, fit_sides, scroll_to_shown, view_width};
+use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
 };
+use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
@@ -307,9 +308,7 @@ impl BrowseView {
         let on_open = view.clone();
         gpui_kit::component::popover::Popover::new("browse-show")
             .trigger(
-                Button::new("browse-show-button")
-                    .xsmall()
-                    .ghost()
+                ui::line_button("browse-show-button")
                     .icon(Icon::new(gpui_kit::assets::IconName::Funnel))
                     .tooltip("Show in the file tree"),
             )
@@ -2111,9 +2110,12 @@ fn reveals_text(reveal: &Reveal) -> bool {
     }
 }
 
-/// The height of a result row (Find References, Definition): room for a line of the code font.
+/// The height of a result row (Find References, Definition): a list row, higher when a line of
+/// the code font needs more room.
 fn result_row_height(code_font_size: Pixels) -> Pixels {
-    px((f32::from(code_font_size) * 1.5).ceil().max(20.))
+    px((f32::from(code_font_size) * 1.5)
+        .ceil()
+        .max(ui::LIST_ROW_HEIGHT))
 }
 
 /// The place of the `active` tab among the saved tabs; `None` when it is not saved.
@@ -2141,10 +2143,9 @@ fn tree_file<'a>(uri: &'a DocUri, tree: &FileTree) -> Option<&'a Path> {
     }
 }
 
-/// A Locate button: shows the file of the active tab in the file tree.
-fn locate_button(id: &'static str, cx: &Context<BrowseView>) -> Button {
-    Button::new(id)
-        .ghost()
+/// Makes `button` a Locate button: it shows the file of the active tab in the file tree.
+fn locate_button(button: Button, cx: &Context<BrowseView>) -> Button {
+    button
         .icon(Icon::new(gpui_kit::assets::IconName::Crosshair))
         .tooltip("Locate in the project tree")
         .on_click(cx.listener(|this, _, _, cx| this.locate_active(cx)))
@@ -2203,7 +2204,7 @@ impl BrowseView {
         let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let colors = crate::config::colors(cx);
-        let row_colors = crate::config::row_colors(cx.theme(), &colors);
+        let row_colors = crate::config::row_colors(cx.theme());
         let git: Vec<Option<Hsla>> = rows
             .iter()
             .map(|r| {
@@ -2214,7 +2215,7 @@ impl BrowseView {
                 })
             })
             .collect();
-        uniform_list("file-tree", rows.len(), move |range, _, _| {
+        uniform_list("file-tree", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| {
                     let row = rows[ix].clone();
@@ -2224,20 +2225,8 @@ impl BrowseView {
                     let is_selected = selected.as_ref() == Some(&path);
                     let (chevron, icon) = tree_row_icons(&row, dark);
                     let menu_path = path.clone();
-                    let el = h_flex()
-                        .id(("tree-row", ix))
-                        .w_full()
-                        .h(px(22.))
-                        .pl(px(8. + row.depth as f32 * 14.))
-                        .gap_1()
-                        .border_1()
-                        .border_color(if is_selected {
-                            row_colors.selected_border
-                        } else {
-                            transparent_black()
-                        })
-                        .when(is_selected, |d| d.bg(row_colors.selected))
-                        .when(!is_selected, |d| d.hover(|d| d.bg(row_colors.hover)))
+                    let el = ui::list_row(("tree-row", ix), is_selected, row_colors, cx)
+                        .pl(ui::indent(row.depth))
                         // Rows without a chevron keep its space, so icons and names line up.
                         .child(div().flex_none().size_3().when_some(chevron, |d, c| {
                             d.child(Icon::new(c).xsmall().text_color(muted))
@@ -2321,7 +2310,7 @@ impl BrowseView {
         let results = s.results.clone();
         let view = cx.entity().downgrade();
         let muted = cx.theme().muted_foreground;
-        let accent = cx.theme().accent;
+        let rows = crate::config::row_colors(cx.theme());
         v_flex()
             .size_full()
             .gap_1()
@@ -2331,12 +2320,9 @@ impl BrowseView {
                 h_flex()
                     .gap_1()
                     .child(
-                        Button::new("case")
-                            .xsmall()
+                        ui::toggle_button("case", s.case_sensitive)
                             .label("Aa")
                             .tooltip("Match case")
-                            .when(s.case_sensitive, |b| b.primary())
-                            .when(!s.case_sensitive, |b| b.ghost())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) =
                                     this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
@@ -2347,12 +2333,9 @@ impl BrowseView {
                             })),
                     )
                     .child(
-                        Button::new("regex")
-                            .xsmall()
+                        ui::toggle_button("regex", s.regex)
                             .label(".*")
                             .tooltip("Regular expression")
-                            .when(s.regex, |b| b.primary())
-                            .when(!s.regex, |b| b.ghost())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) =
                                     this.projects.get_mut(&id).and_then(|p| p.search.as_mut())
@@ -2372,27 +2355,28 @@ impl BrowseView {
             )
             .child(
                 div().flex_1().min_h_0().child(
-                    uniform_list("search-results", results.len(), move |range, _, _| {
+                    uniform_list("search-results", results.len(), move |range, _, cx| {
                         range
                             .map(|ix| {
                                 let m = results[ix].clone();
                                 let rel = path_label(&m.path, &root);
                                 let view = view.clone();
-                                v_flex()
-                                    .id(("search-row", ix))
-                                    .h(px(36.))
-                                    .px_2()
-                                    .hover(|d| d.bg(accent.opacity(0.5)))
+                                ui::two_line_row(("search-row", ix), false, rows, cx)
                                     .child(
-                                        Label::new(format!("{}:{}", rel, m.line + 1))
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .truncate(),
-                                    )
-                                    .child(
-                                        Label::new(m.line_text.trim().to_string())
-                                            .text_sm()
-                                            .truncate(),
+                                        v_flex()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                Label::new(format!("{}:{}", rel, m.line + 1))
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .truncate(),
+                                            )
+                                            .child(
+                                                Label::new(m.line_text.trim().to_string())
+                                                    .text_sm()
+                                                    .truncate(),
+                                            ),
                                     )
                                     .on_click(move |_, window, cx| {
                                         let m = m.clone();
@@ -2429,25 +2413,13 @@ impl BrowseView {
             .size_full()
             .when(searching, |v| {
                 v.key_context(FIND_IN_PROJECT_CONTEXT).child(
-                    h_flex()
-                        .gap_1()
-                        .p_1()
-                        .child(
-                            Label::new("Find in Project")
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .child(div().flex_1())
-                        .child(
-                            Button::new("close-search")
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .tooltip("Back to Files (Esc)")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.close_find_in_project(window, cx)
-                                })),
-                        ),
+                    ui::panel_title("Find in Project", cx).child(
+                        ui::close_button("close-search")
+                            .tooltip("Back to Files (Esc)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_find_in_project(window, cx)
+                            })),
+                    ),
                 )
             })
             .child(div().flex_1().min_h_0().child(match mode {
@@ -2461,13 +2433,10 @@ impl BrowseView {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
         };
-        let mut bar = h_flex()
+        let mut bar = ui::tab_bar(cx)
             .id("tabs")
             .overflow_x_scroll()
-            .track_scroll(&self.tab_scroll)
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().tab_bar);
+            .track_scroll(&self.tab_scroll);
         for (ix, tab) in p.tabs.iter().enumerate() {
             let active = p.active == Some(ix);
             let missing = matches!(
@@ -2483,16 +2452,7 @@ impl BrowseView {
                 DocUri::Virtual(s) => s.clone(),
             };
             bar = bar.child(
-                h_flex()
-                    .id(("tab", ix))
-                    .gap_1()
-                    .pl_3()
-                    .pr_1()
-                    .py_1()
-                    .border_r_1()
-                    .border_color(cx.theme().border)
-                    .when(active, |d| d.bg(cx.theme().tab_active))
-                    .cursor_pointer()
+                ui::tab(("tab", ix), active, cx)
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                             .build(window, cx)
@@ -2504,28 +2464,22 @@ impl BrowseView {
                         }
                     }))
                     .child(
-                        Label::new(title)
-                            .text_sm()
+                        ui::tab_label(title, active, cx)
                             // Edit mode (⌘E).
                             .when(tab.editing, |l| l.font_bold())
                             .when(tab.preview, |l| l.italic())
-                            .when(missing, |l| l.line_through())
-                            .when(!active, |l| l.text_color(cx.theme().muted_foreground)),
+                            .when(missing, |l| l.line_through()),
                     )
                     // Unsaved changes.
                     .when(tab.dirty, |d| d.child(Label::new("●").text_xs()))
-                    .child(
-                        Button::new(("close-tab", ix))
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                // The tab under the button must not take the click too: it
-                                // would select the closed tab's place.
-                                cx.stop_propagation();
-                                this.request_close_tab(id, ix, window, cx)
-                            })),
-                    ),
+                    .child(ui::close_button(("close-tab", ix)).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            // The tab under the button must not take the click too: it
+                            // would select the closed tab's place.
+                            cx.stop_propagation();
+                            this.request_close_tab(id, ix, window, cx)
+                        },
+                    ))),
             );
         }
         bar.into_any_element()
@@ -2673,9 +2627,14 @@ impl BrowseView {
             _ => None,
         };
         let locatable = tree_file(&tab.uri, &p.tree).is_some();
+        let zoom = picture
+            .as_ref()
+            .map(|path| (tab.zoom, self.picture_fit(path, window, cx)));
         let mut col = v_flex().size_full().child(
-            crate::app::layout::header_line(cx)
-                .when(locatable, |h| h.child(locate_button("locate", cx).xsmall()))
+            ui::header_line(cx)
+                .when(locatable, |h| {
+                    h.child(locate_button(ui::line_button("locate"), cx))
+                })
                 .child(
                     Label::new(header)
                         .text_xs()
@@ -2704,6 +2663,17 @@ impl BrowseView {
                             .text_color(cx.theme().muted_foreground),
                     )
                 })
+                .when_some(zoom, |h, (zoom, fit)| {
+                    let set = cx.listener(move |this, zoom: &Zoom, _, cx| {
+                        this.set_picture_zoom(id, *zoom, cx)
+                    });
+                    h.child(zoom_buttons(
+                        "picture-zoom",
+                        zoom,
+                        fit,
+                        move |zoom, window, cx| set(&zoom, window, cx),
+                    ))
+                })
                 .when(svg, |h| {
                     let (label, tooltip) = if tab.source {
                         ("Image", "Show the picture (⇧⌘V)")
@@ -2711,9 +2681,7 @@ impl BrowseView {
                         ("Source", "Show the SVG source (⇧⌘V)")
                     };
                     h.child(
-                        Button::new("svg-source")
-                            .xsmall()
-                            .ghost()
+                        ui::line_button("svg-source")
                             .label(label)
                             .tooltip(tooltip)
                             .on_click(
@@ -2878,24 +2846,14 @@ impl BrowseView {
     }
 
     /// The bar at the bottom of the editor column, also under the results panel and the outline:
-    /// Locate and the language server's state on the left; Edit or View, the zoom of a picture and
-    /// Copy Path on the right.
-    fn render_bottom_bar(
-        &self,
-        id: ProjectId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    /// Locate and the language server's state on the left; Edit or View and Copy Path on the
+    /// right.
+    fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
-        let zoom = self
-            .active_picture(id)
-            .map(|(tab, path)| (tab.zoom, path.to_path_buf()))
-            .map(|(zoom, path)| (zoom, self.picture_fit(&path, window, cx)));
         let locatable = tree_file(&tab.uri, &p.tree).is_some();
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
-        let has_reference = reference.is_some();
         let edit = document::edit_button_label(
             tab.editing,
             &tab.uri,
@@ -2908,18 +2866,15 @@ impl BrowseView {
             LanguageStatus::Failed(_) | LanguageStatus::Unavailable(_)
         );
         Some(
-            crate::app::layout::bottom_bar(cx)
-                .px_2()
+            ui::bottom_bar(cx)
                 .when(locatable, |bar| {
                     bar.child(
                         div()
                             .flex_none()
-                            .child(locate_button("locate-bar", cx).small().label("Locate")),
+                            .child(locate_button(ui::bar_button("locate-bar"), cx).label("Locate")),
                     )
                     // A line, so "Locate" and the language server's state do not read as one phrase.
-                    .when(label.is_some(), |bar| {
-                        bar.child(crate::app::layout::bar_divider(cx))
-                    })
+                    .when(label.is_some(), |bar| bar.child(ui::bar_divider(cx)))
                 })
                 .children(
                     label
@@ -2937,9 +2892,7 @@ impl BrowseView {
                     let editing = tab.editing;
                     bar.child(
                         div().flex_none().child(
-                            Button::new("toggle-edit")
-                                .small()
-                                .ghost()
+                            ui::bar_button("toggle-edit")
                                 .icon(Icon::new(if editing {
                                     gpui_kit::assets::IconName::BookOpen
                                 } else {
@@ -2956,17 +2909,6 @@ impl BrowseView {
                                 ),
                         ),
                     )
-                })
-                .when_some(zoom, |bar, (zoom, fit)| {
-                    let set = cx.listener(move |this, zoom: &Zoom, _, cx| {
-                        this.set_picture_zoom(id, *zoom, cx)
-                    });
-                    bar.child(zoom_buttons("picture-zoom", zoom, fit, move |zoom, window, cx| {
-                        set(&zoom, window, cx)
-                    }))
-                    .when(has_reference, |bar| {
-                        bar.child(crate::app::layout::bar_divider(cx))
-                    })
                 })
                 .when_some(reference, |bar, reference| {
                     bar.child(
@@ -2995,14 +2937,7 @@ impl BrowseView {
             .size_full()
             .border_l_1()
             .border_color(cx.theme().border)
-            .child(
-                h_flex().px_2().py_1().child(
-                    Label::new("OUTLINE")
-                        .text_xs()
-                        .font_semibold()
-                        .text_color(cx.theme().muted_foreground),
-                ),
-            );
+            .child(ui::panel_title("Outline", cx));
         // Browse shows the outline only for a file whose language has one.
         let Some(e) = entry else {
             return col.into_any_element();
@@ -3022,22 +2957,18 @@ impl BrowseView {
             return col.into_any_element();
         }
         let view = cx.entity().downgrade();
-        let accent = cx.theme().accent;
+        let row_colors = crate::config::row_colors(cx.theme());
         let muted = cx.theme().muted_foreground;
         col.child(
             div().flex_1().min_h_0().child(
-                uniform_list("outline", rows.len(), move |range, _, _| {
+                uniform_list("outline", rows.len(), move |range, _, cx| {
                     range
                         .map(|ix| {
                             let row = &rows[ix];
                             let view = view.clone();
                             let sel = row.selection.clone();
-                            h_flex()
-                                .id(("outline-row", ix))
-                                .h(px(22.))
-                                .pl(px(6. + row.depth as f32 * 12.))
-                                .gap_1()
-                                .hover(|d| d.bg(accent.opacity(0.5)))
+                            ui::list_row(("outline-row", ix), false, row_colors, cx)
+                                .pl(ui::indent(row.depth))
                                 .when(!row.kind.label().is_empty(), |d| {
                                     d.child(
                                         Label::new(row.kind.label()).text_xs().text_color(muted),
@@ -3100,7 +3031,7 @@ impl BrowseView {
             }
         }
         let view = cx.entity().downgrade();
-        let accent = cx.theme().accent;
+        let row_colors = crate::config::row_colors(cx.theme());
         let muted = cx.theme().muted_foreground;
         let mono = cx.theme().mono_font_family.clone();
         let mono_size = cx.theme().mono_font_size;
@@ -3110,48 +3041,35 @@ impl BrowseView {
                 .h(px(220.))
                 .border_t_1()
                 .border_color(cx.theme().border)
-                .child(
-                    h_flex()
-                        .px_2()
-                        .py_0p5()
-                        .bg(cx.theme().tab_bar)
-                        .child(
-                            Label::new(r.title.clone())
-                                .text_xs()
-                                .font_semibold()
-                                .flex_1(),
-                        )
-                        .child(
-                            Button::new("close-results")
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(p) = this.projects.get_mut(&id) {
-                                        p.close_results();
-                                    }
-                                    cx.notify();
-                                })),
-                        ),
-                )
+                .child(ui::panel_title(&r.title, cx).child(
+                    ui::close_button("close-results").on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            if let Some(p) = this.projects.get_mut(&id) {
+                                p.close_results();
+                            }
+                            cx.notify();
+                        },
+                    )),
+                ))
                 .when_some(r.note.clone(), |d, n| {
                     d.child(Label::new(n).text_sm().px_2().py_1())
                 })
                 .child(
                     div().flex_1().min_h_0().child(
-                        uniform_list("results", rows.len(), move |range, _, _| {
+                        uniform_list("results", rows.len(), move |range, _, cx| {
                             range
                                 .map(|ix| {
                                     let (uri, text, target) = rows[ix].clone();
                                     let view = view.clone();
                                     let is_header = target.is_none();
-                                    h_flex()
-                                        .id(("result-row", ix))
-                                        .h(row_height)
-                                        .px_2()
-                                        .when(!is_header, |d| {
-                                            d.pl_4().hover(|d| d.bg(accent.opacity(0.5)))
-                                        })
+                                    // A file's name is not a place to go to.
+                                    let row = if is_header {
+                                        ui::list_line(("result-row", ix))
+                                    } else {
+                                        ui::list_row(("result-row", ix), false, row_colors, cx)
+                                            .pl_4()
+                                    };
+                                    row.h(row_height)
                                         .child(
                                             Label::new(text)
                                                 .text_xs()
@@ -3190,15 +3108,6 @@ impl BrowseView {
     }
 }
 
-/// A side panel (files, outline) on the theme's panel color.
-fn side_panel(content: AnyElement, cx: &App) -> AnyElement {
-    v_flex()
-        .size_full()
-        .bg(crate::config::colors(cx).panel_background)
-        .child(content)
-        .into_any_element()
-}
-
 /// The bottom bar's language text: the server and its state, with the whole message on hover.
 fn render_language_status(
     status: &LanguageStatus,
@@ -3228,8 +3137,7 @@ fn language_details(title: String, message: String) -> impl IntoElement {
     gpui_kit::component::popover::Popover::new("language-details")
         .anchor(Anchor::BottomLeft)
         .trigger(
-            Button::new("language-details-button")
-                .small()
+            ui::bar_button("language-details-button")
                 .icon(Icon::new(IconName::CircleAlert))
                 .label("Details…"),
         )
@@ -3478,7 +3386,7 @@ impl Render for BrowseView {
                             .size(px(outline_width))
                             .size_range(fit.range(140.0..520.0))
                             .fixed()
-                            .child(side_panel(self.render_outline(id, cx), cx)),
+                            .child(ui::side_panel(cx).child(self.render_outline(id, cx))),
                     )
                     .into_any_element()
             }
@@ -3505,7 +3413,7 @@ impl Render for BrowseView {
                     .size(px(file_panel_width))
                     .size_range(files_fit.range(160.0..600.0))
                     .fixed()
-                    .child(side_panel(self.render_left(id, cx), cx)),
+                    .child(ui::side_panel(cx).child(self.render_left(id, cx))),
             )
             // The outline ends above the bottom bar, which runs under the editor and the outline.
             .child(
@@ -3514,32 +3422,22 @@ impl Render for BrowseView {
                         .size_full()
                         .min_w_0()
                         .child(div().flex_1().min_h_0().child(editor_and_outline))
-                        .children(self.render_bottom_bar(id, window, cx)),
+                        .children(self.render_bottom_bar(id, cx)),
                 ),
             );
-        let top_row = h_flex()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
+        let top_row = ui::top_row(cx)
             .child(self.render_show(cx))
             .child(
-                Button::new("go-to-file")
-                    .xsmall()
-                    .ghost()
+                ui::line_button("go-to-file")
                     .icon(IconName::Search)
                     .label("Go to File…")
                     .tooltip("Go to File (⌘K)")
                     .on_click(cx.listener(|this, _, window, cx| this.quick_open(window, cx))),
             )
             .child(
-                Button::new("find-in-project")
-                    .xsmall()
+                ui::toggle_button("find-in-project", searching)
                     .icon(Icon::new(gpui_kit::assets::IconName::TextSearch))
                     .label("Find in Project…")
-                    .when(searching, |b| b.primary())
-                    .when(!searching, |b| b.ghost())
                     .tooltip("Find in Project (⌘⇧F)")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.toggle_find_in_project(window, cx)),
@@ -3548,12 +3446,9 @@ impl Render for BrowseView {
             .child(div().flex_1())
             .when(markdown, |row| {
                 row.child(
-                    Button::new("browse-preview")
-                        .xsmall()
+                    ui::toggle_button("browse-preview", preview)
                         .icon(IconName::Eye)
                         .label("Preview")
-                        .when(preview, |b| b.primary())
-                        .when(!preview, |b| b.ghost())
                         .tooltip(if preview {
                             "Show the Markdown source (⇧⌘V)"
                         } else {
@@ -3569,12 +3464,9 @@ impl Render for BrowseView {
                 // Only where it leads to a definition; while its panel is open, also to close it.
                 row.when(definitions || self.definition.leads, |row| {
                     row.child(
-                        Button::new("definition")
-                            .xsmall()
+                        ui::toggle_button("definition", definitions)
                             .icon(Icon::new(gpui_kit::assets::IconName::LocateFixed))
                             .label("Definition")
-                            .when(definitions, |b| b.primary())
-                            .when(!definitions, |b| b.ghost())
                             .tooltip("Go to Definition (⌘B)")
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.click_nav(NavKind::Definitions, w, cx)
@@ -3582,12 +3474,9 @@ impl Render for BrowseView {
                     )
                 })
                 .child(
-                    Button::new("references")
-                        .xsmall()
+                    ui::toggle_button("references", references)
                         .icon(Icon::new(gpui_kit::assets::IconName::Waypoints))
                         .label("References")
-                        .when(references, |b| b.primary())
-                        .when(!references, |b| b.ghost())
                         .tooltip("Find References (⌘U)")
                         .on_click(
                             cx.listener(|this, _, w, cx| {
@@ -3598,12 +3487,9 @@ impl Render for BrowseView {
             })
             .when(has_outline, |row| {
                 row.child(
-                    Button::new("browse-outline")
-                        .xsmall()
+                    ui::toggle_button("browse-outline", show_outline)
                         .icon(Icon::new(gpui_kit::assets::IconName::ListTree))
                         .label("Outline")
-                        .when(show_outline, |b| b.primary())
-                        .when(!show_outline, |b| b.ghost())
                         .tooltip("Show the file's outline (⌘O)")
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_outline(cx))),
                 )
@@ -4013,9 +3899,9 @@ mod tests {
     }
 
     #[test]
-    fn result_rows_grow_with_the_code_font() {
-        assert_eq!(result_row_height(px(13.)), px(20.));
-        assert_eq!(result_row_height(px(16.)), px(24.));
+    fn result_rows_are_list_rows_that_grow_with_the_code_font() {
+        assert_eq!(result_row_height(px(13.)), px(24.));
+        assert_eq!(result_row_height(px(17.)), px(26.));
         assert_eq!(result_row_height(px(30.)), px(45.));
     }
 

@@ -1592,6 +1592,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The text on these lines is extra small. The terminal's session name and Review's file path were small before, so their lines were higher. Review's path stays semibold, and the name of the other half of a split tab stays muted.
 - No unit test: the change is in what the views draw. Manual check #226.
 
+## One set of UI parts (2026-12-08)
+
+- The owner asked for one configuration in the code for the UI parts. `app/ui.rs` now holds the sizes of the bars, titles, buttons, tabs and list rows, and one function for each part: `top_row`, `tab_bar`, `tab`, `header_line`, `bottom_bar`, `panel_title`, `side_panel`, `bar_button`, `line_button`, `toggle_button`, `close_button`, `list_line`, `list_row` and `two_line_row`. The views call these functions. `app/layout.rs` keeps only the math that fits side panels into a narrow window. Design: `docs/superpowers/specs/2026-12-08-ui-components-design.md`.
+- Every list has the file tree's colors (`config::row_colors`): the kit's list selection with its border, and a faint hover. The Projects bar keeps its own colors (`config::projects_row_colors`). A commit in Review's Tree gets the selection color without the border, so the graph's lines stay joined. List rows do not show a pointing hand.
+- What changed on the screen: rows of the file tree and the outline are 24 px (were 22), the Projects bar's group and list rows 24 px (were 26), past sessions 24 px (were 20), and the results of Find in Project 44 px (were 36). The outline indents 14 px a level (was 12). The panel titles are 28 px, upper case and semibold, and the References title has no background. Browse's bottom bar has the padding of the other bottom bars, and its picture zoom buttons moved to the header line, as in Review. Review's Tree line is a header line. Details…, Open in Browse and Retry have no border. Browse's tab bar keeps its height when no file is open.
+- Tests: `selection_and_hover_stay_visible_on_every_list_and_the_projects_bar` now also checks the view and dialog backgrounds, and `result_rows_are_list_rows_that_grow_with_the_code_font` makes a result row at least a list row high. Both failed first. Manual check #227 passed in a sandbox run.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

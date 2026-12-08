@@ -7,12 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    label::Label,
-    menu::ContextMenuExt as _,
-    v_flex,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex, label::Label,
+    menu::ContextMenuExt as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,6 +20,7 @@ use super::ghostty::TerminalEvent;
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
+use crate::app::ui;
 use crate::app::{
     NextSession, PreviousSession, RenameSession, SplitDown, SplitRight, SwitchHalf,
     TERMINAL_VIEW_CONTEXT, step_index,
@@ -1069,6 +1066,7 @@ impl TerminalPanel {
             Some(Some(list)) => list,
         };
         let now = SystemTime::now();
+        let rows_colors = crate::config::row_colors(cx.theme());
         let (id, more_id) = match agent {
             Agent::Claude => ("past-claude", "more-claude"),
             Agent::Codex => ("past-codex", "more-codex"),
@@ -1082,15 +1080,9 @@ impl TerminalPanel {
             .map(|(i, past)| {
                 let command = agent.resume(&program, past);
                 let title = SharedString::from(past.title.clone());
-                h_flex()
-                    .id((id, i))
-                    .gap_2()
+                ui::list_row((id, i), false, rows_colors, cx)
                     .pl(px(28.))
                     .pr_1()
-                    .py(px(2.))
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
                     .child(Label::new(title.clone()).text_xs().truncate().flex_1())
                     .child(
                         Label::new(history::age(now, past.modified))
@@ -1108,14 +1100,9 @@ impl TerminalPanel {
             .collect();
         if list.len() > listed {
             rows.push(
-                div()
-                    .id(more_id)
+                ui::list_row(more_id, false, rows_colors, cx)
                     .pl(px(28.))
                     .pr_1()
-                    .py(px(2.))
-                    .rounded(cx.theme().radius)
-                    .cursor_pointer()
-                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
                     .child(Label::new("…more").text_xs().text_color(muted))
                     .on_click(cx.listener(move |this, _, _, cx| this.list_more(agent, cx)))
                     .into_any_element(),
@@ -1133,7 +1120,6 @@ impl TerminalPanel {
         dark: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let theme = cx.theme();
         let has_sessions = self.has_sessions(project);
         let mut tabs = h_flex()
             .id("terminal-tabs")
@@ -1142,20 +1128,7 @@ impl TerminalPanel {
             .track_scroll(&self.tab_scroll);
         for &tab in row {
             let active = tab == shown;
-            let label = |text: String| {
-                Label::new(text)
-                    .text_sm()
-                    .when(!active, |l| l.text_color(theme.muted_foreground))
-            };
-            let base = h_flex()
-                .gap_1()
-                .pl_3()
-                .pr_1()
-                .py_1()
-                .border_r_1()
-                .border_color(theme.border)
-                .when(active, |d| d.bg(theme.tab_active))
-                .cursor_pointer();
+            let label = |text: String| ui::tab_label(text, active, cx);
             let element = match tab {
                 Tab::Session(id) => {
                     // A split tab shows, and renames, the half that has the focus.
@@ -1163,7 +1136,7 @@ impl TerminalPanel {
                     let Some(s) = self.sessions.iter().find(|s| s.id == half) else {
                         continue;
                     };
-                    base.id(("terminal-tab", id.0))
+                    ui::tab(("terminal-tab", id.0), active, cx)
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.select_tab(project, tab, window, cx);
                             if ev.click_count() == 2 {
@@ -1182,21 +1155,16 @@ impl TerminalPanel {
                                 .rounded_full()
                                 .bg(state_color(&s.state, cx)),
                         )
-                        .child(
-                            Button::new(("close-terminal-tab", id.0))
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    // The tab under the button must not take the click too.
-                                    cx.stop_propagation();
-                                    this.request_close_tab(id, window, cx)
-                                })),
-                        )
+                        .child(ui::close_button(("close-terminal-tab", id.0)).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                // The tab under the button must not take the click too.
+                                cx.stop_propagation();
+                                this.request_close_tab(id, window, cx)
+                            }),
+                        ))
                         .into_any_element()
                 }
-                Tab::New => base
-                    .id("terminal-new-tab")
+                Tab::New => ui::tab("terminal-new-tab", active, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_tab(project, Tab::New, window, cx)
                     }))
@@ -1204,36 +1172,25 @@ impl TerminalPanel {
                     .child(label("New Session".into()))
                     // The lone New Session tab of a project without sessions does not close.
                     .when(has_sessions, |d| {
-                        d.child(
-                            Button::new("close-new-tab")
-                                .xsmall()
-                                .ghost()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_new(project, window, cx)
-                                })),
-                        )
+                        d.child(ui::close_button("close-new-tab").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_new(project, window, cx)
+                            },
+                        )))
                     })
                     .into_any_element(),
             };
             tabs = tabs.child(element);
         }
         // + stays in view when the tabs do not fit.
-        h_flex()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.tab_bar)
-            .child(tabs)
-            .child(
-                Button::new("new-session")
-                    .xsmall()
-                    .ghost()
-                    .mx_1()
-                    .icon(IconName::Plus)
-                    .tooltip("New Session (⌘T)")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
-            )
+        ui::tab_bar(cx).child(tabs).child(
+            ui::line_button("new-session")
+                .mx_1()
+                .icon(IconName::Plus)
+                .tooltip("New Session (⌘T)")
+                .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
+        )
     }
 
     /// The New Session page: the start buttons, with the Claude and Codex folders.
@@ -1303,7 +1260,7 @@ impl TerminalPanel {
         let id = s.id;
         let running = s.is_running();
         let muted = cx.theme().muted_foreground;
-        let header = crate::app::layout::header_line(cx)
+        let header = ui::header_line(cx)
             .child(command_icon(s.command.as_ref(), dark))
             .child(
                 Label::new(s.title.clone())
@@ -1318,9 +1275,7 @@ impl TerminalPanel {
                     .truncate(),
             )
             .child(
-                Button::new("rename-session")
-                    .xsmall()
-                    .ghost()
+                ui::line_button("rename-session")
                     .icon(Icon::new(IconName::Pencil))
                     .label("Rename")
                     .tooltip("Or double-click the session's tab")
@@ -1331,9 +1286,7 @@ impl TerminalPanel {
             // The tab's × and ⌘W end and close the session.
             .when(!running, |header| {
                 header.child(
-                    Button::new("restart")
-                        .xsmall()
-                        .ghost()
+                    ui::line_button("restart")
                         .icon(Icon::new(IconName::Play))
                         .label("Start Again")
                         .on_click(
@@ -1405,9 +1358,7 @@ impl TerminalPanel {
             .child(Icon::new(IconName::CircleAlert).small())
             .child(Label::new(error).text_sm().flex_1())
             .child(
-                Button::new("dismiss-error")
-                    .xsmall()
-                    .ghost()
+                ui::line_button("dismiss-error")
                     .label("Dismiss")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.error = None;
@@ -1446,7 +1397,7 @@ impl Render for TerminalPanel {
             Some(project) => {
                 let row = self.project_row(project);
                 let shown = self.shown_tab(project);
-                if crate::app::layout::scroll_to_shown(
+                if ui::scroll_to_shown(
                     &mut self.scrolled_to,
                     (project, shown),
                     window.viewport_size().width,

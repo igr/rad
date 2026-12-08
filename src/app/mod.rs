@@ -4,6 +4,7 @@ mod palette;
 pub mod picture;
 pub mod placement;
 mod settings;
+pub mod ui;
 mod window;
 pub mod windows;
 

@@ -41,12 +41,11 @@ use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::push::{self, BranchLists, BranchTip};
 use super::status::{BranchInfo, GitPath};
-use crate::app::layout::{
-    FittedLayout, SIDE_MIN, fit_labels, fit_sides, small_button_width, view_width,
-};
+use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
 };
+use crate::app::ui::{self, fit_labels, small_button_width};
 use crate::app::{
     CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewBranch, NextChange,
     OpenInBrowse, PICTURE_CONTEXT, PreviousChange, PullBranch, PushBranch, REVIEW_CONTEXT,
@@ -707,7 +706,7 @@ enum TreeItem {
 
 /// The left padding of a tree row at `depth`.
 fn tree_indent(depth: usize) -> Pixels {
-    px(16. + 14. * depth as f32)
+    px(16. + ui::INDENT * depth as f32)
 }
 
 /// `paths` (a change's index and its path) as a tree: folders first, then files, each by name.
@@ -2380,20 +2379,16 @@ impl ReviewView {
             }
         };
         let button = |id: &'static str, i: usize, icon: IconName, tooltip: &'static str| {
-            Button::new(id)
-                .small()
-                .ghost()
+            ui::bar_button(id)
                 .icon(Icon::new(icon))
                 .when_some(text(i), |b, l| b.label(l))
                 .tooltip(tooltip)
                 .disabled(off)
         };
-        crate::app::layout::bottom_bar(cx)
+        ui::bottom_bar(cx)
             // Not off while a Git command runs: it also reloads the changes and the Tree.
             .child(
-                Button::new("review-refresh")
-                    .small()
-                    .ghost()
+                ui::bar_button("review-refresh")
                     .icon(Icon::new(IconName::RefreshCw))
                     .when_some(text(0), |b, l| b.label(l))
                     .tooltip("Reload the changes and the Tree, and fetch from origin (⌘R)")
@@ -2425,7 +2420,7 @@ impl ReviewView {
                     this.run_remote(RemoteAction::Update, window, cx)
                 })),
             )
-            .child(crate::app::layout::bar_divider(cx))
+            .child(ui::bar_divider(cx))
             .child(
                 button(
                     "review-new-branch",
@@ -2438,9 +2433,7 @@ impl ReviewView {
             .child(div().flex_1())
             .when_some(pull_request, |bar, url| {
                 bar.child(
-                    Button::new("review-pull-request")
-                        .small()
-                        .ghost()
+                    ui::bar_button("review-pull-request")
                         .icon(Icon::new(IconName::GitPullRequest))
                         .when_some(text(4), |b, l| b.label(l))
                         .tooltip("Open GitHub's page that creates a pull request for this branch")
@@ -2894,9 +2887,7 @@ impl ReviewView {
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("last-message")
-                                .small()
-                                .ghost()
+                            ui::bar_button("last-message")
                                 .icon(Icon::new(gpui_kit::assets::IconName::RotateCcwClock))
                                 .tooltip("Use the last commit's message")
                                 .disabled(message_off)
@@ -2905,9 +2896,7 @@ impl ReviewView {
                                 })),
                         )
                         .child(
-                            Button::new("generate")
-                                .small()
-                                .ghost()
+                            ui::bar_button("generate")
                                 .icon(Icon::new(gpui_kit::assets::IconName::Sparkles))
                                 .label(if generating_here {
                                     "Generating…"
@@ -2931,9 +2920,7 @@ impl ReviewView {
                         .flex_wrap()
                         .justify_end()
                         .child(
-                            Button::new("stage")
-                                .small()
-                                .ghost()
+                            ui::bar_button("stage")
                                 .icon(Icon::new(gpui_kit::assets::IconName::CirclePlus))
                                 .label(label("Stage", "Staging…"))
                                 .disabled(busy || !some_to_add)
@@ -2944,9 +2931,7 @@ impl ReviewView {
                                 ),
                         )
                         .child(
-                            Button::new("commit")
-                                .small()
-                                .ghost()
+                            ui::bar_button("commit")
                                 .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
                                 .label(label("Commit", "Committing…"))
                                 .disabled(!commit::can_commit(busy, some_checked, blank))
@@ -3129,7 +3114,8 @@ impl ReviewView {
         let rows = self.list_rows(cx);
         let view = cx.entity().downgrade();
         let theme = cx.theme().clone();
-        uniform_list("review-list", rows.len(), move |range, _, _| {
+        let row_colors = crate::config::row_colors(&theme);
+        uniform_list("review-list", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| {
                     let row = rows[ix].clone();
@@ -3139,12 +3125,10 @@ impl ReviewView {
                         Tone::Danger => theme.danger,
                         Tone::Warning => theme.warning,
                     };
-                    let base = h_flex()
-                        .id(("review-row", ix))
-                        .h(px(24.))
-                        .gap_2()
-                        .px_2()
-                        .w_full();
+                    let base = ui::list_line(("review-row", ix)).gap_2();
+                    let clickable = |selected: bool| {
+                        ui::list_row(("review-row", ix), selected, row_colors, cx).gap_2()
+                    };
                     match row {
                         Row::Worktree {
                             name,
@@ -3180,14 +3164,11 @@ impl ReviewView {
                                     .text_color(tone_color(tone)),
                             )
                             .when_some(retry, |h, root| {
-                                h.child(
-                                    Button::new(("retry", ix)).xsmall().label("Retry").on_click(
-                                        move |_, _, cx| {
-                                            let _ =
-                                                view.update(cx, |this, cx| this.refresh(&root, cx));
-                                        },
-                                    ),
-                                )
+                                h.child(ui::line_button(("retry", ix)).label("Retry").on_click(
+                                    move |_, _, cx| {
+                                        let _ = view.update(cx, |this, cx| this.refresh(&root, cx));
+                                    },
+                                ))
                             })
                             .into_any_element(),
                         Row::Category {
@@ -3237,10 +3218,8 @@ impl ReviewView {
                             files,
                         } => {
                             let toggle = (view.clone(), worktree.clone());
-                            base.pl(tree_indent(depth))
-                                .rounded(theme.radius)
-                                .hover(|d| d.bg(theme.accent.opacity(0.6)))
-                                .cursor_pointer()
+                            clickable(false)
+                                .pl(tree_indent(depth))
                                 .when_some(check, |h, (all, some)| {
                                     let view = view.clone();
                                     h.child(
@@ -3312,11 +3291,8 @@ impl ReviewView {
                             let lines = change.lines;
                             let letter = change.kind.letter();
                             let menu = (view.clone(), worktree.clone(), list.clone());
-                            base.pl(tree_indent(depth))
-                                .rounded(theme.radius)
-                                .when(selected, |d| d.bg(theme.accent))
-                                .hover(|d| d.bg(theme.accent.opacity(0.6)))
-                                .cursor_pointer()
+                            clickable(selected)
+                                .pl(tree_indent(depth))
                                 .when_some(checked, |h, on| {
                                     let (view, worktree) = (view.clone(), worktree.clone());
                                     let path = change.path.clone();
@@ -3367,10 +3343,10 @@ impl ReviewView {
                                     h.child(
                                         h_flex()
                                             .min_w_0()
-                                            .h(px(24.))
+                                            .h(px(ui::LIST_ROW_HEIGHT))
                                             .flex_wrap()
                                             .overflow_hidden()
-                                            .child(div().h(px(24.)))
+                                            .child(div().h(px(ui::LIST_ROW_HEIGHT)))
                                             .child(
                                                 h_flex()
                                                     .flex_none()
@@ -3456,9 +3432,7 @@ impl ReviewView {
             .p_2()
             .pr_8()
             .gap_2();
-        let close = Button::new("details-close")
-            .xsmall()
-            .ghost()
+        let close = ui::line_button("details-close")
             .icon(Icon::new(IconName::X))
             .tooltip("Close the commit's details")
             .on_click(cx.listener(|this, _, _, cx| {
@@ -3536,9 +3510,7 @@ impl ReviewView {
             } else {
                 IconName::ChevronDown
             };
-            Button::new("message-toggle")
-                .xsmall()
-                .ghost()
+            ui::line_button("message-toggle")
                 .icon(Icon::new(icon))
                 .label(label)
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -3676,14 +3648,7 @@ impl ReviewView {
             .as_ref()
             .map(|t| pick_title(&t.pick))
             .unwrap_or_else(|| HEAD_AND_LOCAL.to_string());
-        h_flex()
-            .flex_none()
-            .w_full()
-            .px_1()
-            .py_0p5()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
+        ui::header_line(cx)
             .child(Label::new(pick).text_xs().min_w_0().flex_1().truncate())
             .children(status)
     }
@@ -3693,6 +3658,7 @@ impl ReviewView {
     /// Checkout of its branches and tags, Use as Base and Copy Commit Id.
     fn render_graph(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let row_colors = crate::config::row_colors(&theme);
         let colors = crate::config::colors(cx);
         let note = |text: String| {
             v_flex()
@@ -3827,73 +3793,74 @@ impl ReviewView {
                         .flex_1()
                         .min_w_0(),
                 );
-            h_flex()
-                .id(("tree-row", ix))
-                .w_full()
-                .px_2()
-                .gap_2()
-                .items_start()
-                .cursor_pointer()
-                .rounded(theme.radius)
-                .when(selected, |r| r.bg(theme.accent))
-                .when(!selected, |r| r.hover(|r| r.bg(theme.accent.opacity(0.6))))
-                .child(
-                    v_flex()
-                        .flex_none()
-                        .child(graph)
-                        .child(code(line.graph2.clone()).text_color(theme.muted_foreground)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .border_b_1()
-                        .border_color(theme.border.opacity(0.6))
-                        .child(first_line)
-                        .child(second_line),
-                )
-                .on_click(move |_, _, cx| {
-                    let (w, c) = (worktree.clone(), commit.clone());
-                    let _ = view.update(cx, |this, cx| this.show_commit(w, c, cx));
-                })
-                .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
-                    cx.stop_propagation();
-                    // The menu's actions go to the focused element: focus Review first.
-                    let _ = menu_view.update(cx, |this, cx| this.focus.focus(window, cx));
-                    let targets = history::checkout_targets(&ref_names, current.as_deref());
-                    let mut menu = NativeMenu::new();
-                    for target in &targets {
-                        let action = Box::new(CheckoutRef {
-                            target: target.clone(),
-                        });
-                        menu = menu.menu_with_disabled(checkout_label(target), busy, action);
-                    }
-                    if !targets.is_empty() {
-                        menu = menu.separator();
-                    }
-                    menu = menu
-                        .menu(
-                            "Use as Base",
-                            Box::new(UseAsBase {
-                                worktree: menu_worktree.clone(),
-                                id: id.clone(),
-                            }),
-                        )
-                        .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
-                        .menu(
-                            "Copy Message",
-                            Box::new(CopyCommitMessage {
-                                worktree: menu_worktree.clone(),
-                                id: id.clone(),
-                            }),
-                        );
-                    if let Some(web) = &github {
-                        let url = push::commit_url(web, &id);
-                        menu = menu.menu("Open on GitHub", Box::new(OpenOnGitHub { url }));
-                    }
-                    menu.show(ev.position, window, cx);
-                })
-                .into_any_element()
+            ui::selectable(
+                h_flex()
+                    .id(("tree-row", ix))
+                    .w_full()
+                    .px_2()
+                    .gap_2()
+                    .items_start()
+                    .rounded(theme.radius),
+                selected,
+                row_colors,
+            )
+            .child(
+                v_flex()
+                    .flex_none()
+                    .child(graph)
+                    .child(code(line.graph2.clone()).text_color(theme.muted_foreground)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .border_b_1()
+                    .border_color(theme.border.opacity(0.6))
+                    .child(first_line)
+                    .child(second_line),
+            )
+            .on_click(move |_, _, cx| {
+                let (w, c) = (worktree.clone(), commit.clone());
+                let _ = view.update(cx, |this, cx| this.show_commit(w, c, cx));
+            })
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                cx.stop_propagation();
+                // The menu's actions go to the focused element: focus Review first.
+                let _ = menu_view.update(cx, |this, cx| this.focus.focus(window, cx));
+                let targets = history::checkout_targets(&ref_names, current.as_deref());
+                let mut menu = NativeMenu::new();
+                for target in &targets {
+                    let action = Box::new(CheckoutRef {
+                        target: target.clone(),
+                    });
+                    menu = menu.menu_with_disabled(checkout_label(target), busy, action);
+                }
+                if !targets.is_empty() {
+                    menu = menu.separator();
+                }
+                menu = menu
+                    .menu(
+                        "Use as Base",
+                        Box::new(UseAsBase {
+                            worktree: menu_worktree.clone(),
+                            id: id.clone(),
+                        }),
+                    )
+                    .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
+                    .menu(
+                        "Copy Message",
+                        Box::new(CopyCommitMessage {
+                            worktree: menu_worktree.clone(),
+                            id: id.clone(),
+                        }),
+                    );
+                if let Some(web) = &github {
+                    let url = push::commit_url(web, &id);
+                    menu = menu.menu("Open on GitHub", Box::new(OpenOnGitHub { url }));
+                }
+                menu.show(ev.position, window, cx);
+            })
+            .into_any_element()
         })
         .size_full()
         // A small gap above the first commit; it scrolls with the list.
@@ -3996,7 +3963,7 @@ impl ReviewView {
         let split = self.diff.read(cx).mode() == DiffMode::Split;
         let zoom = (!self.preview.pictures().is_empty())
             .then(|| (self.picture_zoom, self.picture_fit(window, cx)));
-        let header = crate::app::layout::header_line(cx)
+        let header = ui::header_line(cx)
             // Cut on the left, so the file name stays in sight.
             .child(Label::new(format!("{wt_name}: {}", sel.path.display())).text_xs().font_semibold().overflow_hidden().whitespace_nowrap().text_ellipsis_start())
             .child(Label::new(format!("{}  ({left} → {right})", sel.category.label())).text_xs().text_color(cx.theme().muted_foreground).truncate())
@@ -4020,17 +3987,14 @@ impl ReviewView {
                         }))
                     })
                     .child(
-                        Button::new("open-in-browse")
-                            .xsmall()
+                        ui::line_button("open-in-browse")
                             .icon(Icon::new(IconName::FileCode))
                             .label("Open in Browse")
                             .tooltip("Open the picked line (or file) in Browse. Click a line number in the diff to pick a line. HEAD and index sides open read-only snapshots.")
                             .on_click(cx.listener(|this, _, window, cx| this.open_in_browse(window, cx))),
                     )
                     .child(
-                        Button::new("toggle-split")
-                            .xsmall()
-                            .ghost()
+                        ui::line_button("toggle-split")
                             .icon(Icon::new(if split { IconName::Rows2 } else { IconName::Columns2 }))
                             .label(if split { "Unified" } else { "Split" })
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(&ToggleDiffLayout, window, cx))),
@@ -4133,11 +4097,8 @@ impl Render for ReviewView {
             (ReviewMode::BranchCommits, "Branch commits"),
         ]
         .map(|(m, label)| {
-            Button::new(label)
-                .xsmall()
+            ui::toggle_button(label, current == Some(m))
                 .label(label)
-                .when(current == Some(m), |b| b.primary())
-                .when(current != Some(m), |b| b.ghost())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.leave_commit(cx);
                     this.set_mode(m, cx)
@@ -4245,9 +4206,7 @@ impl Render for ReviewView {
                             .size_range(fit.range(220.0..700.0))
                             .fixed()
                             .child(
-                                v_flex()
-                                    .size_full()
-                                    .bg(crate::config::colors(cx).panel_background)
+                                ui::side_panel(cx)
                                     .border_l_1()
                                     .border_color(cx.theme().border)
                                     .child(
@@ -4284,9 +4243,7 @@ impl Render for ReviewView {
                     .size_range(list_fit.range(220.0..700.0))
                     .fixed()
                     .child(
-                        v_flex()
-                            .size_full()
-                            .bg(crate::config::colors(cx).panel_background)
+                        ui::side_panel(cx)
                             // No right border: the divider next to it draws that line.
                             .children(self.render_commit_details(cx))
                             .child(div().flex_1().min_h_0().child(self.render_list(cx)))
@@ -4386,35 +4343,24 @@ impl Render for ReviewView {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
             }))
             .child(
-                h_flex()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
+                ui::top_row(cx)
                     .children(modes)
                     .children(branch_chip)
                     .children(base_chip)
                     .child(div().flex_1())
                     .child(
-                        Button::new("review-branches")
-                            .xsmall()
+                        ui::toggle_button("review-branches", branches_on)
                             .icon(Icon::new(gpui_kit::assets::IconName::GitBranch))
                             .label("Branches")
-                            .when(branches_on, |b| b.primary())
-                            .when(!branches_on, |b| b.ghost())
                             .tooltip("Pick the branch the Tree shows")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_panel(true, window, cx)
                             })),
                     )
                     .child(
-                        Button::new("review-tree")
-                            .xsmall()
+                        ui::toggle_button("review-tree", graph_on)
                             .icon(Icon::new(gpui_kit::assets::IconName::GitGraph))
                             .label("Tree")
-                            .when(graph_on, |b| b.primary())
-                            .when(!graph_on, |b| b.ghost())
                             .tooltip("Show the commit history (⌘T)")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_panel(false, window, cx)

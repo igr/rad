@@ -7,12 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::ElementExt as _;
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    label::Label,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, label::Label};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -163,9 +158,7 @@ pub fn zoom_buttons(
     let on_zoom = Rc::new(on_zoom);
     let button = |ix: usize, next: Option<Zoom>| {
         let on_zoom = on_zoom.clone();
-        Button::new((id, ix))
-            .xsmall()
-            .ghost()
+        crate::app::ui::line_button((id, ix))
             .disabled(next.is_none())
             .on_click(move |_, window, cx| {
                 if let Some(next) = next {

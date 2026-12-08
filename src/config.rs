@@ -964,23 +964,31 @@ pub fn apply_theme(theme: &UiTheme, cx: &mut gpui_kit::App) {
     Theme::update(cx, |t| t.apply_config(&kit));
 }
 
-/// Colors drawn over a file-tree row and over the Projects bar.
+/// Colors drawn over a selected row and a row under the mouse.
 #[derive(Clone, Copy, Debug)]
 pub struct RowColors {
     pub selected: Hsla,
     pub selected_border: Hsla,
     pub hover: Hsla,
-    pub projects_hover: Hsla,
 }
 
-/// Selection uses the kit's list selection (tinted, with a border), hover a faint overlay of the
-/// text color.
-pub fn row_colors(kit: &gpui_kit::component::ThemeColor, colors: &Colors) -> RowColors {
+/// The rows of every list: selection uses the kit's list selection (tinted, with a border), hover
+/// a faint overlay of the text color.
+pub fn row_colors(kit: &gpui_kit::component::ThemeColor) -> RowColors {
     RowColors {
         selected: kit.list_active,
         selected_border: kit.list_active_border,
         hover: kit.foreground.opacity(0.06),
-        projects_hover: colors.projects_active.opacity(0.5),
+    }
+}
+
+/// The rows of the Projects bar, which has its own background: the current project has
+/// `projects_active`, without a border.
+pub fn projects_row_colors(colors: &Colors) -> RowColors {
+    RowColors {
+        selected: colors.projects_active,
+        selected_border: colors.projects_active,
+        hover: colors.projects_active.opacity(0.5),
     }
 }
 
@@ -1836,25 +1844,28 @@ mod tests {
     }
 
     #[test]
-    fn selection_and_hover_stay_visible_on_side_panels_and_the_projects_bar() {
+    fn selection_and_hover_stay_visible_on_every_list_and_the_projects_bar() {
         for name in ["default-light", "default-dark"] {
             let kit = kit_theme(name);
             let colors = built_in_colors(name);
-            let rows = row_colors(&kit, &colors);
-            let panel = gpui_kit::Rgba::from(colors.panel_background);
-            assert!(visible_on(rows.selected, panel), "selection, {name}");
-            assert!(visible_on(rows.hover, panel), "hover, {name}");
-            // Review and Terminal rows select in the accent.
-            assert!(visible_on(kit.accent, panel), "selected row, {name}");
+            let rows = row_colors(&kit);
+            // Side panels, the New Session page and Go to File.
+            for (place, under) in [
+                ("panel", colors.panel_background),
+                ("view", kit.background),
+                ("dialog", kit.popover),
+            ] {
+                let under = gpui_kit::Rgba::from(under);
+                assert!(
+                    visible_on(rows.selected, under),
+                    "selection, {place}, {name}"
+                );
+                assert!(visible_on(rows.hover, under), "hover, {place}, {name}");
+            }
+            let projects = projects_row_colors(&colors);
             let bar = gpui_kit::Rgba::from(colors.projects_background);
-            assert!(
-                visible_on(colors.projects_active, bar),
-                "active project, {name}"
-            );
-            assert!(
-                visible_on(rows.projects_hover, bar),
-                "project hover, {name}"
-            );
+            assert!(visible_on(projects.selected, bar), "active project, {name}");
+            assert!(visible_on(projects.hover, bar), "project hover, {name}");
         }
     }
 

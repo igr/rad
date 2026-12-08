@@ -10,7 +10,6 @@ use gpui_kit::component::{
     label::Label,
     v_flex,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::search::{self, FileList};
@@ -178,17 +177,11 @@ impl Render for QuickOpen {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .gap_0p5();
+        let rows = crate::config::row_colors(cx.theme());
         for (ix, rel) in self.results.iter().enumerate() {
             let rel2 = rel.clone();
             list = list.child(
-                div()
-                    .id(("qo", ix))
-                    .px_2()
-                    .py_0p5()
-                    .rounded(cx.theme().radius)
-                    .when(ix == self.selected, |d| d.bg(cx.theme().accent))
-                    .hover(|d| d.bg(cx.theme().accent.opacity(0.6)))
-                    .cursor_pointer()
+                crate::app::ui::list_row(("qo", ix), ix == self.selected, rows, cx)
                     .child(Label::new(rel.display().to_string()).text_sm().truncate())
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.open(rel2.clone(), window, cx)),
