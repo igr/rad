@@ -244,6 +244,9 @@ struct BranchRows {
     query: String,
     /// What the Tree shows.
     pick: TreePick,
+    /// What shows in place of the rows while the branches are read, or why that failed. The search
+    /// field stays on screen, so it keeps the focus that Branches gives it.
+    note: Option<SharedString>,
 }
 
 impl BranchRows {
@@ -252,6 +255,7 @@ impl BranchRows {
             rows: SearchableVec::new(groups),
             query: String::new(),
             pick: TreePick::HeadAndLocal,
+            note: None,
         }
     }
 
@@ -326,6 +330,22 @@ impl kit_list::ListDelegate for BranchRows {
         Some(header)
     }
 
+    fn loading(&self, _: &App) -> bool {
+        self.note.is_some()
+    }
+
+    fn render_loading(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<kit_list::ListState<Self>>,
+    ) -> impl IntoElement {
+        div()
+            .p_2()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .children(self.note.clone())
+    }
+
     fn set_selected_index(
         &mut self,
         _: Option<IndexPath>,
@@ -340,6 +360,16 @@ impl kit_list::ListDelegate for BranchRows {
 /// opens the panel on its own view, switches to it, or closes the panel when it shows it already.
 fn panel_after(shown: Option<bool>, branches: bool) -> Option<bool> {
     (shown != Some(branches)).then_some(branches)
+}
+
+/// What the branch list shows in place of its rows: that the branches are read, or why that
+/// failed; `None` once they are read. `lists`: the branches of the Tree's worktree, if any.
+fn branch_note(lists: Option<&Load<Arc<BranchLists>>>) -> Option<SharedString> {
+    match lists {
+        Some(Load::Ready(_)) => None,
+        Some(Load::Failed(e)) => Some(format!("Reading the branches failed: {e}").into()),
+        Some(Load::Loading) | None => Some("Reading the branches…".into()),
+    }
 }
 
 /// The pick as the Tree's line names it: `main`, `origin/main`, or HEAD and local branches.
@@ -1103,6 +1133,9 @@ pub struct ReviewView {
     branch_list: Entity<kit_list::ListState<BranchRows>>,
     /// The Branches button is on.
     branches_shown: bool,
+    /// Branches opened the list before the branches were read, so the rows for its cursor were not
+    /// there yet: the cursor goes to the pick when they come in.
+    branch_cursor_pending: bool,
     /// The lists and the checked-out branch that the branch list's rows were built from.
     branch_rows_built: Option<(Arc<BranchLists>, Option<String>)>,
     /// The Pull, Push, Force Push or Checkout that runs, and its worktree.
@@ -1195,6 +1228,7 @@ impl ReviewView {
             picks: HashMap::new(),
             branch_list,
             branches_shown: false,
+            branch_cursor_pending: false,
             branch_rows_built: None,
             remote_action: None,
             _remote_task: None,
@@ -1952,6 +1986,8 @@ impl ReviewView {
     /// graph, with an empty search field to type in and the cursor on the pick.
     fn show_branches(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.branches_shown = on;
+        let read = (self.tree.as_ref()).is_some_and(|t| self.ready_lists(&t.worktree).is_some());
+        self.branch_cursor_pending = on && !read;
         if on {
             let pick = self
                 .tree
@@ -3456,14 +3492,17 @@ impl ReviewView {
     }
 
     /// The Tree: its line, then the graph of what it shows, or the branch list while the
-    /// Branches button is on.
+    /// Branches button is on: a search field, HEAD and the local branches, then the Local and
+    /// Origin groups.
     fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(worktree) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
             return self.render_graph(cx);
         };
         self.sync_branch_list(&worktree, window, cx);
         let body = if self.branches_shown {
-            self.render_branch_list(&worktree, cx)
+            kit_list::List::new(&self.branch_list)
+                .search_placeholder("Search branches")
+                .into_any_element()
         } else {
             self.render_graph(cx)
         };
@@ -3474,13 +3513,24 @@ impl ReviewView {
             .into_any_element()
     }
 
-    /// Gives the branch list the rows of the shown worktree's branches and the Tree's pick. It
-    /// runs here because the rows need the window. The rows are built again only when the lists
-    /// or the checked-out branch changed; they keep matching what was typed.
+    /// Gives the branch list the rows of the shown worktree's branches and the Tree's pick, or the
+    /// note in place of the rows until they are read. It runs here because the rows need the
+    /// window. The rows are built again only when the lists or the checked-out branch changed;
+    /// they keep matching what was typed. A cursor that waits for the rows goes to the pick.
     fn sync_branch_list(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let branches = self.branches.as_ref().filter(|b| b.worktree == worktree);
+        let note = branch_note(branches.map(|b| &b.lists));
+        self.branch_list.update(cx, |list, cx| {
+            let rows = list.delegate_mut();
+            if rows.note != note {
+                rows.note = note;
+                cx.notify();
+            }
+        });
         let Some(lists) = self.ready_lists(worktree) else {
             return;
         };
+        let place_cursor = std::mem::take(&mut self.branch_cursor_pending);
         let current = self.checked_out_branch(worktree);
         let built = self
             .branch_rows_built
@@ -3499,6 +3549,11 @@ impl ReviewView {
                 rows.set_rows(groups, window, cx);
                 cx.notify();
             }
+            if place_cursor {
+                let ix = rows.position(&rows.pick);
+                list.set_selected_index(ix, window, cx);
+                list.scroll_to_selected_item(window, cx);
+            }
         });
         if !built {
             self.branch_rows_built = Some((lists, current));
@@ -3512,28 +3567,6 @@ impl ReviewView {
             Load::Ready(lists) => Some(lists.clone()),
             _ => None,
         }
-    }
-
-    /// The branch list: a search field, HEAD and the local branches, then the Local and Origin
-    /// groups. While the lists are read, or when that failed, a note says so.
-    fn render_branch_list(&self, worktree: &Path, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let lists = self.branches.as_ref().filter(|b| b.worktree == worktree);
-        let note = match lists.map(|b| &b.lists) {
-            Some(Load::Failed(e)) => format!("Reading the branches failed: {e}"),
-            _ if self.ready_lists(worktree).is_none() => "Reading the branches…".to_string(),
-            _ => {
-                return kit_list::List::new(&self.branch_list)
-                    .search_placeholder("Search branches")
-                    .into_any_element();
-            }
-        };
-        div()
-            .p_2()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(note)
-            .into_any_element()
     }
 
     /// The line at the top of the right panel: what the Tree shows, then "Fetching…" or why the
@@ -4472,6 +4505,24 @@ mod tests {
         // Open on its own view: the button closes the panel.
         assert_eq!(panel_after(Some(false), false), None);
         assert_eq!(panel_after(Some(true), true), None);
+    }
+
+    #[test]
+    fn the_branch_list_has_a_note_in_place_of_its_rows_until_the_branches_are_read() {
+        let reading = Some(SharedString::from("Reading the branches…"));
+        assert_eq!(branch_note(None), reading);
+        assert_eq!(branch_note(Some(&Load::Loading)), reading);
+        assert_eq!(
+            branch_note(Some(&Load::Failed("no repository".into()))),
+            Some(SharedString::from(
+                "Reading the branches failed: no repository"
+            ))
+        );
+        let lists = Arc::new(BranchLists {
+            local: Vec::new(),
+            origin: Vec::new(),
+        });
+        assert_eq!(branch_note(Some(&Load::Ready(lists))), None);
     }
 
     #[test]

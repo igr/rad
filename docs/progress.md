@@ -1496,6 +1496,33 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Test: `each_shortcut_reaches_its_action` checks that ⌥0–⌥9 are bound nowhere. Manual check #206 is not run yet.
 - The website still lists ⌥1–⌥9 (two lines in `site/index.html`); update them with the next release.
 
+## Fixes from the manual checks of 2026-12-07 (2026-12-07)
+
+- The owner asked to fix the failures of the evening run.
+- #201: a press in the Terminal view that nothing under the mouse takes, as on the empty part of the tab row, in the header or in the bottom bar, leaves the keyboard focus in the shown terminal. Before, the view took the focus, and the next typed letters were lost.
+- #117: in a terminal, ⌘=, ⌘+, ⌘- and ⌘0 change only that terminal's font. The terminal marks these keys as used, so macOS does not send them to the View menu too, which changed the code font. The View menu's items and the command palette still change the code font.
+- #137: a ⌘-click on a file of a project under `/private`, such as `/tmp`, opens the file in Browse. The terminal writes such a path without `/private`; RAD now compares the real paths, through links.
+- #195: a zoomed picture scrolls sideways, in Browse and in Review. The box around a zoomed picture is now as big as the picture, and at least as big as the area.
+- Tests: `a_clicked_path_through_a_link_to_the_folder_comes_back_under_the_folder` and `the_font_keys_are_the_keys_that_change_the_font_size`. The focus (#201), the menu's keys (#117) and the scrolling (#195) need a GPUI window, which RAD's tests do not have. `missing_settings_are_added_with_the_values_in_use` no longer expects `terminal_padding`; `terminal_padding_is_8_unless_the_file_says_otherwise` and `the_padding_goes_to_both_sides_of_the_terminal` are gone. Manual checks #117, #137, #195 and #201 must run again; #205 is removed.
+- #205: a new `terminal_padding` reached only new shells. The owner asked to keep the gap but not as a setting: a terminal's gap is now always 8 points. `terminal_padding` is gone from `config.json`, with the note for a bad value and the update of running terminals. A file that still has the key loads; RAD ignores it, as it ignores any key it does not know.
+- Then the owner asked to fix four things that the run saw but did not check, and to align the New Session page's buttons on the left.
+- #202: when the folder of a project comes back, RAD finds it at once. Before, the project said "missing folder" until ⌘R. RAD now watches the parent folder of a missing project folder, without its subfolders.
+- #202: when the window gets narrower or wider, the tab rows of the Terminal view and of Browse scroll to the shown tab again. Before, the shown tab could stay out of view until a key selected a tab.
+- #191: a file outside the project folder and its Git checkout, such as a Rust crate's source that Go to Definition opened, is read-only. It has no Edit button and no Copy Path; ⌘E shows "A file outside the project is read-only.", and Edit → Copy Path is off. Before, such a file could be edited, and Copy Path gave its absolute path. A file outside the project folder but in its checkout, which Review can open, still has both.
+- #203: `rad.log` no longer gets GPUI's error "window not found" when a second window closes. macOS tells the closed window that it lost the focus after GPUI dropped the window, so nothing is wrong.
+- #115: the New Session page's start buttons have the icon and the name at the left, so the icons stand in one column.
+- #194 is not fixed. A file that became a symlink shows two parts with the same path. gpui-component's diff view keeps one fold state for each path, so the fold button of either part folds both. A fix needs a change in gpui-component.
+- Tests: `a_missing_root_has_its_parent_watched_without_subfolders`, `a_file_outside_the_project_and_its_checkout_is_read_only`, `a_file_outside_the_project_has_no_reference_to_copy` and `the_note_about_a_closed_windows_focus_is_left_out` are new; `a_tab_row_scrolls_once_each_time_another_tab_shows` also checks a change of the width. Manual checks #115, #191, #202 and #203 must run again.
+- The night run of 2026-12-07 checked all these fixes again, and they passed. For #191 it found Edit → Copy Path still on for a crate's source; `has_reference` now checks the same rule as the bar, and the check passed. The run also ran #138 and #141–#151: #147 failed (see the night run in `docs/manual-checks.md`).
+
+## Fix from the night run of 2026-12-07 (2026-12-08)
+
+- The owner asked to fix #147.
+- #147: with the Tree closed, Branches gives the search field the focus, and typed letters go into it. Before, the panel showed only the note "Reading the branches…" while the branches were read. The search field that Branches had focused was not on screen, so RAD gave the focus to the view, and the letters went nowhere. Now the list and its search field show at once, with the note in place of the rows.
+- The cursor of that list goes to what the Tree shows when the rows come in. Before, Branches looked for the pick in the rows that were there: none on the first open after RAD started, so the cursor went nowhere. This was found in the code, not in the run.
+- Tests: `the_branch_list_has_a_note_in_place_of_its_rows_until_the_branches_are_read` is new. The focus and the cursor need a GPUI window, which RAD's tests do not have. Manual check #147 must run again.
+- Batch S41 ran it again the same morning, and it passed: on the first open after a start and after a restart, and with the cursor on the pick after a new branch moved its row. The list step of #148 and About RAD's link (#139) passed too.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

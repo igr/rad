@@ -126,18 +126,6 @@ impl Terminal {
         self.theme.apply(&mut self.surface, &theme)
     }
 
-    /// Applies new extra Ghostty settings (`TerminalOptions::extra_config`), with `theme`, to the
-    /// running terminal.
-    pub fn update_config(
-        &mut self,
-        theme: TerminalTheme,
-        extra_config: String,
-        cx: &mut App,
-    ) -> Result<(), String> {
-        self.theme.set_extra_config(extra_config);
-        self.update_theme(theme, cx)
-    }
-
     pub fn focus<T>(&mut self, window: &mut Window, cx: &mut Context<T>) {
         self.set_visible(true);
         self.focus.focus(window, cx);
@@ -331,7 +319,14 @@ impl Render for Terminal {
             )
             .child(self.view.clone())
             .child(input.on_scroll(cx.listener(|terminal, event, _, _| terminal.scroll(event))))
-            .on_key_down(cx.listener(|terminal, event, _, _| terminal.key_down(event)))
+            .on_key_down(cx.listener(|terminal, event: &KeyDownEvent, _, cx| {
+                terminal.key_down(event);
+                // Ghostty changes its own font on these keys. Taken here, they do not go on to
+                // the View menu, which would change the code font too.
+                if crate::app::is_font_key(&event.keystroke) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_up(cx.listener(|terminal, event, _, _| terminal.key_up(event)))
     }
 }

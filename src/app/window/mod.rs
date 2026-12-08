@@ -165,10 +165,6 @@ impl RadWindow {
         if config.agents != crate::config::agents(cx) {
             self.use_agents(config.agents.clone(), cx);
         }
-        // Every window's terminals take it (see `TerminalPanel::apply_padding`).
-        if config.terminal_padding != crate::config::terminal_padding(cx) {
-            cx.set_global(crate::config::TerminalPadding(config.terminal_padding));
-        }
         let mut notes = loaded.all();
         notes.extend(theme_notes);
         self.use_theme(theme, cx);

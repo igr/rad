@@ -194,13 +194,19 @@ impl FittedLayout {
     }
 }
 
-/// Whether a row of tabs scrolls to its shown tab `shown`: once each time another tab shows, so
-/// that a scroll of the row by hand stays. `last`: the tab it scrolled to last.
-pub fn scroll_to_shown<K: PartialEq>(last: &mut Option<K>, shown: K) -> bool {
-    if last.as_ref() == Some(&shown) {
+/// Whether a row of tabs scrolls to its shown tab `shown`: once each time another tab shows, and
+/// once more when the window's `width` changes, so the shown tab stays in view. Otherwise a scroll
+/// of the row by hand stays. `last`: the tab and the width of the last scroll.
+pub fn scroll_to_shown<K: PartialEq>(
+    last: &mut Option<(K, Pixels)>,
+    shown: K,
+    width: Pixels,
+) -> bool {
+    let next = (shown, width);
+    if last.as_ref() == Some(&next) {
         return false;
     }
-    *last = Some(shown);
+    *last = Some(next);
     true
 }
 
@@ -298,10 +304,14 @@ mod tests {
     #[test]
     fn a_tab_row_scrolls_once_each_time_another_tab_shows() {
         let mut last = None;
-        assert!(scroll_to_shown(&mut last, 1));
+        let wide = px(800.);
+        assert!(scroll_to_shown(&mut last, 1, wide));
         // Later frames leave a scroll of the row by hand alone.
-        assert!(!scroll_to_shown(&mut last, 1));
-        assert!(scroll_to_shown(&mut last, 2));
-        assert!(scroll_to_shown(&mut last, 1));
+        assert!(!scroll_to_shown(&mut last, 1, wide));
+        assert!(scroll_to_shown(&mut last, 2, wide));
+        assert!(scroll_to_shown(&mut last, 1, wide));
+        // A narrower window: the shown tab comes into view again, once.
+        assert!(scroll_to_shown(&mut last, 1, px(600.)));
+        assert!(!scroll_to_shown(&mut last, 1, px(600.)));
     }
 }

@@ -187,6 +187,8 @@ pub struct Projects {
     save_blocked: bool,
     watcher: Option<notify::RecommendedWatcher>,
     watched: HashSet<PathBuf>,
+    /// Parents of missing project folders, watched without their subfolders.
+    watched_parents: HashSet<PathBuf>,
     fs_tx: smol::channel::Sender<notify::Result<notify::Event>>,
     fs_overflow: Arc<AtomicBool>,
     _fs_task: Task<()>,
@@ -256,6 +258,7 @@ impl Projects {
             save_blocked,
             watcher: None,
             watched: HashSet::new(),
+            watched_parents: HashSet::new(),
             fs_tx,
             fs_overflow,
             _fs_task: fs_task,
@@ -357,9 +360,12 @@ impl Projects {
     /// Watches the roots and Git metadata directories of the projects open in any window.
     fn sync_watches(&mut self) {
         let mut wanted = HashSet::new();
+        let mut missing = Vec::new();
         for project in self.store.all_open() {
             if project.root.is_dir() {
                 wanted.insert(project.root.clone());
+            } else if project.root.parent().is_some_and(Path::is_dir) {
+                missing.push(project.root.clone());
             }
             if let Some(ProjectRuntime {
                 discovery: Discovery::Git(info),
@@ -370,28 +376,28 @@ impl Projects {
                 wanted.insert(info.common_dir.clone());
             }
         }
-        // Avoid watching a path already covered by a watched ancestor.
-        let mut sorted: Vec<PathBuf> = wanted.into_iter().collect();
-        sorted.sort();
-        let mut minimal: Vec<PathBuf> = Vec::new();
-        for p in sorted {
-            if !minimal.iter().any(|m| p.starts_with(m)) {
-                minimal.push(p);
-            }
-        }
-        let wanted: HashSet<PathBuf> = minimal.into_iter().collect();
+        let (wanted, parents) = watch_sets(wanted, &missing);
         let Some(watcher) = self.watcher.as_mut() else {
             return;
         };
-        for old in self.watched.difference(&wanted) {
+        // All stops first: a folder can go from one set to the other.
+        let stopped = self.watched.difference(&wanted);
+        for old in stopped.chain(self.watched_parents.difference(&parents)) {
             let _ = watcher.unwatch(old);
         }
-        for new in wanted.difference(&self.watched) {
-            if let Err(e) = watcher.watch(new, RecursiveMode::Recursive) {
+        let started = wanted
+            .difference(&self.watched)
+            .map(|p| (p, RecursiveMode::Recursive));
+        let parents_started = parents
+            .difference(&self.watched_parents)
+            .map(|p| (p, RecursiveMode::NonRecursive));
+        for (new, mode) in started.chain(parents_started) {
+            if let Err(e) = watcher.watch(new, mode) {
                 log::warn!("cannot watch {}: {e}", new.display());
             }
         }
         self.watched = wanted;
+        self.watched_parents = parents;
     }
 
     /// After an open list changed: discovers the projects that are newly open in any window,
@@ -820,11 +826,51 @@ impl Projects {
     }
 }
 
+/// What to watch: the folders of `wanted` with their subfolders, none under another; and for each
+/// root of `missing`, its parent without subfolders, where the root comes back, unless a watched
+/// folder holds that parent already.
+fn watch_sets(
+    wanted: HashSet<PathBuf>,
+    missing: &[PathBuf],
+) -> (HashSet<PathBuf>, HashSet<PathBuf>) {
+    let mut sorted: Vec<PathBuf> = wanted.into_iter().collect();
+    sorted.sort();
+    let mut minimal: Vec<PathBuf> = Vec::new();
+    for p in sorted {
+        if !minimal.iter().any(|m| p.starts_with(m)) {
+            minimal.push(p);
+        }
+    }
+    let parents = missing
+        .iter()
+        .filter_map(|root| root.parent())
+        .filter(|parent| !minimal.iter().any(|m| parent.starts_with(m)))
+        .map(Path::to_path_buf)
+        .collect();
+    (minimal.into_iter().collect(), parents)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use core::prelude::v1::test;
     use notify::event::{CreateKind, EventKind, RemoveKind};
+
+    #[test]
+    fn a_missing_root_has_its_parent_watched_without_subfolders() {
+        let set = |paths: &[&str]| paths.iter().map(PathBuf::from).collect::<HashSet<_>>();
+        // Roots and Git folders, none under another.
+        let (all, parents) = watch_sets(set(&["/p/a", "/p/a/.git", "/p/b"]), &[]);
+        assert_eq!(all, set(&["/p/a", "/p/b"]));
+        assert!(parents.is_empty());
+        // A missing root: its parent, where the root comes back.
+        let (all, parents) = watch_sets(set(&["/p/a"]), &[PathBuf::from("/q/gone")]);
+        assert_eq!(all, set(&["/p/a"]));
+        assert_eq!(parents, set(&["/q"]));
+        // Not when a watched folder holds the parent with its subfolders.
+        let (_, parents) = watch_sets(set(&["/p/a"]), &[PathBuf::from("/p/a/sub/gone")]);
+        assert!(parents.is_empty());
+    }
 
     #[test]
     fn absorb_keeps_kinds_and_flags_overflow() {

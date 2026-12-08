@@ -128,18 +128,20 @@ pub fn picture_element(
             .items_center()
             .justify_center()
             .child(board.size_full().max_w(natural.width).max_h(natural.height)),
-        Zoom::Scale(scale) => div()
-            .min_w(relative(1.))
-            .min_h(relative(1.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                board
-                    .flex_none()
-                    .w(natural.width * scale)
-                    .h(natural.height * scale),
-            ),
+        Zoom::Scale(scale) => {
+            let (width, height) = (natural.width * scale, natural.height * scale);
+            // As big as the picture, so the area scrolls both ways; as big as the area at least,
+            // so a smaller picture stays in its middle.
+            div()
+                .w(width)
+                .h(height)
+                .min_w(relative(1.))
+                .min_h(relative(1.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(board.flex_none().w(width).h(height))
+        }
     };
     div()
         .id(id)

@@ -44,7 +44,7 @@ use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
 use crate::platform::tilde;
 use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
-use crate::projects::session::{Session, SessionEvent};
+use crate::projects::session::{Discovery, Session, SessionEvent};
 use document::{Content, DocUri};
 use outline::{OutlineItem, OutlineRow};
 use quick_open::{LinePicker, QuickOpen};
@@ -210,7 +210,7 @@ pub struct BrowseView {
     drawn_pictures: Vec<PathBuf>,
     tab_scroll: ScrollHandle,
     /// The active tab that the row scrolled to last.
-    scrolled_to: Option<(ProjectId, DocUri)>,
+    scrolled_to: Option<((ProjectId, DocUri), Pixels)>,
     definition: DefinitionProbe,
     _subscriptions: Vec<Subscription>,
 }
@@ -592,6 +592,23 @@ impl BrowseView {
         }
     }
 
+    /// Whether `uri` is a file outside the folder and Git checkout of the project `id`, such as a
+    /// crate's source that Go to Definition opened.
+    fn outside_project(&self, id: ProjectId, uri: &DocUri, cx: &App) -> bool {
+        let DocUri::File(path) = uri else {
+            return false;
+        };
+        let session = self.session.read(cx);
+        let Some(project) = session.store(cx).project(id) else {
+            return false;
+        };
+        let checkout = match session.runtime(id, cx).map(|r| &r.discovery) {
+            Some(Discovery::Git(info)) => Some(info.root.as_path()),
+            _ => None,
+        };
+        document::outside_project(path, &project.root, checkout)
+    }
+
     fn active_tab(&self, cx: &App) -> Option<&Tab> {
         let p = self.projects.get(&self.selected(cx)?)?;
         p.tabs.get(p.active?)
@@ -935,7 +952,11 @@ impl BrowseView {
             return;
         }
         let refusal = match self.docs.get(&tab.uri) {
-            Some(entry) => document::edit_refusal(&tab.uri, &entry.content),
+            Some(entry) => {
+                let outside =
+                    (self.selected(cx)).is_some_and(|id| self.outside_project(id, &tab.uri, cx));
+                document::edit_refusal(&tab.uri, &entry.content, outside)
+            }
             None => Some("The file is still loading."),
         };
         if let Some(reason) = refusal {
@@ -2394,13 +2415,11 @@ impl BrowseView {
         bar.into_any_element()
     }
 
-    /// Whether `tab` has a reference (see [`Self::tab_reference`]), without making it.
-    fn has_reference(&self, tab: &Tab) -> bool {
-        matches!(tab.uri, DocUri::File(_))
-            && self
-                .docs
-                .get(&tab.uri)
-                .is_some_and(|d| d.content.text().is_some())
+    /// Whether `tab` of the project `id` has a reference (see [`Self::tab_reference`]), without
+    /// making it.
+    fn has_reference(&self, id: ProjectId, tab: &Tab, cx: &App) -> bool {
+        let content = self.docs.get(&tab.uri).map(|d| &d.content);
+        document::has_reference(&tab.uri, content, self.outside_project(id, &tab.uri, cx))
     }
 
     /// The reference to the file of `tab` and its selected lines (see [`copy_reference`]). Only
@@ -2409,6 +2428,9 @@ impl BrowseView {
         let DocUri::File(path) = &tab.uri else {
             return None;
         };
+        if self.outside_project(project, &tab.uri, cx) {
+            return None;
+        }
         let content = &self.docs.get(&tab.uri)?.content;
         let root = &self.session.read(cx).store(cx).project(project)?.root;
         if matches!(content, Content::Image { .. }) {
@@ -2767,6 +2789,7 @@ impl BrowseView {
             tab.editing,
             &tab.uri,
             self.docs.get(&tab.uri).map(|e| &e.content),
+            self.outside_project(id, &tab.uri, cx),
         );
         let label = Backend::for_uri(&tab.uri).and_then(|b| language_label(&lang, b.name()));
         let failed = matches!(
@@ -3240,7 +3263,8 @@ impl Render for BrowseView {
         if let Some(p) = self.projects.get_mut(&id) {
             p.scroll_to_located();
         }
-        let can_copy_reference = self.active_tab(cx).is_some_and(|t| self.has_reference(t));
+        let can_copy_reference =
+            (self.active_tab(cx)).is_some_and(|t| self.has_reference(id, t, cx));
         let can_locate = self.active_tree_file(id).is_some();
         let shows_picture = self.active_picture(id).is_some();
         let ui = self.session.read(cx).ui(cx);
@@ -3300,7 +3324,11 @@ impl Render for BrowseView {
         if let Some(p) = self.projects.get(&id)
             && let Some(ix) = p.active
             && let Some(tab) = p.tabs.get(ix)
-            && scroll_to_shown(&mut self.scrolled_to, (id, tab.uri.clone()))
+            && scroll_to_shown(
+                &mut self.scrolled_to,
+                (id, tab.uri.clone()),
+                window.viewport_size().width,
+            )
         {
             self.tab_scroll.scroll_to_item(ix);
         }
@@ -3473,7 +3501,7 @@ impl Render for BrowseView {
             .key_context(BROWSE_CONTEXT)
             .track_focus(&self.focus)
             // Only a tab that has a reference handles it, so Edit → Copy Path is off on
-            // dependency sources and Git snapshots.
+            // dependency sources, files outside the project and Git snapshots.
             .when(can_copy_reference, |d| {
                 d.on_action(
                     cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)),

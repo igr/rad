@@ -436,11 +436,13 @@ pub fn read_file(path: &Path) -> Content {
     }
 }
 
-/// Why the user cannot edit a document, or `None` when they can.
-pub fn edit_refusal(uri: &DocUri, content: &Content) -> Option<&'static str> {
+/// Why the user cannot edit a document, or `None` when they can. `outside`: a file outside the
+/// project's folder and Git checkout, such as a crate's source that Go to Definition opened.
+pub fn edit_refusal(uri: &DocUri, content: &Content, outside: bool) -> Option<&'static str> {
     match (uri, content) {
         (DocUri::Git { .. }, _) => Some("A Git snapshot is read-only."),
         (DocUri::Virtual(_), _) => Some("A library source is read-only."),
+        (DocUri::File(_), _) if outside => Some("A file outside the project is read-only."),
         (DocUri::File(_), Content::Text(_)) => None,
         (DocUri::File(_), Content::LossyText { .. }) => {
             Some("This file is not valid UTF-8, so RAD cannot save it.")
@@ -456,13 +458,25 @@ pub fn edit_button_label(
     editing: bool,
     uri: &DocUri,
     content: Option<&Content>,
+    outside: bool,
 ) -> Option<&'static str> {
     if editing {
         return Some("View");
     }
     content
-        .filter(|c| edit_refusal(uri, c).is_none())
+        .filter(|c| edit_refusal(uri, c, outside).is_none())
         .map(|_| "Edit")
+}
+
+/// Whether a tab of `uri` has a reference for Copy Path: a text file on disk in the project
+/// (`outside`: whether it is outside the project and its checkout).
+pub fn has_reference(uri: &DocUri, content: Option<&Content>, outside: bool) -> bool {
+    !outside && matches!(uri, DocUri::File(_)) && content.is_some_and(|c| c.text().is_some())
+}
+
+/// Whether `path` is outside the project's folder `root` and its Git checkout `checkout`.
+pub fn outside_project(path: &Path, root: &Path, checkout: Option<&Path>) -> bool {
+    !path.starts_with(root) && !checkout.is_some_and(|c| path.starts_with(c))
 }
 
 /// Writes `text` into the file at `path`. The file itself is written, not replaced, so its mode
@@ -626,10 +640,50 @@ mod tests {
     }
 
     #[test]
+    fn a_file_outside_the_project_and_its_checkout_is_read_only() {
+        let (root, checkout) = (Path::new("/w/app"), Some(Path::new("/w")));
+        assert!(!outside_project(
+            Path::new("/w/app/src/a.rs"),
+            root,
+            checkout
+        ));
+        // A file of the checkout that Review opens, outside the project's folder.
+        assert!(!outside_project(Path::new("/w/lib/b.rs"), root, checkout));
+        // A crate's source that Go to Definition opened.
+        let source = Path::new("/home/u/.cargo/registry/src/serde/lib.rs");
+        assert!(outside_project(source, root, checkout));
+        assert!(outside_project(source, root, None));
+        let file = DocUri::File(source.to_path_buf());
+        let text = Content::Text(Arc::from("pub trait Serialize {}\n"));
+        assert_eq!(
+            edit_refusal(&file, &text, true),
+            Some("A file outside the project is read-only.")
+        );
+        assert_eq!(edit_button_label(false, &file, Some(&text), true), None);
+    }
+
+    #[test]
+    fn a_file_outside_the_project_has_no_reference_to_copy() {
+        let text = Content::Text(Arc::from("pub trait Serialize {}\n"));
+        let source = DocUri::file("/home/u/.cargo/registry/src/serde/lib.rs");
+        assert!(!has_reference(&source, Some(&text), true));
+        assert!(has_reference(
+            &DocUri::file("/w/app/src/a.rs"),
+            Some(&text),
+            false
+        ));
+        assert!(!has_reference(
+            &DocUri::file("/w/app/src/a.rs"),
+            None,
+            false
+        ));
+    }
+
+    #[test]
     fn only_a_text_file_on_disk_can_be_edited() {
         let file = DocUri::file("/p/a.rs");
         let text = Content::Text(Arc::from("fn main() {}\n"));
-        assert_eq!(edit_refusal(&file, &text), None);
+        assert_eq!(edit_refusal(&file, &text, false), None);
         let snapshot = DocUri::Git {
             worktree: PathBuf::from("/w"),
             rev: GitRev::Head,
@@ -637,23 +691,23 @@ mod tests {
             blob: "abc".into(),
         };
         assert_eq!(
-            edit_refusal(&snapshot, &text),
+            edit_refusal(&snapshot, &text, false),
             Some("A Git snapshot is read-only.")
         );
         let library = DocUri::Virtual("jdt://contents/rt.jar/java.lang/String.class".into());
         assert_eq!(
-            edit_refusal(&library, &text),
+            edit_refusal(&library, &text, false),
             Some("A library source is read-only.")
         );
         let lossy = Content::LossyText {
             text: Arc::from("a\u{FFFD}"),
         };
         assert_eq!(
-            edit_refusal(&file, &lossy),
+            edit_refusal(&file, &lossy, false),
             Some("This file is not valid UTF-8, so RAD cannot save it.")
         );
         assert_eq!(
-            edit_refusal(&file, &Content::Loading),
+            edit_refusal(&file, &Content::Loading, false),
             Some("The file is still loading.")
         );
         for content in [
@@ -666,7 +720,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                edit_refusal(&file, &content),
+                edit_refusal(&file, &content, false),
                 Some("Only a text file can be edited.")
             );
         }
@@ -864,22 +918,28 @@ mod tests {
     fn the_edit_button_shows_for_files_that_can_be_edited() {
         let file = DocUri::File("/p/a.rs".into());
         let text = Content::Text("a".into());
-        assert_eq!(edit_button_label(false, &file, Some(&text)), Some("Edit"));
-        assert_eq!(edit_button_label(true, &file, Some(&text)), Some("View"));
         assert_eq!(
-            edit_button_label(true, &file, Some(&Content::Missing)),
+            edit_button_label(false, &file, Some(&text), false),
+            Some("Edit")
+        );
+        assert_eq!(
+            edit_button_label(true, &file, Some(&text), false),
             Some("View")
         );
         assert_eq!(
-            edit_button_label(false, &file, Some(&Content::Binary { size: 3 })),
+            edit_button_label(true, &file, Some(&Content::Missing), false),
+            Some("View")
+        );
+        assert_eq!(
+            edit_button_label(false, &file, Some(&Content::Binary { size: 3 }), false),
             None
         );
         assert_eq!(
-            edit_button_label(false, &file, Some(&Content::Loading)),
+            edit_button_label(false, &file, Some(&Content::Loading), false),
             None
         );
-        assert_eq!(edit_button_label(false, &file, None), None);
+        assert_eq!(edit_button_label(false, &file, None, false), None);
         let library = DocUri::Virtual("jdt://contents/a.class".into());
-        assert_eq!(edit_button_label(false, &library, Some(&text)), None);
+        assert_eq!(edit_button_label(false, &library, Some(&text), false), None);
     }
 }

@@ -29,8 +29,6 @@ pub struct AppConfig {
     pub shell_commands: Vec<ShellCommand>,
     /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
     pub compact_folders: bool,
-    /// The gap around a terminal's text, in points.
-    pub terminal_padding: u32,
     /// Each agent: shown or not, and its command.
     pub agents: Agents,
 }
@@ -45,7 +43,6 @@ impl Default for AppConfig {
             commit_message: None,
             shell_commands: default_shell_commands(),
             compact_folders: true,
-            terminal_padding: DEFAULT_TERMINAL_PADDING,
             agents: Agents::default(),
         }
     }
@@ -229,20 +226,6 @@ fn agents_from(value: Option<&Value>, notes: &mut Vec<String>) -> Agents {
     agents
 }
 
-pub const DEFAULT_TERMINAL_PADDING: u32 = 8;
-const MAX_TERMINAL_PADDING: u64 = 40;
-
-/// The `terminal_padding` of the current `config.json`.
-pub struct TerminalPadding(pub u32);
-
-impl gpui_kit::Global for TerminalPadding {}
-
-/// The gap around a terminal's text, in points; the default until a config is read.
-pub fn terminal_padding(cx: &gpui_kit::App) -> u32 {
-    cx.try_global::<TerminalPadding>()
-        .map_or(DEFAULT_TERMINAL_PADDING, |p| p.0)
-}
-
 /// The `compact_folders` of the current `config.json`.
 pub struct CompactFolders(pub bool);
 
@@ -311,7 +294,6 @@ pub struct Notes {
     pub commit_message: Option<String>,
     pub shell_commands: Option<String>,
     pub compact_folders: Option<String>,
-    pub terminal_padding: Option<String>,
     /// The missing settings could not be written into the file.
     pub missing_settings: Option<String>,
     pub agents: Vec<String>,
@@ -326,7 +308,6 @@ impl Notes {
             .chain(&self.commit_message)
             .chain(&self.shell_commands)
             .chain(&self.compact_folders)
-            .chain(&self.terminal_padding)
             .chain(&self.missing_settings)
             .cloned()
             .collect();
@@ -508,19 +489,6 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
             true
         }
     };
-    let terminal_padding = match value.get("terminal_padding") {
-        None | Some(Value::Null) => DEFAULT_TERMINAL_PADDING,
-        Some(v) => match v.as_u64() {
-            Some(points) if points <= MAX_TERMINAL_PADDING => points as u32,
-            _ => {
-                notes.terminal_padding = Some(format!(
-                    "config.json terminal_padding is not a whole number from 0 to \
-                     {MAX_TERMINAL_PADDING}; using {DEFAULT_TERMINAL_PADDING}."
-                ));
-                DEFAULT_TERMINAL_PADDING
-            }
-        },
-    };
     let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
@@ -530,7 +498,6 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         commit_message,
         shell_commands,
         compact_folders,
-        terminal_padding,
         agents,
     };
     (config, notes)
@@ -1084,41 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn terminal_padding_is_8_unless_the_file_says_otherwise() {
-        let dir = tempfile::tempdir().unwrap();
-        // No file: the default, and the written file has the key.
-        let (config, _) = load(dir.path());
-        assert_eq!(config.terminal_padding, 8);
-        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
-        assert_eq!(written["terminal_padding"], 8);
-        // A whole number from 0 to 40 is read.
-        fs::write(config_path(dir.path()), r#"{"terminal_padding": 0}"#).unwrap();
-        assert_eq!(load(dir.path()).0.terminal_padding, 0);
-        fs::write(config_path(dir.path()), r#"{"terminal_padding": 40}"#).unwrap();
-        assert_eq!(load(dir.path()).0.terminal_padding, 40);
-        // Anything else: a note, 8, and the other keys still apply.
-        for wrong in ["41", "-1", "2.5", r#""wide""#] {
-            fs::write(
-                config_path(dir.path()),
-                format!(r#"{{"terminal_padding": {wrong}, "theme": "default-dark"}}"#),
-            )
-            .unwrap();
-            let (config, notes) = load(dir.path());
-            assert_eq!(config.terminal_padding, 8, "{wrong}");
-            assert_eq!(config.theme, "default-dark");
-            assert_eq!(
-                notes.terminal_padding.as_deref(),
-                Some("config.json terminal_padding is not a whole number from 0 to 40; using 8.")
-            );
-            assert!(
-                notes
-                    .all()
-                    .contains(&notes.terminal_padding.clone().unwrap())
-            );
-        }
-    }
-
-    #[test]
     fn compact_folders_is_on_unless_the_file_says_false() {
         let dir = tempfile::tempdir().unwrap();
         // No file: the default, and the written file has the key.
@@ -1447,7 +1379,6 @@ mod tests {
                 "code_font",
                 "shell_commands",
                 "compact_folders",
-                "terminal_padding",
                 "agents"
             ]
         );

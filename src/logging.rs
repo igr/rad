@@ -17,6 +17,10 @@ impl log::Log for Logger {
         if !self.enabled(record.metadata()) {
             return;
         }
+        let message = record.args().to_string();
+        if closed_window_note(&message) {
+            return;
+        }
         let line = format!(
             "{:?} {} {}: {}\n",
             std::time::SystemTime::now()
@@ -25,7 +29,7 @@ impl log::Log for Logger {
                 .unwrap_or_default(),
             record.level(),
             record.target(),
-            record.args()
+            message
         );
         let _ = std::io::stderr().write_all(line.as_bytes());
         if let Some(f) = &self.file
@@ -36,6 +40,13 @@ impl log::Log for Logger {
     }
 
     fn flush(&self) {}
+}
+
+/// GPUI's error when macOS tells a closed window that it lost the focus: GPUI dropped the window
+/// already, so nothing is wrong.
+fn closed_window_note(message: &str) -> bool {
+    message.starts_with("handling active status change for window")
+        && message.ends_with("window not found")
 }
 
 pub fn init() {
@@ -63,6 +74,17 @@ mod tests {
             .level(log::Level::Debug)
             .target(target)
             .build()
+    }
+
+    #[test]
+    fn the_note_about_a_closed_windows_focus_is_left_out() {
+        assert!(closed_window_note(
+            "handling active status change for window WindowId(2v1): window not found"
+        ));
+        assert!(!closed_window_note("window not found"));
+        assert!(!closed_window_note(
+            "handling active status change for window WindowId(2v1): out of memory"
+        ));
     }
 
     #[test]

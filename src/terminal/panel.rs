@@ -144,10 +144,9 @@ impl ProjectTabs {
     }
 }
 
-/// The Ghostty settings for a gap of `padding` points around a terminal's text.
-fn padding_config(padding: u32) -> String {
-    format!("window-padding-x = {padding}\nwindow-padding-y = {padding}\n")
-}
+/// The Ghostty settings for a gap of 8 points around a terminal's text, in the terminal's
+/// background color. Ghostty's own gap is 2.
+const PADDING_CONFIG: &str = "window-padding-x = 8\nwindow-padding-y = 8\n";
 
 /// The error to show under `project`'s tabs.
 fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Option<&str> {
@@ -172,7 +171,7 @@ pub struct TerminalPanel {
     tabs: HashMap<ProjectId, ProjectTabs>,
     tab_scroll: ScrollHandle,
     /// The shown tab that the row scrolled to last.
-    scrolled_to: Option<(ProjectId, Tab)>,
+    scrolled_to: Option<((ProjectId, Tab), Pixels)>,
     shown: bool,
     /// The last failed start, with its project. It shows under that project's tabs only.
     error: Option<(ProjectId, String)>,
@@ -236,20 +235,6 @@ impl TerminalPanel {
         }
     }
 
-    /// Gives the running terminals the padding of a changed `config.json`.
-    fn apply_padding(&mut self, cx: &mut Context<Self>) {
-        let config = padding_config(crate::config::terminal_padding(cx));
-        let theme = theme_colors(cx).unwrap_or(GHOSTTY_COLORS);
-        for s in &self.sessions {
-            let applied = s
-                .terminal
-                .update(cx, |t, cx| t.update_config(theme, config.clone(), cx));
-            if let Err(e) = applied {
-                log::warn!("terminal {:?}: the padding did not apply: {e}", s.id);
-            }
-        }
-    }
-
     pub fn new(
         session: Entity<Session>,
         browse: Entity<BrowseView>,
@@ -290,12 +275,7 @@ impl TerminalPanel {
                 .map(PathBuf::from)
                 .unwrap_or_default(),
             _poll: poll,
-            _subscriptions: vec![
-                sub,
-                cx.observe_global::<crate::config::TerminalPadding>(|this, cx| {
-                    this.apply_padding(cx)
-                }),
-            ],
+            _subscriptions: vec![sub],
         }
     }
 
@@ -560,7 +540,7 @@ impl TerminalPanel {
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
         options.focus_on_spawn = self.shown;
         options.quiet_login = true;
-        options.extra_config = padding_config(crate::config::terminal_padding(cx));
+        options.extra_config = PADDING_CONFIG.into();
         options.configuration = match theme_colors(cx) {
             Some(theme) => TerminalConfiguration::Custom(theme),
             None => TerminalConfiguration::Default,
@@ -817,8 +797,14 @@ impl TerminalPanel {
                 .small()
                 .flex_1()
                 .accessibility_label(name.clone())
-                .child(command_icon(command.as_ref(), dark))
-                .child(SharedString::from(name))
+                // Filling the button, so the icons of the buttons stand in one column.
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .gap_1()
+                        .child(command_icon(command.as_ref(), dark))
+                        .child(SharedString::from(name)),
+                )
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_in(project, command.clone(), true, window, cx)
@@ -1205,15 +1191,18 @@ fn state_color(state: &SessionState, cx: &App) -> Hsla {
 }
 
 impl Render for TerminalPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_visibility(cx);
         let dark = cx.theme().mode.is_dark();
         let body = match self.selected_project(cx) {
             Some(project) => {
                 let row = self.project_row(project);
                 let shown = self.shown_tab(project);
-                if crate::app::layout::scroll_to_shown(&mut self.scrolled_to, (project, shown))
-                    && let Some(ix) = row.iter().position(|t| *t == shown)
+                if crate::app::layout::scroll_to_shown(
+                    &mut self.scrolled_to,
+                    (project, shown),
+                    window.viewport_size().width,
+                ) && let Some(ix) = row.iter().position(|t| *t == shown)
                 {
                     self.tab_scroll.scroll_to_item(ix);
                 }
@@ -1247,6 +1236,14 @@ impl Render for TerminalPanel {
             .size_full()
             .key_context(TERMINAL_VIEW_CONTEXT)
             .track_focus(&self.focus)
+            // A press that nothing under the mouse takes, as on the empty part of the tab row,
+            // leaves the keyboard focus in the shown terminal; `track_focus` would take it.
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                if !window.default_prevented() {
+                    window.prevent_default();
+                    this.focus_active(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &PreviousSession, window, cx| {
                 this.step_session(false, window, cx)
             }))
@@ -1261,7 +1258,8 @@ impl Render for TerminalPanel {
 
 /// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and with
 /// `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in it,
-/// counted from 0. `None` when nothing is there.
+/// counted from 0. A path in `folder` comes back under `folder` also when the terminal wrote it
+/// through a link, as `/tmp/…` for `/private/tmp/…`. `None` when nothing is there.
 fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, usize)>)> {
     let (file, place) = file_and_place(text, folder);
     let mut path = PathBuf::new();
@@ -1272,14 +1270,25 @@ fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, us
             path.push(part);
         }
     }
-    path.exists().then_some((path, place))
+    path.exists().then(|| (under_folder(path, folder), place))
+}
+
+/// `path` under `folder` when it is in `folder` but written through a link; else `path`.
+fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
+    if path.starts_with(folder) {
+        return path;
+    }
+    let rest = path.canonicalize().ok().and_then(|real| {
+        let real_folder = folder.canonicalize().ok()?;
+        real.strip_prefix(real_folder).ok().map(Path::to_path_buf)
+    });
+    rest.map_or(path, |rest| folder.join(rest))
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, padding_config,
-        project_error, row,
+        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, project_error, row,
     };
     use crate::projects::model::ProjectId;
 
@@ -1438,10 +1447,24 @@ mod tests {
     }
 
     #[test]
-    fn the_padding_goes_to_both_sides_of_the_terminal() {
+    fn a_clicked_path_through_a_link_to_the_folder_comes_back_under_the_folder() {
+        // As the terminal writes /tmp/… for a project in /private/tmp/….
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("project");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.rs"), "").unwrap();
+        std::os::unix::fs::symlink(&folder, dir.path().join("link")).unwrap();
+        let through_link = dir.path().join("link/src/a.rs");
         assert_eq!(
-            padding_config(8),
-            "window-padding-x = 8\nwindow-padding-y = 8\n"
+            clicked_path(&format!("{}:3", through_link.display()), &folder),
+            Some((folder.join("src/a.rs"), Some((2, 0))))
+        );
+        // A file outside the folder stays as it is.
+        let outside = dir.path().join("b.rs");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(
+            clicked_path(&outside.display().to_string(), &folder),
+            Some((outside, None))
         );
     }
 

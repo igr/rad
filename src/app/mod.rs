@@ -200,6 +200,17 @@ pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
         .collect()
 }
 
+/// The keys that change the font size: the code font, or in a terminal the terminal's own.
+const FONT_KEYS: [&str; 4] = ["cmd-=", "cmd-+", "cmd--", "cmd-0"];
+
+/// Whether `keystroke` is one of the keys that change the font size.
+pub fn is_font_key(keystroke: &Keystroke) -> bool {
+    FONT_KEYS.into_iter().any(|k| {
+        KeyBinding::new(k, NoAction, None).match_keystrokes(std::slice::from_ref(keystroke))
+            == Some(false)
+    })
+}
+
 /// RAD's own shortcuts. Registered after GPUI Kit's, so they win at equal context depth.
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mut bindings = terminal_passthrough_bindings();
@@ -254,10 +265,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-0", ResetFontSize, Some(WINDOW_CONTEXT)),
     ]);
     // A focused terminal gets them: Ghostty makes its own font bigger or smaller.
-    bindings.extend(
-        ["cmd-=", "cmd-+", "cmd--", "cmd-0"]
-            .map(|k| KeyBinding::new(k, NoAction, Some(TERMINAL_CONTEXT))),
-    );
+    bindings.extend(FONT_KEYS.map(|k| KeyBinding::new(k, NoAction, Some(TERMINAL_CONTEXT))));
     // A focused picture zooms instead.
     bindings.extend([
         KeyBinding::new("cmd-=", ZoomInPicture, Some(PICTURE_CONTEXT)),
@@ -540,6 +548,25 @@ pub fn plural(n: usize, word: &str) -> String {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn the_font_keys_are_the_keys_that_change_the_font_size() {
+        let key = |k| Keystroke::parse(k).unwrap();
+        for k in ["cmd-=", "cmd-+", "cmd--", "cmd-0"] {
+            assert!(is_font_key(&key(k)), "{k}");
+        }
+        for k in [
+            "cmd-c",
+            "cmd-k",
+            "cmd-1",
+            "=",
+            "0",
+            "alt-cmd-=",
+            "ctrl-cmd-0",
+        ] {
+            assert!(!is_font_key(&key(k)), "{k}");
+        }
+    }
 
     #[test]
     fn about_shows_the_release_number() {
