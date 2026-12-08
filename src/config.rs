@@ -27,8 +27,9 @@ pub struct AppConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commit_message: Option<MessageCommand>,
     pub shell_commands: Vec<ShellCommand>,
-    /// Browse's file tree joins a chain of folders that each hold only one folder on one row.
-    pub compact_folders: bool,
+    /// Browse's file tree: three top-level keys.
+    #[serde(flatten)]
+    pub tree: TreeOptions,
     /// Each agent: shown or not, and its command.
     pub agents: Agents,
 }
@@ -42,7 +43,7 @@ impl Default for AppConfig {
             code_font: CodeFont::default(),
             commit_message: None,
             shell_commands: default_shell_commands(),
-            compact_folders: true,
+            tree: TreeOptions::default(),
             agents: Agents::default(),
         }
     }
@@ -226,14 +227,32 @@ fn agents_from(value: Option<&Value>, notes: &mut Vec<String>) -> Agents {
     agents
 }
 
-/// The `compact_folders` of the current `config.json`.
-pub struct CompactFolders(pub bool);
+/// Browse's file tree: compact rows, and whether it shows the build folders and hidden files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct TreeOptions {
+    /// A chain of folders that each hold only one folder shares one row (`src/main/java`).
+    pub compact_folders: bool,
+    /// The tree shows the build folders, such as `target` and `node_modules`.
+    pub show_build_folders: bool,
+    /// The tree shows the files and folders whose names start with a dot.
+    pub show_hidden_files: bool,
+}
 
-impl gpui_kit::Global for CompactFolders {}
+impl Default for TreeOptions {
+    fn default() -> Self {
+        Self {
+            compact_folders: true,
+            show_build_folders: true,
+            show_hidden_files: true,
+        }
+    }
+}
 
-/// Whether Browse joins folder chains on one row; on until a config is read.
-pub fn compact_folders(cx: &gpui_kit::App) -> bool {
-    cx.try_global::<CompactFolders>().is_none_or(|c| c.0)
+impl gpui_kit::Global for TreeOptions {}
+
+/// The file tree options in use; the defaults until a config is read.
+pub fn tree_options(cx: &gpui_kit::App) -> TreeOptions {
+    cx.try_global::<TreeOptions>().copied().unwrap_or_default()
 }
 
 pub const DEFAULT_THEME: &str = "default-light";
@@ -293,7 +312,7 @@ pub struct Notes {
     pub theme: Vec<String>,
     pub commit_message: Option<String>,
     pub shell_commands: Option<String>,
-    pub compact_folders: Option<String>,
+    pub tree: Vec<String>,
     /// The missing settings could not be written into the file.
     pub missing_settings: Option<String>,
     pub agents: Vec<String>,
@@ -307,11 +326,11 @@ impl Notes {
             .chain(&self.language_servers)
             .chain(&self.commit_message)
             .chain(&self.shell_commands)
-            .chain(&self.compact_folders)
             .chain(&self.missing_settings)
             .cloned()
             .collect();
         all.extend(self.theme.iter().cloned());
+        all.extend(self.tree.iter().cloned());
         all.extend(self.agents.iter().cloned());
         all
     }
@@ -480,14 +499,10 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         },
     };
     let shell_commands = shell_commands_from(value.get("shell_commands"), &mut notes);
-    let compact_folders = match value.get("compact_folders") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(on)) => *on,
-        Some(_) => {
-            notes.compact_folders =
-                Some("config.json compact_folders is not true or false; using true.".into());
-            true
-        }
+    let tree = TreeOptions {
+        compact_folders: flag(value, "compact_folders", &mut notes.tree),
+        show_build_folders: flag(value, "show_build_folders", &mut notes.tree),
+        show_hidden_files: flag(value, "show_hidden_files", &mut notes.tree),
     };
     let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
@@ -497,10 +512,25 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         code_font,
         commit_message,
         shell_commands,
-        compact_folders,
+        tree,
         agents,
     };
     (config, notes)
+}
+
+/// A setting that is on or off: on when it is missing, and on with a note when it is not true
+/// or false.
+fn flag(value: &Value, key: &str, notes: &mut Vec<String>) -> bool {
+    match value.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => {
+            notes.push(format!(
+                "config.json {key} is not true or false; using true."
+            ));
+            true
+        }
+    }
 }
 
 /// The `shell_commands` list. An entry without a name or a command is left out with a note.
@@ -980,11 +1010,14 @@ pub fn update_agents(dir: &Path, agents: &Agents) -> io::Result<()> {
     write_atomic(&path, &json)
 }
 
-/// View → Compact Folders: saves `compact_folders` and keeps the rest of `config.json`.
-pub fn update_compact_folders(dir: &Path, on: bool) -> io::Result<()> {
+/// Browse's Show popup and View → Compact Folders: saves the file tree options and keeps the
+/// rest of `config.json`.
+pub fn update_tree_options(dir: &Path, options: &TreeOptions) -> io::Result<()> {
     let path = config_path(dir);
     let mut value = current_value(&path)?;
-    value["compact_folders"] = Value::Bool(on);
+    value["compact_folders"] = options.compact_folders.into();
+    value["show_build_folders"] = options.show_build_folders.into();
+    value["show_hidden_files"] = options.show_hidden_files.into();
     let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
     write_atomic(&path, &json)
 }
@@ -1058,47 +1091,55 @@ mod tests {
     }
 
     #[test]
-    fn compact_folders_is_on_unless_the_file_says_false() {
+    fn the_tree_settings_are_on_unless_the_file_says_false() {
+        let all = |on| TreeOptions {
+            compact_folders: on,
+            show_build_folders: on,
+            show_hidden_files: on,
+        };
         let dir = tempfile::tempdir().unwrap();
-        // No file: the default, and the written file has the key.
-        let (config, _) = load(dir.path());
-        assert!(config.compact_folders);
+        assert_eq!(load(dir.path()).0.tree, all(true));
         let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
-        assert_eq!(written["compact_folders"], true);
-        // false is read.
-        fs::write(config_path(dir.path()), r#"{"compact_folders": false}"#).unwrap();
-        assert!(!load(dir.path()).0.compact_folders);
-        // A wrong type: a note, true, and the other keys still apply.
-        fs::write(
-            config_path(dir.path()),
-            r#"{"compact_folders": "no", "theme": "default-dark"}"#,
-        )
-        .unwrap();
+        for key in ["compact_folders", "show_build_folders", "show_hidden_files"] {
+            assert_eq!(written[key], true, "{key}");
+        }
+        let off = r#"{"compact_folders": false, "show_build_folders": false,
+            "show_hidden_files": false}"#;
+        fs::write(config_path(dir.path()), off).unwrap();
+        assert_eq!(load(dir.path()).0.tree, all(false));
+        // A wrong value: a note and true for that key; the other keys still apply.
+        let wrong = r#"{"compact_folders": false, "show_hidden_files": "no",
+            "theme": "default-dark"}"#;
+        fs::write(config_path(dir.path()), wrong).unwrap();
         let (config, notes) = load(dir.path());
-        assert!(config.compact_folders);
+        assert_eq!(
+            config.tree,
+            TreeOptions {
+                compact_folders: false,
+                ..all(true)
+            }
+        );
         assert_eq!(config.theme, "default-dark");
         assert_eq!(
-            notes.compact_folders.as_deref(),
-            Some("config.json compact_folders is not true or false; using true.")
+            notes.tree,
+            ["config.json show_hidden_files is not true or false; using true."]
         );
-        assert!(
-            notes
-                .all()
-                .contains(&notes.compact_folders.clone().unwrap())
-        );
+        assert!(notes.all().contains(&notes.tree[0]));
     }
 
     #[test]
-    fn the_menu_writes_compact_folders_and_keeps_the_rest() {
+    fn saving_the_tree_settings_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(
-            config_path(dir.path()),
-            r#"{"theme": "default-dark", "shell_commands": []}"#,
-        )
-        .unwrap();
-        update_compact_folders(dir.path(), false).unwrap();
+        let file = r#"{"theme": "default-dark", "shell_commands": []}"#;
+        fs::write(config_path(dir.path()), file).unwrap();
+        let options = TreeOptions {
+            compact_folders: false,
+            show_build_folders: false,
+            show_hidden_files: true,
+        };
+        update_tree_options(dir.path(), &options).unwrap();
         let (config, _) = load(dir.path());
-        assert!(!config.compact_folders);
+        assert_eq!(config.tree, options);
         assert_eq!(config.theme, "default-dark");
         assert!(config.shell_commands.is_empty());
     }
@@ -1386,6 +1427,8 @@ mod tests {
                 "code_font",
                 "shell_commands",
                 "compact_folders",
+                "show_build_folders",
+                "show_hidden_files",
                 "agents"
             ]
         );
@@ -1407,6 +1450,8 @@ mod tests {
             serde_json::to_value(default_shell_commands()).unwrap()
         );
         assert_eq!(written["compact_folders"], true);
+        assert_eq!(written["show_build_folders"], true);
+        assert_eq!(written["show_hidden_files"], true);
         assert!(written.get("commit_message").is_none());
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("\n  \"theme\": \"default-dark\""), "{text}");
@@ -1454,7 +1499,7 @@ mod tests {
         );
         assert_eq!(written["shell_commands"], shell);
         assert_eq!(written["compact_folders"], "yes");
-        assert!(notes.compact_folders.is_some() && !notes.theme.is_empty());
+        assert!(!notes.tree.is_empty() && !notes.theme.is_empty());
         assert!(notes.shell_commands.is_some());
         assert_eq!(config.shell_commands.len(), 1);
         assert_eq!(load(dir.path()).1, notes);

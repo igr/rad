@@ -319,10 +319,30 @@ pub fn set_menus(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
+/// Gives the file tree options to every window and to the check mark of View → Compact Folders.
+pub fn use_tree_options(options: crate::config::TreeOptions, cx: &mut App) {
+    cx.set_global(options);
+    set_menus(cx);
+}
+
+/// Browse's Show popup and View → Compact Folders: saves the file tree options in `config.json`
+/// and uses them. When the file cannot be saved, `window` says so; the options apply anyway.
+pub fn save_tree_options(
+    dir: &std::path::Path,
+    options: crate::config::TreeOptions,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Err(e) = crate::config::update_tree_options(dir, &options) {
+        window.push_notification(format!("Could not save the file tree settings: {e}"), cx);
+    }
+    use_tree_options(options, cx);
+}
+
 /// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
 /// Folders has a check mark while it is on.
 fn menus(cx: &App) -> Vec<Menu> {
-    let compact = crate::config::compact_folders(cx);
+    let compact = crate::config::tree_options(cx).compact_folders;
     let theme = cx.global::<crate::config::UiTheme>();
     let themes: Vec<MenuItem> = theme
         .names

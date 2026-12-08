@@ -54,7 +54,8 @@ gpui_kit::assets::icon_assets!(
         Cloud,
         LocateFixed,
         Waypoints,
-        Crosshair
+        Crosshair,
+        Funnel
     ]
 );
 

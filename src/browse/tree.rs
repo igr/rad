@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::config::TreeOptions;
 use crate::review::status::{EntryKind, Status};
 
 #[derive(Clone, Debug)]
@@ -31,13 +32,24 @@ pub struct Row {
 /// The most folders one compact row joins. It also ends a loop of folder links.
 pub const MAX_CHAIN: usize = 16;
 
+/// Folders of build output, at any depth. Not `bin`: a Rust project keeps code in `src/bin`.
+pub const BUILD_FOLDERS: [&str; 7] = [
+    "target",
+    "build",
+    "out",
+    "dist",
+    "node_modules",
+    ".gradle",
+    ".kotlin",
+];
+
 pub struct FileTree {
     pub root: PathBuf,
     pub dirs: HashMap<PathBuf, DirState>,
     pub expanded: BTreeSet<PathBuf>,
     pub selected: Option<PathBuf>,
-    /// A folder whose only entry is a folder shares its row with that folder (`src/main/java`).
-    pub compact: bool,
+    /// Compact rows, and which entries the tree shows.
+    pub options: TreeOptions,
     /// Listed folders that must be read again; their old entries stay visible meanwhile.
     stale: HashSet<PathBuf>,
     /// Folders being read now.
@@ -105,12 +117,16 @@ pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
 }
 
 impl FileTree {
-    pub fn new(root: PathBuf, expanded: impl IntoIterator<Item = PathBuf>) -> Self {
+    pub fn new(
+        root: PathBuf,
+        expanded: impl IntoIterator<Item = PathBuf>,
+        options: TreeOptions,
+    ) -> Self {
         let mut tree = Self {
             expanded: BTreeSet::new(),
             dirs: HashMap::new(),
             selected: None,
-            compact: false,
+            options,
             root: root.clone(),
             stale: HashSet::new(),
             loading: HashSet::new(),
@@ -156,10 +172,10 @@ impl FileTree {
         self.open_chains();
     }
 
-    /// Turns compact rows on or off. On opens the rest of each open chain that is already read;
-    /// off keeps the chains' folders open, as normal rows.
-    pub fn set_compact(&mut self, on: bool) {
-        self.compact = on;
+    /// Takes new options. Compact rows on opens the rest of each open chain that is already
+    /// read; off keeps the chains' folders open, as normal rows.
+    pub fn set_options(&mut self, options: TreeOptions) {
+        self.options = options;
         self.open_chains();
     }
 
@@ -167,7 +183,7 @@ impl FileTree {
     /// until nothing changes. So every folder of an open row is open, also when a read makes a
     /// chain longer through folders that were read before.
     fn open_chains(&mut self) {
-        if !self.compact {
+        if !self.options.compact_folders {
             return;
         }
         loop {
@@ -185,7 +201,7 @@ impl FileTree {
     /// With `compact`, an open folder whose only entry is a folder opens that folder too, so a
     /// chain opens with one click. Returns true when it opened one.
     fn open_next(&mut self, dir: &Path) -> bool {
-        if !self.compact
+        if !self.options.compact_folders
             || dir == self.root
             || !self.expanded.contains(dir)
             || self.row_position(dir) >= MAX_CHAIN
@@ -198,21 +214,52 @@ impl FileTree {
         }
     }
 
-    /// The only entry of a read folder, when it is a folder.
+    /// The only entry that a read folder shows, when it is a folder.
     fn only_folder(&self, dir: &Path) -> Option<&Entry> {
-        match self.dirs.get(dir) {
-            Some(DirState::Loaded(entries)) if entries.len() == 1 && entries[0].is_dir => {
-                entries.first()
-            }
+        let Some(DirState::Loaded(entries)) = self.dirs.get(dir) else {
+            return None;
+        };
+        let mut shown = entries.iter().filter(|e| !self.hides(&e.name, e.is_dir));
+        match (shown.next(), shown.next()) {
+            (Some(only), None) if only.is_dir => Some(only),
             _ => None,
         }
+    }
+
+    /// Whether the tree hides an entry: `.git` and `.DS_Store` always, the others by the options.
+    fn hides(&self, name: &str, is_dir: bool) -> bool {
+        HIDDEN_NAMES.contains(&name)
+            || (!self.options.show_hidden_files && name.starts_with('.'))
+            || (!self.options.show_build_folders && is_dir && BUILD_FOLDERS.contains(&name))
+    }
+
+    /// Whether the tree shows each part of `path` below the root: its folders, and its last part
+    /// as a folder or a file. The root itself shows; a path outside it does not.
+    fn shows_path(&self, path: &Path, is_dir: bool) -> bool {
+        let Ok(rel) = path.strip_prefix(&self.root) else {
+            return false;
+        };
+        let mut parts = rel.iter().peekable();
+        while let Some(name) = parts.next() {
+            let folder = is_dir || parts.peek().is_some();
+            if self.hides(&name.to_string_lossy(), folder) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether the file at `path` can have a row: it is in the project, and the options show it
+    /// and its folders.
+    pub fn shows_file(&self, path: &Path) -> bool {
+        self.shows_path(path, false)
     }
 
     /// The folders of the row that starts at `head`: with `compact`, each read folder whose only
     /// entry is a folder adds that folder, up to `MAX_CHAIN` folders.
     fn chain(&self, head: &Path) -> Vec<PathBuf> {
         let mut chain = vec![head.to_path_buf()];
-        while self.compact && chain.len() < MAX_CHAIN {
+        while self.options.compact_folders && chain.len() < MAX_CHAIN {
             match self.only_folder(chain.last().expect("a chain has a head")) {
                 Some(next) => chain.push(next.path.clone()),
                 None => break,
@@ -238,6 +285,9 @@ impl FileTree {
     }
 
     fn is_visible_dir(&self, dir: &Path) -> bool {
+        if !self.shows_path(dir, true) {
+            return false;
+        }
         if dir == self.root {
             return true;
         }
@@ -352,7 +402,7 @@ impl FileTree {
                 note: Some(format!("Cannot list folder: {e}")),
             }),
             Some(DirState::Loaded(entries)) => {
-                for e in entries {
+                for e in entries.iter().filter(|e| !self.hides(&e.name, e.is_dir)) {
                     if !e.is_dir {
                         rows.push(Row {
                             depth,
@@ -441,7 +491,7 @@ mod tests {
         std::fs::write(root.join("b.txt"), "").unwrap();
         std::fs::write(root.join("A.txt"), "").unwrap();
         std::fs::write(root.join("src/main/X.java"), "").unwrap();
-        let mut tree = FileTree::new(root.clone(), []);
+        let mut tree = FileTree::new(root.clone(), [], showing(true, true));
         assert_eq!(tree.dirs_to_load(), vec![root.clone()]);
         tree.dirs
             .insert(root.clone(), DirState::Loaded(list_dir(&root).unwrap()));
@@ -537,10 +587,17 @@ mod tests {
         (name.into(), depth, expanded)
     }
 
+    /// The default options with compact rows on or off.
+    fn compact(on: bool) -> TreeOptions {
+        TreeOptions {
+            compact_folders: on,
+            ..TreeOptions::default()
+        }
+    }
+
     /// A tree of `root`, read as far as it is open.
-    fn tree_of(root: &Path, compact: bool) -> FileTree {
-        let mut tree = FileTree::new(root.to_path_buf(), []);
-        tree.compact = compact;
+    fn tree_of(root: &Path, on: bool) -> FileTree {
+        let mut tree = FileTree::new(root.to_path_buf(), [], compact(on));
         load_all(&mut tree);
         tree
     }
@@ -739,7 +796,7 @@ mod tests {
     #[test]
     fn turning_compact_on_opens_the_rest_of_an_open_chain() {
         let (_dir, _root, mut tree) = src_open(false);
-        tree.set_compact(true);
+        tree.set_options(compact(true));
         load_all(&mut tree);
         assert_eq!(shown(&tree)[0], row("src/main/java", 0, true));
     }
@@ -747,7 +804,7 @@ mod tests {
     #[test]
     fn turning_compact_off_keeps_the_chain_open() {
         let (_dir, _root, mut tree) = src_open(true);
-        tree.set_compact(false);
+        tree.set_options(compact(false));
         assert_eq!(
             shown(&tree),
             [
@@ -823,7 +880,7 @@ mod tests {
         tree.toggle(&root.join("a/b"));
         load_all(&mut tree);
         tree.toggle(&root.join("a/b"));
-        tree.set_compact(true);
+        tree.set_options(compact(true));
         std::fs::remove_file(root.join("a/x.txt")).unwrap();
         assert!(tree.invalidate(&[root.join("a/x.txt")], false));
         load_all(&mut tree);
@@ -888,5 +945,151 @@ mod tests {
             .join("/");
         assert_eq!(rows[0], (name, 0, true));
         assert_eq!(rows[1], row("loop", 1, false));
+    }
+
+    /// Compact rows off; build folders and hidden files as given.
+    fn showing(build_folders: bool, hidden_files: bool) -> TreeOptions {
+        TreeOptions {
+            compact_folders: false,
+            show_build_folders: build_folders,
+            show_hidden_files: hidden_files,
+        }
+    }
+
+    /// The names of the root's rows with `options`.
+    fn names(root: &Path, options: TreeOptions) -> Vec<String> {
+        let mut tree = FileTree::new(root.to_path_buf(), [], options);
+        load_all(&mut tree);
+        tree.rows().into_iter().map(|r| r.entry.name).collect()
+    }
+
+    #[test]
+    fn build_folders_and_hidden_files_can_be_hidden() {
+        let (_dir, root) = folder(&[
+            ".env",
+            ".github/ci.yml",
+            ".gradle/x",
+            "node_modules/y",
+            "src/main.rs",
+            "target/z",
+            "README.md",
+        ]);
+        assert_eq!(
+            names(&root, showing(true, true)),
+            [
+                ".github",
+                ".gradle",
+                "node_modules",
+                "src",
+                "target",
+                ".env",
+                "README.md"
+            ]
+        );
+        assert_eq!(
+            names(&root, showing(false, true)),
+            [".github", "src", ".env", "README.md"]
+        );
+        assert_eq!(
+            names(&root, showing(true, false)),
+            ["node_modules", "src", "target", "README.md"]
+        );
+        assert_eq!(names(&root, showing(false, false)), ["src", "README.md"]);
+    }
+
+    #[test]
+    fn a_build_folder_is_hidden_at_any_depth_but_a_file_with_its_name_is_not() {
+        let (_dir, root) = folder(&["app/build/out.txt", "app/src/x.kt", "build"]);
+        let mut tree = FileTree::new(root.clone(), [PathBuf::from("app")], showing(false, true));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row("app", 0, true),
+                row("src", 1, false),
+                row("build", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn entries_the_tree_hides_do_not_break_a_chain() {
+        let (_dir, root) = folder(&["src/.idea/x", "src/target/y", "src/main/x.txt"]);
+        let options = TreeOptions {
+            compact_folders: true,
+            ..showing(false, false)
+        };
+        let mut tree = FileTree::new(root.clone(), [], options);
+        load_all(&mut tree);
+        tree.toggle(&root.join("src"));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [row("src/main", 0, true), row("x.txt", 1, false)]
+        );
+    }
+
+    #[test]
+    fn hidden_folders_are_not_read_and_come_back_open() {
+        let (_dir, root) = folder(&[".github/workflows/ci.yml", "src/a.rs"]);
+        let open = [PathBuf::from(".github"), PathBuf::from(".github/workflows")];
+        let mut tree = FileTree::new(root.clone(), open, showing(true, false));
+        load_all(&mut tree);
+        assert!(
+            !tree.dirs.contains_key(&root.join(".github")),
+            "a hidden folder is not read"
+        );
+        assert_eq!(shown(&tree), [row("src", 0, false)]);
+        tree.set_options(showing(true, true));
+        load_all(&mut tree);
+        assert_eq!(
+            shown(&tree),
+            [
+                row(".github", 0, true),
+                row("workflows", 1, true),
+                row("ci.yml", 2, false),
+                row("src", 0, false)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hidden_file_has_no_row_and_the_tree_does_not_wait_for_it() {
+        let (_dir, root) = folder(&["target/debug/app.d", "src/a.rs"]);
+        let mut tree = FileTree::new(root.clone(), [], showing(false, true));
+        load_all(&mut tree);
+        let file = root.join("target/debug/app.d");
+        assert!(!tree.shows_file(&file));
+        tree.locate(&file);
+        load_all(&mut tree);
+        assert_eq!(tree.located_row(), None);
+        assert_eq!(shown(&tree), [row("src", 0, false)]);
+        assert!(!tree.dirs.contains_key(&root.join("target")));
+    }
+
+    #[test]
+    fn shows_file_follows_the_options() {
+        let root = Path::new("/p");
+        let none = FileTree::new(root.to_path_buf(), [], showing(false, false));
+        assert!(none.shows_file(&root.join("src/build.rs")));
+        assert!(none.shows_file(&root.join("build")), "a file named build");
+        assert!(!none.shows_file(&root.join("app/build/gen.rs")));
+        assert!(!none.shows_file(&root.join(".github/ci.yml")));
+        assert!(!none.shows_file(&root.join("src/.env")));
+        assert!(!none.shows_file(Path::new("/other/a.rs")));
+        let all = FileTree::new(root.to_path_buf(), [], showing(true, true));
+        assert!(all.shows_file(&root.join(".github/ci.yml")));
+        assert!(all.shows_file(&root.join("app/build/gen.rs")));
+        assert!(!all.shows_file(&root.join(".git/config")));
+    }
+
+    #[test]
+    fn the_project_folder_itself_is_never_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(".config/build");
+        write(&root, "src/a.rs");
+        assert_eq!(names(&root, showing(false, false)), ["src"]);
+        let tree = FileTree::new(root.clone(), [], showing(false, false));
+        assert!(tree.shows_file(&root.join("src/a.rs")));
     }
 }

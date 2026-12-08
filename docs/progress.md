@@ -1573,6 +1573,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The buttons are extra small, so that the line keeps its height. In a split tab, each half's line has its own buttons.
 - No unit test: the change is in what the view draws. Manual check #222.
 
+## Show in the file tree (2026-12-08)
+
+- The owner asked for a Show button above Browse's file tree. The funnel at the left end of the top row opens a popup with Build folders, Hidden files and Compact folders. Apply saves the three settings in `config.json` (`show_build_folders`, `show_hidden_files`, `compact_folders`), and the tree of every window follows. A click outside the popup drops the changes. All three are on by default, so the tree looks as before until the owner changes them.
+- Build folders are `target`, `build`, `out`, `dist`, `node_modules`, `.gradle` and `.kotlin`, at any depth. `bin` is not one: a Rust project keeps code in `src/bin`. Hidden files are names that start with a dot. Go to File and Find in Project keep their own rules.
+- In the code, `TreeOptions` replaced the `compact_folders` setting: one value in `config.json`, in the global that every window observes, and in `FileTree`. The tree keeps whole folder listings and skips the hidden entries when it makes rows, follows compact chains and chooses the folders to read. So a change needs no new read; Apply still reads the open folders again. A file that the tree hides has no row and no Locate buttons.
+- Tests: `the_tree_settings_are_on_unless_the_file_says_false`, `saving_the_tree_settings_keeps_the_rest_of_the_file`, `build_folders_and_hidden_files_can_be_hidden`, `a_build_folder_is_hidden_at_any_depth_but_a_file_with_its_name_is_not`, `entries_the_tree_hides_do_not_break_a_chain`, `hidden_folders_are_not_read_and_come_back_open`, `a_hidden_file_has_no_row_and_the_tree_does_not_wait_for_it`, `shows_file_follows_the_options`, `the_project_folder_itself_is_never_hidden` and `a_file_the_tree_hides_cannot_be_located` are new. All of them failed first. `every_kit_icon_that_rad_names_loads` found that RAD did not ship the funnel icon. Manual checks #223 and #224.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

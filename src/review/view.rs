@@ -2681,7 +2681,7 @@ impl ReviewView {
         let ws = self.session.read(cx);
         let branch_mode = ws.ui(cx).review_mode == ReviewMode::BranchCommits;
         // Chains of single folders share a row, as in Browse.
-        let compact = crate::config::compact_folders(cx);
+        let compact = crate::config::tree_options(cx).compact_folders;
         let selected = ws.selected_project(cx);
         let mut rows = Vec::new();
         let visible: Vec<&WorktreeReview> = self

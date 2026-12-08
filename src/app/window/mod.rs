@@ -42,9 +42,9 @@ pub struct RadWindow {
     /// Problems in config.json already shown; shown again only when they change.
     config_notes: Vec<String>,
     /// The shared settings that this window's views show: the theme (name, file text, terminal
-    /// colors), Compact Folders, and the shown agents.
+    /// colors), the file tree options, and the shown agents.
     theme_shown: (String, String, Option<TerminalTheme>),
-    compact_shown: bool,
+    tree_shown: crate::config::TreeOptions,
     agents_shown: crate::config::Agents,
     /// The Projects bar and the view beside it.
     main_layout: FittedLayout,
@@ -81,23 +81,15 @@ impl RadWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let on = !crate::config::compact_folders(cx);
+        let mut options = crate::config::tree_options(cx);
+        options.compact_folders = !options.compact_folders;
         let dir = self.session.read(cx).config_dir.clone();
-        if let Err(e) = crate::config::update_compact_folders(&dir, on) {
-            window.push_notification(format!("Could not save Compact Folders: {e}"), cx);
-        }
-        self.use_compact_folders(on, cx);
+        crate::app::save_tree_options(&dir, options, window, cx);
     }
 
     /// Gives the agent settings to every window.
     fn use_agents(&mut self, agents: crate::config::Agents, cx: &mut Context<Self>) {
         cx.set_global(agents);
-    }
-
-    /// Gives the compact-folders setting to every window and to the menu's check mark.
-    fn use_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
-        cx.set_global(crate::config::CompactFolders(on));
-        crate::app::set_menus(cx);
     }
 
     /// Applies `theme` when it differs from the current one, and lists the themes in the menu.
@@ -130,13 +122,13 @@ impl RadWindow {
         window.refresh();
     }
 
-    /// Compact Folders changed (in any window): this window's file trees follow.
-    fn compact_changed(&mut self, cx: &mut Context<Self>) {
-        let on = crate::config::compact_folders(cx);
-        if on != self.compact_shown {
-            self.compact_shown = on;
+    /// The file tree options changed (in any window): this window's file trees follow.
+    fn tree_changed(&mut self, cx: &mut Context<Self>) {
+        let options = crate::config::tree_options(cx);
+        if options != self.tree_shown {
+            self.tree_shown = options;
             self.browse
-                .update(cx, |b, cx| b.set_compact_folders(on, cx));
+                .update(cx, |b, cx| b.set_tree_options(options, cx));
         }
     }
 
@@ -159,8 +151,8 @@ impl RadWindow {
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
-        if config.compact_folders != crate::config::compact_folders(cx) {
-            self.use_compact_folders(config.compact_folders, cx);
+        if config.tree != crate::config::tree_options(cx) {
+            crate::app::use_tree_options(config.tree, cx);
         }
         if config.agents != crate::config::agents(cx) {
             self.use_agents(config.agents.clone(), cx);
@@ -204,8 +196,8 @@ impl RadWindow {
             cx.observe_global_in::<UiTheme>(window, |this, window, cx| {
                 this.theme_changed(window, cx)
             }),
-            cx.observe_global_in::<crate::config::CompactFolders>(window, |this, _, cx| {
-                this.compact_changed(cx)
+            cx.observe_global_in::<crate::config::TreeOptions>(window, |this, _, cx| {
+                this.tree_changed(cx)
             }),
             cx.observe_global_in::<crate::config::Agents>(window, |this, _, cx| {
                 this.agents_changed(cx)
@@ -277,7 +269,7 @@ impl RadWindow {
                 let theme = cx.global::<UiTheme>();
                 (theme.name.clone(), theme.source.clone(), theme.terminal)
             },
-            compact_shown: crate::config::compact_folders(cx),
+            tree_shown: crate::config::tree_options(cx),
             agents_shown: crate::config::agents(cx),
             main_layout: FittedLayout::default(),
             project_menu: None,

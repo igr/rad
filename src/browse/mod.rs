@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
     clipboard::Clipboard,
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
@@ -40,6 +41,7 @@ use crate::app::{
     RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline,
     TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
 };
+use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
 use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTarget};
 use crate::platform::tilde;
@@ -219,6 +221,8 @@ pub struct BrowseView {
     /// The active tab that the row scrolled to last.
     scrolled_to: Option<((ProjectId, DocUri), Pixels)>,
     definition: DefinitionProbe,
+    /// The Show popup's boxes while it is open; `None` while it is closed.
+    show_draft: Option<TreeOptions>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -268,6 +272,7 @@ impl BrowseView {
             tab_scroll: ScrollHandle::new(),
             scrolled_to: None,
             definition: DefinitionProbe::default(),
+            show_draft: None,
             _subscriptions: subs,
         }
     }
@@ -284,12 +289,104 @@ impl BrowseView {
         self.loading.clear();
     }
 
-    /// Turns compact folder rows on or off in every project's file tree.
-    pub fn set_compact_folders(&mut self, on: bool, cx: &mut Context<Self>) {
+    /// Gives the file tree options to every project's file tree, which reads its open folders
+    /// again.
+    pub fn set_tree_options(&mut self, options: TreeOptions, cx: &mut Context<Self>) {
         for p in self.projects.values_mut() {
-            p.tree.set_compact(on);
+            p.tree.set_options(options);
+            p.tree.invalidate(&[], true);
         }
         self.load_tree_dirs(cx);
+        cx.notify();
+    }
+
+    /// The Show button at the left end of the top row, and its popup: what the file tree shows.
+    /// The boxes change a draft; Apply saves it, and a click outside drops it.
+    fn render_show(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let on_open = view.clone();
+        gpui_kit::component::popover::Popover::new("browse-show")
+            .trigger(
+                Button::new("browse-show-button")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(gpui_kit::assets::IconName::Funnel))
+                    .tooltip("Show in the file tree"),
+            )
+            .open(self.show_draft.is_some())
+            .on_open_change(move |open, _, cx| {
+                let _ = on_open.update(cx, |this, cx| {
+                    this.show_draft = open.then(|| crate::config::tree_options(cx));
+                    cx.notify();
+                });
+            })
+            .content(move |_, _, cx| {
+                let draft = view
+                    .upgrade()
+                    .and_then(|v| v.read(cx).show_draft)
+                    .unwrap_or_default();
+                let check = |id: &'static str,
+                             label: &'static str,
+                             on: bool,
+                             set: fn(&mut TreeOptions, bool)| {
+                    let view = view.clone();
+                    Checkbox::new(id)
+                        .label(label)
+                        .checked(on)
+                        .on_click(move |on, _, cx| {
+                            let on = *on;
+                            let _ = view.update(cx, |this, cx| {
+                                if let Some(draft) = this.show_draft.as_mut() {
+                                    set(draft, on);
+                                }
+                                cx.notify();
+                            });
+                        })
+                };
+                let apply = view.clone();
+                v_flex()
+                    .gap_2()
+                    .child(check(
+                        "show-build-folders",
+                        "Build folders",
+                        draft.show_build_folders,
+                        |d, on| d.show_build_folders = on,
+                    ))
+                    .child(check(
+                        "show-hidden-files",
+                        "Hidden files",
+                        draft.show_hidden_files,
+                        |d, on| d.show_hidden_files = on,
+                    ))
+                    .child(check(
+                        "show-compact-folders",
+                        "Compact folders",
+                        draft.compact_folders,
+                        |d, on| d.compact_folders = on,
+                    ))
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("show-apply")
+                                .small()
+                                .primary()
+                                .label("Apply")
+                                .on_click(move |_, window, cx| {
+                                    let _ =
+                                        apply.update(cx, |this, cx| this.apply_show(window, cx));
+                                }),
+                        ),
+                    )
+            })
+    }
+
+    /// Apply in the Show popup: saves the boxes in `config.json`, every window's file tree
+    /// follows, and the popup closes.
+    fn apply_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(options) = self.show_draft.take() else {
+            return;
+        };
+        let dir = self.session.read(cx).config_dir.clone();
+        crate::app::save_tree_options(&dir, options, window, cx);
         cx.notify();
     }
 
@@ -479,8 +576,11 @@ impl BrowseView {
             .get(&id)
             .cloned()
             .unwrap_or_default();
-        let mut tree = FileTree::new(project.root.clone(), saved.expanded_dirs.clone());
-        tree.compact = crate::config::compact_folders(cx);
+        let tree = FileTree::new(
+            project.root.clone(),
+            saved.expanded_dirs.clone(),
+            crate::config::tree_options(cx),
+        );
         self.projects.insert(id, ProjectBrowse::new(tree));
         for doc in &saved.open_documents {
             if let Some(uri) = DocUri::from_persisted(&doc.uri) {
@@ -1187,7 +1287,7 @@ impl BrowseView {
     /// The file of the active tab of `project`, when the file tree shows it.
     fn active_tree_file(&self, project: ProjectId) -> Option<&Path> {
         let p = self.projects.get(&project)?;
-        tree_file(&p.tabs.get(p.active?)?.uri, &p.tree.root)
+        tree_file(&p.tabs.get(p.active?)?.uri, &p.tree)
     }
 
     /// The Locate buttons and Navigate → Locate in Project Tree: shows the file of the active tab
@@ -2032,10 +2132,10 @@ fn released_uris(closed: &[DocUri], still_shown: &[DocUri]) -> Vec<DocUri> {
     released
 }
 
-/// The file of `uri` when the file tree of `root` shows it: only such a file can be located.
-fn tree_file<'a>(uri: &'a DocUri, root: &Path) -> Option<&'a Path> {
+/// The file of `uri` when `tree` shows it: only such a file can be located.
+fn tree_file<'a>(uri: &'a DocUri, tree: &FileTree) -> Option<&'a Path> {
     match uri {
-        DocUri::File(path) if path.starts_with(root) => Some(path),
+        DocUri::File(path) if tree.shows_file(path) => Some(path),
         _ => None,
     }
 }
@@ -2571,7 +2671,7 @@ impl BrowseView {
                 .map(|project| (project.root.clone(), path.clone())),
             _ => None,
         };
-        let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
+        let locatable = tree_file(&tab.uri, &p.tree).is_some();
         let mut col = v_flex().size_full().child(
             h_flex()
                 .gap_2()
@@ -2796,7 +2896,7 @@ impl BrowseView {
             .active_picture(id)
             .map(|(tab, path)| (tab.zoom, path.to_path_buf()))
             .map(|(zoom, path)| (zoom, self.picture_fit(&path, window, cx)));
-        let locatable = tree_file(&tab.uri, &p.tree.root).is_some();
+        let locatable = tree_file(&tab.uri, &p.tree).is_some();
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
         let has_reference = reference.is_some();
@@ -3427,6 +3527,7 @@ impl Render for BrowseView {
             .py_1()
             .border_b_1()
             .border_color(cx.theme().border)
+            .child(self.render_show(cx))
             .child(
                 Button::new("go-to-file")
                     .xsmall()
@@ -3616,6 +3717,7 @@ mod tests {
         language_label, leads_to_definition, nav_reply_action, released_uris, result_row_height,
         reveals_text, saved_active, tab_place, touch_recent, tree_file, tree_row_icons,
     };
+    use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
     use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
@@ -3674,7 +3776,11 @@ mod tests {
 
     #[test]
     fn a_second_click_on_definition_or_references_closes_its_panel() {
-        let mut p = ProjectBrowse::new(FileTree::new(PathBuf::from("/p"), Vec::new()));
+        let mut p = ProjectBrowse::new(FileTree::new(
+            PathBuf::from("/p"),
+            Vec::new(),
+            TreeOptions::default(),
+        ));
         // Without a panel, a click asks the language server.
         assert!(!p.close_results_of(NavKind::References));
         let asked = p.nav_generation;
@@ -3992,11 +4098,23 @@ mod tests {
 
     #[test]
     fn only_a_file_in_the_project_folder_can_be_located_in_the_tree() {
-        let root = Path::new("/p");
+        let tree = FileTree::new(PathBuf::from("/p"), Vec::new(), TreeOptions::default());
         let inside = DocUri::file("/p/src/a.rs");
-        assert_eq!(tree_file(&inside, root), Some(Path::new("/p/src/a.rs")));
-        assert_eq!(tree_file(&DocUri::file("/other/a.rs"), root), None);
-        assert_eq!(tree_file(&DocUri::Virtual("jdt://x".into()), root), None);
+        assert_eq!(tree_file(&inside, &tree), Some(Path::new("/p/src/a.rs")));
+        assert_eq!(tree_file(&DocUri::file("/other/a.rs"), &tree), None);
+        assert_eq!(tree_file(&DocUri::Virtual("jdt://x".into()), &tree), None);
+    }
+
+    #[test]
+    fn a_file_the_tree_hides_cannot_be_located() {
+        let options = TreeOptions {
+            show_build_folders: false,
+            ..TreeOptions::default()
+        };
+        let tree = FileTree::new(PathBuf::from("/p"), Vec::new(), options);
+        let shown = DocUri::file("/p/src/a.rs");
+        assert_eq!(tree_file(&shown, &tree), Some(Path::new("/p/src/a.rs")));
+        assert_eq!(tree_file(&DocUri::file("/p/target/a.rs"), &tree), None);
     }
 
     #[test]
