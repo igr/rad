@@ -1322,6 +1322,17 @@ impl TerminalPanel {
                     .flex_1()
                     .truncate(),
             )
+            .child(
+                Button::new("rename-session")
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(IconName::Pencil))
+                    .label("Rename")
+                    .tooltip("Or double-click the session's tab")
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(RenameSession { id }), cx)
+                    }),
+            )
             // The tab's × and ⌘W end and close the session.
             .when(!running, |header| {
                 header.child(
@@ -1334,18 +1345,7 @@ impl TerminalPanel {
                             cx.listener(move |this, _, window, cx| this.restart(id, window, cx)),
                         ),
                 )
-            })
-            .child(
-                Button::new("rename-session")
-                    .xsmall()
-                    .ghost()
-                    .icon(Icon::new(IconName::Pencil))
-                    .label("Rename")
-                    .tooltip("Or double-click the session's tab")
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(RenameSession { id }), cx)
-                    }),
-            );
+            });
         // Its own id: the two halves of a split tab have the same buttons.
         v_flex()
             .id(("session", s.id.0))

@@ -1569,7 +1569,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Terminal without a bottom bar (2026-12-08)
 
-- The owner asked to drop Terminate and the whole bar under the terminal, and to move Rename to the right of the line above the terminal. Now that line has Rename at its right. An ended session also has Start Again, before Rename: it had no other place, so it moved too. Close and Terminate went with the bar. × on the tab and ⌘W end and close a session, as before.
+- The owner asked to drop Terminate and the whole bar under the terminal, and to move Rename to the right of the line above the terminal. Now that line has Rename at its right. An ended session also has Start Again, after Rename at the right end, as the owner asked: it had no other place, so it moved too. Close and Terminate went with the bar. × on the tab and ⌘W end and close a session, as before.
 - The buttons are extra small, so that the line keeps its height. In a split tab, each half's line has its own buttons.
 - No unit test: the change is in what the view draws. Manual check #222.
 
