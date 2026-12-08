@@ -74,15 +74,16 @@ impl RadWindow {
         self.use_theme(theme, cx);
     }
 
-    /// View → Compact Folders: turns compact folder rows on or off and saves it in `config.json`.
-    fn toggle_compact_folders(
+    /// View → Show Build Folders, Show Hidden Files and Compact Folders: `flip` turns one file
+    /// tree option on or off, and the options are saved in `config.json`.
+    fn flip_tree_option(
         &mut self,
-        _: &ToggleCompactFolders,
+        flip: impl FnOnce(&mut crate::config::TreeOptions),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let mut options = crate::config::tree_options(cx);
-        options.compact_folders = !options.compact_folders;
+        flip(&mut options);
         let dir = self.session.read(cx).config_dir.clone();
         crate::app::save_tree_options(&dir, options, window, cx);
     }
@@ -932,7 +933,15 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::remove_selected_project))
             .on_action(cx.listener(Self::new_group))
             .on_action(cx.listener(Self::set_theme))
-            .on_action(cx.listener(Self::toggle_compact_folders))
+            .on_action(cx.listener(|this, _: &ToggleBuildFolders, w, cx| {
+                this.flip_tree_option(|o| o.show_build_folders = !o.show_build_folders, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHiddenFiles, w, cx| {
+                this.flip_tree_option(|o| o.show_hidden_files = !o.show_hidden_files, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCompactFolders, w, cx| {
+                this.flip_tree_option(|o| o.compact_folders = !o.compact_folders, w, cx)
+            }))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))
             .on_action(cx.listener(Self::open_agent_settings))

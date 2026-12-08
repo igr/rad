@@ -1580,6 +1580,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - In the code, `TreeOptions` replaced the `compact_folders` setting: one value in `config.json`, in the global that every window observes, and in `FileTree`. The tree keeps whole folder listings and skips the hidden entries when it makes rows, follows compact chains and chooses the folders to read. So a change needs no new read; Apply still reads the open folders again. A file that the tree hides has no row and no Locate buttons.
 - Tests: `the_tree_settings_are_on_unless_the_file_says_false`, `saving_the_tree_settings_keeps_the_rest_of_the_file`, `build_folders_and_hidden_files_can_be_hidden`, `a_build_folder_is_hidden_at_any_depth_but_a_file_with_its_name_is_not`, `entries_the_tree_hides_do_not_break_a_chain`, `hidden_folders_are_not_read_and_come_back_open`, `a_hidden_file_has_no_row_and_the_tree_does_not_wait_for_it`, `shows_file_follows_the_options`, `the_project_folder_itself_is_never_hidden` and `a_file_the_tree_hides_cannot_be_located` are new. All of them failed first. `every_kit_icon_that_rad_names_loads` found that RAD did not ship the funnel icon. Manual checks #223 and #224.
 
+## View menu for the Show options (2026-12-08)
+
+- The owner asked for menu items for the Show popup's options. The View menu has Show Build Folders, Show Hidden Files and Compact Folders together, after a separator. Each has a check mark while its option is on. A choice applies at once, without Apply: it saves `config.json`, and the tree of every window follows. The palette lists the items too, because it reads the menus.
+- In the code, `view_menu` makes the View menu, and the window method `flip_tree_option` serves the three actions `ToggleBuildFolders`, `ToggleHiddenFiles` and `ToggleCompactFolders`.
+- Tests: `the_view_menu_lists_the_file_tree_options_together` and `each_file_tree_option_marks_its_own_view_menu_item` are new. Both failed first. Manual check #225.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

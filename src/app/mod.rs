@@ -69,6 +69,8 @@ actions!(
         ZoomInPicture,
         ZoomOutPicture,
         FitPicture,
+        ToggleBuildFolders,
+        ToggleHiddenFiles,
         ToggleCompactFolders,
         ToggleTree,
         ToggleProjects,
@@ -319,13 +321,13 @@ pub fn set_menus(cx: &mut App) {
     cx.set_menus(menus(cx));
 }
 
-/// Gives the file tree options to every window and to the check mark of View → Compact Folders.
+/// Gives the file tree options to every window and to their check marks in the View menu.
 pub fn use_tree_options(options: crate::config::TreeOptions, cx: &mut App) {
     cx.set_global(options);
     set_menus(cx);
 }
 
-/// Browse's Show popup and View → Compact Folders: saves the file tree options in `config.json`
+/// Browse's Show popup and the View menu: save the file tree options in `config.json`
 /// and uses them. When the file cannot be saved, `window` says so; the options apply anyway.
 pub fn save_tree_options(
     dir: &std::path::Path,
@@ -339,10 +341,8 @@ pub fn save_tree_options(
     use_tree_options(options, cx);
 }
 
-/// The app menus; View → Theme lists the themes and marks the current one, and View → Compact
-/// Folders has a check mark while it is on.
+/// The app menus; View → Theme lists the themes and marks the current one.
 fn menus(cx: &App) -> Vec<Menu> {
-    let compact = crate::config::tree_options(cx).compact_folders;
     let theme = cx.global::<crate::config::UiTheme>();
     let themes: Vec<MenuItem> = theme
         .names
@@ -391,25 +391,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Toggle Edit Mode", ToggleEditMode),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Browse", ShowBrowse),
-            MenuItem::action("Review", ShowReview),
-            MenuItem::action("Terminal", ShowTerminal),
-            MenuItem::separator(),
-            MenuItem::submenu(Menu::new("Theme").items(themes)),
-            MenuItem::separator(),
-            MenuItem::action("Toggle Projects", ToggleProjects),
-            MenuItem::action("Select Project…", SelectProject),
-            MenuItem::action("Toggle Outline", ToggleOutline),
-            MenuItem::action("Toggle Preview", TogglePreview),
-            MenuItem::action("Compact Folders", ToggleCompactFolders).checked(compact),
-            MenuItem::separator(),
-            MenuItem::action("Increase Font Size", IncreaseFontSize),
-            MenuItem::action("Decrease Font Size", DecreaseFontSize),
-            MenuItem::action("Reset Font Size", ResetFontSize),
-            MenuItem::separator(),
-            MenuItem::action("Refresh", Refresh),
-        ]),
+        view_menu(themes, crate::config::tree_options(cx)),
         navigate_menu(),
         review_menu(),
         terminal_menu(),
@@ -430,6 +412,32 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]
+}
+
+/// The View menu. Theme lists `themes`; each file tree option has a check mark while it is on.
+fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions) -> Menu {
+    Menu::new("View").items([
+        MenuItem::action("Browse", ShowBrowse),
+        MenuItem::action("Review", ShowReview),
+        MenuItem::action("Terminal", ShowTerminal),
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new("Theme").items(themes)),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Projects", ToggleProjects),
+        MenuItem::action("Select Project…", SelectProject),
+        MenuItem::action("Toggle Outline", ToggleOutline),
+        MenuItem::action("Toggle Preview", TogglePreview),
+        MenuItem::separator(),
+        MenuItem::action("Show Build Folders", ToggleBuildFolders).checked(tree.show_build_folders),
+        MenuItem::action("Show Hidden Files", ToggleHiddenFiles).checked(tree.show_hidden_files),
+        MenuItem::action("Compact Folders", ToggleCompactFolders).checked(tree.compact_folders),
+        MenuItem::separator(),
+        MenuItem::action("Increase Font Size", IncreaseFontSize),
+        MenuItem::action("Decrease Font Size", DecreaseFontSize),
+        MenuItem::action("Reset Font Size", ResetFontSize),
+        MenuItem::separator(),
+        MenuItem::action("Refresh", Refresh),
+    ])
 }
 
 /// The Navigate menu. Browse handles Locate in Project Tree only for a file of the project, so
@@ -704,6 +712,70 @@ mod tests {
                 "Create Pull Request on GitHub (rad::CreatePullRequest)",
             ]
         );
+    }
+
+    #[test]
+    fn the_view_menu_lists_the_file_tree_options_together() {
+        let menu = view_menu(Vec::new(), crate::config::TreeOptions::default());
+        assert_eq!(menu.name, "View");
+        let items: Vec<String> = menu.items.iter().map(menu_text).collect();
+        assert_eq!(
+            items,
+            [
+                "Browse (rad::ShowBrowse)",
+                "Review (rad::ShowReview)",
+                "Terminal (rad::ShowTerminal)",
+                "-",
+                "Theme []",
+                "-",
+                "Toggle Projects (rad::ToggleProjects)",
+                "Select Project… (rad::SelectProject)",
+                "Toggle Outline (rad::ToggleOutline)",
+                "Toggle Preview (rad::TogglePreview)",
+                "-",
+                "✓ Show Build Folders (rad::ToggleBuildFolders)",
+                "✓ Show Hidden Files (rad::ToggleHiddenFiles)",
+                "✓ Compact Folders (rad::ToggleCompactFolders)",
+                "-",
+                "Increase Font Size (rad::IncreaseFontSize)",
+                "Decrease Font Size (rad::DecreaseFontSize)",
+                "Reset Font Size (rad::ResetFontSize)",
+                "-",
+                "Refresh (rad::Refresh)",
+            ]
+        );
+    }
+
+    #[test]
+    fn each_file_tree_option_marks_its_own_view_menu_item() {
+        use crate::config::TreeOptions;
+        let marked = |options| -> Vec<String> {
+            view_menu(Vec::new(), options)
+                .items
+                .iter()
+                .map(menu_text)
+                .filter_map(|t| t.strip_prefix("✓ ").map(str::to_owned))
+                .collect()
+        };
+        let on = TreeOptions::default();
+        let build = "Show Build Folders (rad::ToggleBuildFolders)";
+        let hidden = "Show Hidden Files (rad::ToggleHiddenFiles)";
+        let compact = "Compact Folders (rad::ToggleCompactFolders)";
+        let no_build = TreeOptions {
+            show_build_folders: false,
+            ..on
+        };
+        let no_hidden = TreeOptions {
+            show_hidden_files: false,
+            ..on
+        };
+        let no_compact = TreeOptions {
+            compact_folders: false,
+            ..on
+        };
+        assert_eq!(marked(no_build), [hidden, compact]);
+        assert_eq!(marked(no_hidden), [build, compact]);
+        assert_eq!(marked(no_compact), [build, hidden]);
     }
 
     #[test]
