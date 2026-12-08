@@ -6,6 +6,7 @@
 //! follows that adapter (gpui-libghostty, MIT; see `THIRD_PARTY_NOTICES.md`).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::{CStr, c_char, c_void};
 use std::ptr::NonNull;
 use std::sync::{Once, OnceLock};
@@ -46,6 +47,7 @@ pub struct Terminal {
     window_focused: bool,
     /// The modifier keys that Ghostty was last told are down.
     mods: gpui::Modifiers,
+    pressed: Pressed,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -54,6 +56,8 @@ pub enum TerminalEvent {
     /// A Command-click on a path or a `file:` link, as the terminal shows it: maybe relative, maybe
     /// with `:line` after it.
     OpenFile(String),
+    /// The terminal got the keyboard focus.
+    Focused,
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -91,8 +95,9 @@ impl Terminal {
         }
         Ok(cx.new(|cx| {
             let subscriptions = vec![
-                cx.on_focus(&focus, window, |terminal: &mut Self, window, _| {
-                    terminal.sync_focus(window)
+                cx.on_focus(&focus, window, |terminal: &mut Self, window, cx| {
+                    terminal.sync_focus(window);
+                    cx.emit(TerminalEvent::Focused);
                 }),
                 cx.on_blur(&focus, window, |terminal: &mut Self, window, _| {
                     terminal.sync_focus(window)
@@ -112,6 +117,7 @@ impl Terminal {
                 visible: true,
                 window_focused: false,
                 mods: gpui::Modifiers::default(),
+                pressed: Pressed::default(),
                 _subscriptions: subscriptions,
             };
             terminal.sync_focus(window);
@@ -260,6 +266,7 @@ impl Terminal {
         self.focus.focus(window, cx);
         self.sync_focus(window);
         self.mouse_position(event.position, event.modifiers);
+        self.pressed.press(event.button);
         self.surface.mouse_button(
             MouseState::Press,
             mouse_button(event.button),
@@ -268,6 +275,9 @@ impl Terminal {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
+        if !self.pressed.release(event.button) {
+            return;
+        }
         self.mouse_position(event.position, event.modifiers);
         let link = catch_file_link(|| {
             self.surface.mouse_button(
@@ -321,6 +331,10 @@ impl Render for Terminal {
                     }),
                 )
                 .on_mouse_up(
+                    button,
+                    cx.listener(|terminal, event, _, cx| terminal.mouse_up(event, cx)),
+                )
+                .on_mouse_up_out(
                     button,
                     cx.listener(|terminal, event, _, cx| terminal.mouse_up(event, cx)),
                 );
@@ -534,9 +548,44 @@ unsafe fn string(text: *mut AnyObject) -> Option<String> {
     })
 }
 
+/// The mouse buttons pressed in a terminal and not released yet.
+#[derive(Default)]
+struct Pressed(HashSet<gpui::MouseButton>);
+
+impl Pressed {
+    fn press(&mut self, button: gpui::MouseButton) {
+        self.0.insert(button);
+    }
+
+    /// Whether the terminal took the press that this release ends. A drag can end over the other
+    /// half of a split tab or out of the terminal; its release goes to the terminal it started in.
+    fn release(&mut self, button: gpui::MouseButton) -> bool {
+        self.0.remove(&button)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_release_goes_to_the_terminal_that_took_the_press() {
+        let (mut first, mut second) = (Pressed::default(), Pressed::default());
+        first.press(gpui::MouseButton::Left);
+        // The drag ends with the pointer over the second half.
+        assert!(!second.release(gpui::MouseButton::Left));
+        assert!(first.release(gpui::MouseButton::Left));
+    }
+
+    #[test]
+    fn a_press_gets_one_release() {
+        let mut pressed = Pressed::default();
+        pressed.press(gpui::MouseButton::Left);
+        pressed.press(gpui::MouseButton::Right);
+        assert!(pressed.release(gpui::MouseButton::Left));
+        assert!(!pressed.release(gpui::MouseButton::Left));
+        assert!(pressed.release(gpui::MouseButton::Right));
+    }
 
     #[test]
     fn the_surface_takes_the_holders_size_only_once_the_holder_has_the_elements() {

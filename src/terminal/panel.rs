@@ -24,7 +24,10 @@ use super::ghostty::TerminalEvent;
 use super::history::{self, Agent, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
-use crate::app::{NextSession, PreviousSession, RenameSession, TERMINAL_VIEW_CONTEXT, step_index};
+use crate::app::{
+    NextSession, PreviousSession, RenameSession, SplitDown, SplitRight, SwitchHalf,
+    TERMINAL_VIEW_CONTEXT, step_index,
+};
 use crate::browse::BrowseView;
 use crate::browse::document::DocUri;
 use crate::browse::quick_open::{file_and_place, place_reveal};
@@ -53,7 +56,7 @@ pub struct TerminalSession {
     pub command: Option<ShellCommand>,
     pub terminal: Entity<Terminal>,
     pub state: SessionState,
-    /// The terminal's Command-clicks on paths.
+    /// The terminal's Command-clicks on paths, and its focus.
     _events: Subscription,
 }
 
@@ -142,11 +145,116 @@ impl ProjectTabs {
             self.new_open = false;
         }
     }
+
+    /// The tab of session `old` now holds `new`, as when the first half of a split closes and the
+    /// second fills the tab. A selected `old` stays selected as `new`.
+    fn replaced(&mut self, old: TerminalSessionId, new: TerminalSessionId) {
+        if self.selected == Some(Tab::Session(old)) {
+            self.selected = Some(Tab::Session(new));
+        }
+    }
+}
+
+/// Where Split Right and Split Down put the new half.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SplitDirection {
+    Right,
+    Down,
+}
+
+/// A tab in two halves: `first` is the tab's session, `second` the session next to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Split {
+    first: TerminalSessionId,
+    second: TerminalSessionId,
+    direction: SplitDirection,
+    /// The second half has the focus, or had it last.
+    second_focused: bool,
+}
+
+impl Split {
+    /// The half that has the focus, or had it last.
+    fn focused(&self) -> TerminalSessionId {
+        if self.second_focused {
+            self.second
+        } else {
+            self.first
+        }
+    }
+
+    fn has(&self, id: TerminalSessionId) -> bool {
+        self.first == id || self.second == id
+    }
+}
+
+/// The session that Split Right and Split Down split: the shown tab's, when that tab has one
+/// session. `None` for the New Session tab and a split tab.
+fn split_target(shown: Tab, splits: &[Split]) -> Option<TerminalSessionId> {
+    match shown {
+        Tab::Session(id) if !splits.iter().any(|s| s.has(id)) => Some(id),
+        _ => None,
+    }
+}
+
+/// Whether session `id` is a second half: it has no tab of its own.
+fn is_second(splits: &[Split], id: TerminalSessionId) -> bool {
+    splits.iter().any(|s| s.second == id)
+}
+
+/// The session whose tab holds session `id`: the first half for a second half, else `id`.
+fn tab_session(splits: &[Split], id: TerminalSessionId) -> TerminalSessionId {
+    splits
+        .iter()
+        .find(|s| s.second == id)
+        .map_or(id, |s| s.first)
+}
+
+/// Session `id` got the focus: in its split, it is the focused half.
+fn half_focused(splits: &mut [Split], id: TerminalSessionId) {
+    if let Some(split) = splits.iter_mut().find(|s| s.has(id)) {
+        split.second_focused = split.second == id;
+    }
+}
+
+/// Session `id` closes: its split goes, and the other half, which now fills the tab, comes back.
+fn split_closed(splits: &mut Vec<Split>, id: TerminalSessionId) -> Option<TerminalSessionId> {
+    let ix = splits.iter().position(|s| s.has(id))?;
+    let split = splits.remove(ix);
+    Some(if split.first == id {
+        split.second
+    } else {
+        split.first
+    })
+}
+
+/// Start Again put session `new` in the place of `old`: its split keeps `new` in that half, and
+/// that half gets the focus.
+fn split_restarted(splits: &mut [Split], old: TerminalSessionId, new: TerminalSessionId) {
+    if let Some(split) = splits.iter_mut().find(|s| s.has(old)) {
+        if split.first == old {
+            split.first = new;
+        } else {
+            split.second = new;
+        }
+        split.second_focused = split.second == new;
+    }
+}
+
+/// The question before RAD stops the running sessions named `running`.
+fn terminate_question(running: &[&str]) -> String {
+    let names: Vec<String> = running.iter().map(|name| format!("“{name}”")).collect();
+    format!("Terminate {}?", names.join(" and "))
 }
 
 /// The Ghostty settings for a gap of 8 points around a terminal's text, in the terminal's
 /// background color. Ghostty's own gap is 2.
 const PADDING_CONFIG: &str = "window-padding-x = 8\nwindow-padding-y = 8\n";
+
+/// The text under the question before RAD stops one running session, and before it stops two.
+const TERMINATE_ONE: &str = "The running process and its children in this session will be \
+                             stopped. Its output will be lost.";
+const TERMINATE_TWO: &str = "The running processes and their children in these sessions will \
+                             be stopped. Their output will be lost.";
 
 /// The error to show under `project`'s tabs.
 fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Option<&str> {
@@ -169,6 +277,8 @@ pub struct TerminalPanel {
     sessions: Vec<TerminalSession>,
     /// Each open project's tabs, while RAD runs.
     tabs: HashMap<ProjectId, ProjectTabs>,
+    /// The tabs in two halves. A second half comes right after its first in `sessions`.
+    splits: Vec<Split>,
     tab_scroll: ScrollHandle,
     /// The shown tab that the row scrolled to last.
     scrolled_to: Option<((ProjectId, Tab), Pixels)>,
@@ -263,6 +373,7 @@ impl TerminalPanel {
             browse,
             sessions: Vec::new(),
             tabs: HashMap::new(),
+            splits: Vec::new(),
             tab_scroll: ScrollHandle::new(),
             scrolled_to: None,
             shown: false,
@@ -313,9 +424,14 @@ impl TerminalPanel {
         self.sessions.iter().any(|s| s.project_id == project)
     }
 
-    /// `project`'s row of tabs.
+    /// `project`'s row of tabs. A second half has no tab of its own.
     fn project_row(&self, project: ProjectId) -> Vec<Tab> {
-        let sessions: Vec<_> = self.sessions.iter().map(|s| (s.id, s.project_id)).collect();
+        let sessions: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| !is_second(&self.splits, s.id))
+            .map(|s| (s.id, s.project_id))
+            .collect();
         let new_open = self.tabs.get(&project).is_some_and(|t| t.new_open);
         row(&sessions, project, new_open)
     }
@@ -413,19 +529,36 @@ impl TerminalPanel {
         }
     }
 
-    /// Only the shown session's terminal is visible, while the Terminal view shows.
+    /// Only the shown tab's terminals are visible, while the Terminal view shows: its session's,
+    /// and its second half's when the tab is split.
     fn sync_visibility(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_session(cx).filter(|_| self.shown).map(|s| s.id);
+        let second = shown.and_then(|id| self.split_of(id)).map(|s| s.second);
         for s in &self.sessions {
-            let visible = Some(s.id) == shown;
+            let visible = Some(s.id) == shown || Some(s.id) == second;
             s.terminal.update(cx, |t, _| t.set_visible(visible));
         }
     }
 
-    /// Focuses the shown session's terminal, or the view itself for the New Session page, so its
-    /// keys work there too.
+    /// The split whose tab is session `first`.
+    fn split_of(&self, first: TerminalSessionId) -> Option<&Split> {
+        self.splits.iter().find(|s| s.first == first)
+    }
+
+    /// The half of session `first`'s tab that has the focus, or had it last; `first` when the
+    /// tab is not split.
+    fn focused_half(&self, first: TerminalSessionId) -> TerminalSessionId {
+        self.split_of(first).map_or(first, Split::focused)
+    }
+
+    /// Focuses the shown tab's terminal (in a split tab, the half that had the focus last), or the
+    /// view itself for the New Session page, so its keys work there too.
     pub fn focus_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.shown_session(cx).map(|s| s.terminal.clone()) {
+        let half = self.shown_session(cx).map(|s| self.focused_half(s.id));
+        let terminal = half
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id))
+            .map(|s| s.terminal.clone());
+        match terminal {
             Some(terminal) => terminal.update(cx, |t, cx| t.focus(window, cx)),
             None => self.focus.focus(window, cx),
         }
@@ -461,6 +594,55 @@ impl TerminalPanel {
         let has_sessions = self.has_sessions(project);
         self.tabs.entry(project).or_default().open_new(has_sessions);
         self.tab_changed(window, cx);
+    }
+
+    /// ⌘D ⇧⌘D, Terminal → Split Right and Split Down: a shell starts in the project folder, in a
+    /// second half of the shown session's tab, and gets the focus. Nothing for the New Session tab
+    /// and a tab that is split.
+    fn split(&mut self, direction: SplitDirection, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        let Some(first) = split_target(self.shown_tab(project), &self.splits) else {
+            return;
+        };
+        match self.spawn_session(project, None, window, cx) {
+            Ok(session) => {
+                let second = session.id;
+                // Right after the first half: when that closes, the second takes its place.
+                let ix = self
+                    .sessions
+                    .iter()
+                    .position(|s| s.id == first)
+                    .map_or(self.sessions.len(), |ix| ix + 1);
+                self.sessions.insert(ix, session);
+                self.splits.push(Split {
+                    first,
+                    second,
+                    direction,
+                    second_focused: true,
+                });
+                self.error = None;
+                self.tab_changed(window, cx);
+            }
+            Err(e) => {
+                self.error = Some((project, e));
+                cx.notify();
+            }
+        }
+    }
+
+    /// ⌘[ ⌘], Terminal → Switch Half: the other half of the shown tab gets the focus.
+    fn switch_half(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(first) = self.shown_session(cx).map(|s| s.id) else {
+            return;
+        };
+        let Some(split) = self.splits.iter_mut().find(|s| s.first == first) else {
+            return;
+        };
+        split.second_focused = !split.second_focused;
+        self.focus_active(window, cx);
+        cx.notify();
     }
 
     /// Starts a session for `project` at once (New Shell, a justfile ▶). `command == None` starts
@@ -552,8 +734,14 @@ impl TerminalPanel {
         let terminal = Terminal::spawn(options, window, cx)
             .map_err(|e| format!("The terminal could not start: {e}"))?;
         let events = cx.subscribe_in(&terminal, window, move |this, _, event, window, cx| {
-            let TerminalEvent::OpenFile(path) = event;
-            this.open_clicked_path(id, path, window, cx);
+            match event {
+                TerminalEvent::OpenFile(path) => this.open_clicked_path(id, path, window, cx),
+                // The tab shows the half that has the focus.
+                TerminalEvent::Focused => {
+                    half_focused(&mut this.splits, id);
+                    cx.notify();
+                }
+            }
         });
         self.next_id += 1;
         Ok(TerminalSession {
@@ -610,7 +798,9 @@ impl TerminalPanel {
                 session.title = std::mem::take(&mut self.sessions[ix].title);
                 // The ended session drops here.
                 self.sessions[ix] = session;
-                self.tabs.entry(project).or_default().started(new_id, false);
+                split_restarted(&mut self.splits, id, new_id);
+                let tab = tab_session(&self.splits, new_id);
+                self.tabs.entry(project).or_default().started(tab, false);
                 self.error = None;
                 self.tab_changed(window, cx);
             }
@@ -622,12 +812,20 @@ impl TerminalPanel {
     }
 
     /// Stops an owned session. Dropping the terminal closes its PTY; the component signals the
-    /// process group it created (SIGHUP), never processes found by name.
+    /// process group it created (SIGHUP), never processes found by name. A half of a split tab
+    /// leaves the other half in the tab.
     fn remove_session(&mut self, id: TerminalSessionId, cx: &mut Context<Self>) {
         let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
             return;
         };
         let project = self.sessions[ix].project_id;
+        if let Some(left) = split_closed(&mut self.splits, id) {
+            // A second half is right after its first: the tab keeps its place in the row.
+            drop(self.sessions.remove(ix));
+            self.tabs.entry(project).or_default().replaced(id, left);
+            cx.notify();
+            return;
+        }
         let before = self.project_row(project);
         drop(self.sessions.remove(ix));
         let left = self.has_sessions(project);
@@ -657,8 +855,9 @@ impl TerminalPanel {
             return;
         };
         let (project, title) = (s.project_id, s.title.clone());
-        if self.shown_tab(project) != Tab::Session(id) {
-            self.select_tab(project, Tab::Session(id), window, cx);
+        let tab = Tab::Session(tab_session(&self.splits, id));
+        if self.shown_tab(project) != tab {
+            self.select_tab(project, tab, window, cx);
         }
         crate::app::name_dialog(
             "Rename Session",
@@ -670,13 +869,14 @@ impl TerminalPanel {
         );
     }
 
-    /// ⌘W: closes the shown tab, asking first when its session still runs.
+    /// ⌘W: closes the shown tab, or the focused half of a split tab, asking first when its session
+    /// still runs.
     pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project(cx) else {
             return;
         };
         match self.shown_tab(project) {
-            Tab::Session(id) => self.request_close(id, window, cx),
+            Tab::Session(id) => self.request_close(self.focused_half(id), window, cx),
             Tab::New => self.close_new(project, window, cx),
         }
     }
@@ -701,21 +901,54 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
-            return;
-        };
-        if !s.is_running() {
-            self.remove_session(id, cx);
+        self.close_sessions(vec![id], window, cx);
+    }
+
+    /// × on a session's tab: closes the tab, with both halves when it is split.
+    fn request_close_tab(
+        &mut self,
+        id: TerminalSessionId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut ids = vec![id];
+        ids.extend(self.split_of(id).map(|s| s.second));
+        self.close_sessions(ids, window, cx);
+    }
+
+    /// Closes sessions `ids`, asking first, once, when one of them still runs.
+    fn close_sessions(
+        &mut self,
+        ids: Vec<TerminalSessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let running: Vec<&str> = self
+            .sessions
+            .iter()
+            .filter(|s| ids.contains(&s.id) && s.is_running())
+            .map(|s| s.title.as_str())
+            .collect();
+        if running.is_empty() {
+            for &id in &ids {
+                self.remove_session(id, cx);
+            }
             self.tab_changed(window, cx);
             return;
         }
+        let text = if running.len() == 1 {
+            TERMINATE_ONE
+        } else {
+            TERMINATE_TWO
+        };
         crate::app::confirm(
-            format!("Terminate “{}”?", s.title),
-            "The running process and its children in this session will be stopped. Its output \
-             will be lost.",
+            terminate_question(&running),
+            text,
             "Terminate",
             move |this, window, cx| {
-                this.remove_session(id, cx);
+                for &id in &ids {
+                    this.remove_session(id, cx);
+                }
                 this.tab_changed(window, cx);
             },
             window,
@@ -925,21 +1158,23 @@ impl TerminalPanel {
                 .cursor_pointer();
             let element = match tab {
                 Tab::Session(id) => {
-                    let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+                    // A split tab shows, and renames, the half that has the focus.
+                    let half = self.focused_half(id);
+                    let Some(s) = self.sessions.iter().find(|s| s.id == half) else {
                         continue;
                     };
                     base.id(("terminal-tab", id.0))
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.select_tab(project, tab, window, cx);
                             if ev.click_count() == 2 {
-                                window.dispatch_action(Box::new(RenameSession { id }), cx);
+                                window.dispatch_action(Box::new(RenameSession { id: half }), cx);
                             }
                         }))
                         .context_menu(move |menu, _, _| {
-                            menu.menu("Rename", Box::new(RenameSession { id }))
+                            menu.menu("Rename", Box::new(RenameSession { id: half }))
                         })
                         .child(command_icon(s.command.as_ref(), dark))
-                        .child(label(format!("{} #{}", s.title, id.0)))
+                        .child(label(format!("{} #{}", s.title, half.0)))
                         .child(
                             div()
                                 .flex_none()
@@ -955,7 +1190,7 @@ impl TerminalPanel {
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     // The tab under the button must not take the click too.
                                     cx.stop_propagation();
-                                    this.request_close(id, window, cx)
+                                    this.request_close_tab(id, window, cx)
                                 })),
                         )
                         .into_any_element()
@@ -1056,16 +1291,18 @@ impl TerminalPanel {
             .child(col)
     }
 
-    /// A session: the line with its name, folder and state, the terminal, and the bar with the
-    /// session's commands.
+    /// A session: the line with its name and folder, the terminal, and the bar with the session's
+    /// commands. `focused`: the session is not the other half of a split tab, whose name is muted.
     fn render_session(
         &self,
         s: &TerminalSession,
         dark: bool,
+        focused: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let id = s.id;
         let running = s.is_running();
+        let muted = cx.theme().muted_foreground;
         let header = h_flex()
             .gap_2()
             .px_3()
@@ -1073,7 +1310,11 @@ impl TerminalPanel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(command_icon(s.command.as_ref(), dark))
-            .child(Label::new(s.title.clone()).text_sm())
+            .child(
+                Label::new(s.title.clone())
+                    .text_sm()
+                    .when(!focused, |l| l.text_color(muted)),
+            )
             .child(
                 Label::new(platform::tilde(&s.cwd))
                     .text_xs()
@@ -1121,11 +1362,59 @@ impl TerminalPanel {
                         cx.listener(move |this, _, window, cx| this.request_close(id, window, cx)),
                     ),
             );
+        // Its own id: the two halves of a split tab have the same buttons.
         v_flex()
+            .id(("session", s.id.0))
             .size_full()
             .child(header)
             .child(div().flex_1().min_h_0().child(s.terminal.clone()))
             .child(bar)
+    }
+
+    /// A split tab: its two halves, side by side or one above the other, each half of the tab.
+    fn render_split(
+        &self,
+        first: &TerminalSession,
+        second: &TerminalSession,
+        split: Split,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let half = |s: &TerminalSession| {
+            let id = s.id;
+            div()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                // A press on the half's line or bar gives it the focus too, as the panel would
+                // give it back to the other half. A press in the terminal takes the focus itself.
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                        if !window.default_prevented() {
+                            window.prevent_default();
+                            half_focused(&mut this.splits, id);
+                            this.focus_active(window, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(self.render_session(s, dark, split.focused() == id, cx))
+        };
+        let border = cx.theme().border;
+        match split.direction {
+            // Not `h_flex`, which would center the halves instead of giving them the full height.
+            SplitDirection::Right => div()
+                .flex()
+                .flex_row()
+                .size_full()
+                .child(half(first).border_r_1().border_color(border))
+                .child(half(second)),
+            SplitDirection::Down => v_flex()
+                .size_full()
+                .child(half(first).border_b_1().border_color(border))
+                .child(half(second)),
+        }
     }
 
     /// The red line with the last start's error.
@@ -1162,8 +1451,8 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
     }
 }
 
-/// The color of a session's state, in the session's tab and the header: while it runs, the
-/// green of the Projects bar's open mark; once it exited, red.
+/// The color of a session's state, in the session's tab: while it runs, the green of the
+/// Projects bar's open mark; once it exited, red.
 fn state_color(state: &SessionState, cx: &App) -> Hsla {
     match state {
         SessionState::Running => crate::config::colors(cx).projects_open_mark,
@@ -1194,7 +1483,17 @@ impl Render for TerminalPanel {
                     Tab::New => None,
                 };
                 let main = match session {
-                    Some(s) => self.render_session(s, dark, cx).into_any_element(),
+                    Some(s) => {
+                        let split = self.split_of(s.id).copied();
+                        let second =
+                            split.and_then(|sp| self.sessions.iter().find(|x| x.id == sp.second));
+                        match (split, second) {
+                            (Some(split), Some(second)) => self
+                                .render_split(s, second, split, dark, cx)
+                                .into_any_element(),
+                            _ => self.render_session(s, dark, true, cx).into_any_element(),
+                        }
+                    }
                     None => self
                         .render_new_session_page(project, dark, cx)
                         .into_any_element(),
@@ -1233,6 +1532,13 @@ impl Render for TerminalPanel {
                     this.step_session(true, window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
+                this.split(SplitDirection::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SplitDown, window, cx| {
+                this.split(SplitDirection::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SwitchHalf, window, cx| this.switch_half(window, cx)))
             .child(body)
     }
 }
@@ -1269,7 +1575,9 @@ fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::{
-        ProjectTabs, Tab, TerminalSessionId, clicked_path, neighbor_tab, project_error, row,
+        ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, half_focused,
+        is_second, neighbor_tab, project_error, row, split_closed, split_restarted, split_target,
+        tab_session, terminate_question,
     };
     use crate::projects::model::ProjectId;
 
@@ -1459,5 +1767,112 @@ mod tests {
         );
         assert_eq!(project_error(&error, b), None);
         assert_eq!(project_error(&None, a), None);
+    }
+
+    fn s(n: u64) -> TerminalSessionId {
+        TerminalSessionId(n)
+    }
+
+    fn split() -> Split {
+        Split {
+            first: s(1),
+            second: s(2),
+            direction: SplitDirection::Right,
+            second_focused: true,
+        }
+    }
+
+    #[test]
+    fn only_a_tab_with_one_session_splits() {
+        assert_eq!(split_target(Tab::Session(s(3)), &[split()]), Some(s(3)));
+        assert_eq!(split_target(Tab::Session(s(1)), &[split()]), None);
+        assert_eq!(split_target(Tab::New, &[]), None);
+    }
+
+    #[test]
+    fn a_second_half_has_no_tab_and_belongs_to_the_tab_of_its_first_half() {
+        assert!(is_second(&[split()], s(2)));
+        assert!(!is_second(&[split()], s(1)) && !is_second(&[split()], s(3)));
+        assert_eq!(tab_session(&[split()], s(2)), s(1));
+        assert_eq!(tab_session(&[split()], s(1)), s(1));
+        assert_eq!(tab_session(&[split()], s(3)), s(3));
+    }
+
+    #[test]
+    fn the_half_that_gets_the_focus_is_the_focused_half() {
+        let mut splits = [split()];
+        half_focused(&mut splits, s(1));
+        assert_eq!(splits[0].focused(), s(1));
+        half_focused(&mut splits, s(3));
+        assert_eq!(splits[0].focused(), s(1));
+        half_focused(&mut splits, s(2));
+        assert_eq!(splits[0].focused(), s(2));
+    }
+
+    #[test]
+    fn when_a_half_closes_the_other_half_fills_the_tab() {
+        let mut splits = vec![split()];
+        assert_eq!(split_closed(&mut splits, s(1)), Some(s(2)));
+        assert!(splits.is_empty());
+        let mut splits = vec![split()];
+        assert_eq!(split_closed(&mut splits, s(2)), Some(s(1)));
+        assert!(splits.is_empty());
+        let mut splits = vec![split()];
+        assert_eq!(split_closed(&mut splits, s(3)), None);
+        assert_eq!(splits, [split()]);
+    }
+
+    #[test]
+    fn the_selected_tab_follows_its_session_to_the_other_half() {
+        let mut tabs = ProjectTabs {
+            selected: Some(Tab::Session(s(1))),
+            new_open: false,
+        };
+        tabs.replaced(s(1), s(2));
+        assert_eq!(tabs.selected, Some(Tab::Session(s(2))));
+        let mut other = ProjectTabs {
+            selected: Some(Tab::Session(s(3))),
+            new_open: true,
+        };
+        other.replaced(s(1), s(2));
+        assert_eq!(
+            other,
+            ProjectTabs {
+                selected: Some(Tab::Session(s(3))),
+                new_open: true
+            }
+        );
+    }
+
+    #[test]
+    fn start_again_keeps_the_half_in_its_place_and_gives_it_the_focus() {
+        let mut splits = [split()];
+        split_restarted(&mut splits, s(1), s(5));
+        assert_eq!(
+            splits[0],
+            Split {
+                first: s(5),
+                second_focused: false,
+                ..split()
+            }
+        );
+        split_restarted(&mut splits, s(2), s(6));
+        assert_eq!(
+            splits[0],
+            Split {
+                first: s(5),
+                second: s(6),
+                ..split()
+            }
+        );
+    }
+
+    #[test]
+    fn the_terminate_question_names_the_running_sessions() {
+        assert_eq!(terminate_question(&["fish"]), "Terminate “fish”?");
+        assert_eq!(
+            terminate_question(&["fish", "claude"]),
+            "Terminate “fish” and “claude”?"
+        );
     }
 }

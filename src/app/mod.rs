@@ -51,6 +51,9 @@ actions!(
         FindReferences,
         CopyReference,
         NewSession,
+        SplitRight,
+        SplitDown,
+        SwitchHalf,
         ToggleOutline,
         TogglePreview,
         ToggleEditMode,
@@ -260,6 +263,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // terminal has focus.
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
+        // iTerm's and Ghostty's keys: split the shown session's tab, and go to its other half.
+        KeyBinding::new("cmd-d", SplitRight, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-shift-d", SplitDown, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-[", SwitchHalf, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("cmd-]", SwitchHalf, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-l", GoToLine, Some(BROWSE_CONTEXT)),
         KeyBinding::new("escape", CloseFindInProject, Some(FIND_IN_PROJECT_CONTEXT)),
         // The code font, from every view.
@@ -448,6 +456,10 @@ fn terminal_menu() -> Menu {
     Menu::new("Terminal").items([
         MenuItem::action("New Session", NewSession),
         MenuItem::separator(),
+        MenuItem::action("Split Right", SplitRight),
+        MenuItem::action("Split Down", SplitDown),
+        MenuItem::action("Switch Half", SwitchHalf),
+        MenuItem::separator(),
         MenuItem::action("Previous Session", PreviousSession),
         MenuItem::action("Next Session", NextSession),
         MenuItem::separator(),
@@ -612,6 +624,10 @@ mod tests {
             items,
             [
                 "New Session (rad::NewSession)",
+                "-",
+                "Split Right (rad::SplitRight)",
+                "Split Down (rad::SplitDown)",
+                "Switch Half (rad::SwitchHalf)",
                 "-",
                 "Previous Session (rad::PreviousSession)",
                 "Next Session (rad::NextSession)",
@@ -809,6 +825,25 @@ mod tests {
             for key in not_rads {
                 assert!(found(key, names).is_none(), "{key} in {names:?}");
             }
+        }
+        // ⌘D ⇧⌘D split the shown session's tab; ⌘[ ⌘] give the focus to its other half.
+        for names in [&terminal[..], &terminal_view[..]] {
+            assert!(does("cmd-d", names, &SplitRight), "in {names:?}");
+            assert!(does("cmd-shift-d", names, &SplitDown), "in {names:?}");
+            assert!(does("cmd-[", names, &SwitchHalf), "in {names:?}");
+            assert!(does("cmd-]", names, &SwitchHalf), "in {names:?}");
+        }
+        for names in [
+            &editor[..],
+            &browse_view[..],
+            &search_field[..],
+            &review[..],
+        ] {
+            assert!(found("cmd-d", names).is_none(), "cmd-d in {names:?}");
+            assert!(
+                found("cmd-shift-d", names).is_none(),
+                "cmd-shift-d in {names:?}"
+            );
         }
         for key in ["alt-cmd-left", "cmd-{", "cmd-up"] {
             assert!(found(key, &review).is_none(), "{key} in Review");

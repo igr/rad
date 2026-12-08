@@ -1558,6 +1558,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Running and Exited are gone: the dot in the session's tab is green while the session runs and red after it ends.
 - No test covers how the line looks. Manual check #217.
 
+## Split terminals (2026-12-08)
+
+- The owner asked for split terminals, as in iTerm, but only in half. Now Terminal → Split Right (⌘D) and Split Down (⇧⌘D) split the shown session's tab in two halves. The new half runs a shell in the project folder and gets the focus. ⌘[ and ⌘] (Terminal → Switch Half) give the focus to the other half. These are iTerm's and Ghostty's keys. They were free in RAD's Terminal view. Design: `docs/superpowers/specs/2026-12-08-terminal-split-design.md`.
+- One tab holds both halves. It shows the half that has the focus. Each half keeps its line and its bar. ⌘W closes the half with the focus, and × closes the tab with both halves, after one question when a half runs. When a half closes, the other fills the tab. There is no split in a half, and no divider to drag.
+- `TerminalPanel` keeps its splits in `splits`. A split names the tab's session (`first`), the session next to it (`second`), the direction and the half with the focus. The second half comes right after the first in `sessions`, so it takes the first's place in the row when the first closes. The terminal now tells the panel when it gets the focus (`TerminalEvent::Focused`); a press on a half's line or bar also gives that half the focus.
+- gpui-fast places each native view by its own bounds, so two Ghostty terminals show at the same time. RAD had not done this before.
+- A drag now ends in the terminal it started in, also when the button comes up over the other half or out of the terminal. Before, that terminal did not get the release, and its selection followed the pointer until the next click. `Pressed` keeps the buttons that a terminal took the press of; only that terminal gets their release.
+- Tests: `a_release_goes_to_the_terminal_that_took_the_press`, `a_press_gets_one_release`, `only_a_tab_with_one_session_splits`, `a_second_half_has_no_tab_and_belongs_to_the_tab_of_its_first_half`, `the_half_that_gets_the_focus_is_the_focused_half`, `when_a_half_closes_the_other_half_fills_the_tab`, `the_selected_tab_follows_its_session_to_the_other_half`, `start_again_keeps_the_half_in_its_place_and_gives_it_the_focus` and `the_terminate_question_names_the_running_sessions` are new; `the_terminal_menu_opens_agent_settings` and `each_shortcut_reaches_its_action` check the menu items and the keys. All of them failed first. Manual checks #218–#221.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

@@ -779,6 +779,15 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 217 | In the Terminal view, start a shell, then a command session that ends; look at the line above each terminal and at their tabs | The line shows the command's icon, the session's name in the regular font weight (not bold) and the folder, such as "fish ~/work"; it has no project name and no Running or Exited; the tab's dot is green while the session runs and red after it ends | Not run |
 
+## Split terminals (added 2026-12-08)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 218 | In the Terminal view, start a shell and press ⌘D. Type in each half. Drag a selection from the left half into the right half, let go there, and move the pointer back over the left half. Make the window narrower and wider. Press ⇧⌘] to go to another tab, and ⇧⌘[ to come back. Press ⌘1, then ⌘3. Type `exit` in the left half, and make the window as narrow as it goes | A second shell starts on the right. Each half is half of the tab and has its own line and bar. Each half takes its own clicks and keys, and only the half with the focus has a full cursor. The selection stays as it was when you let go, and does not follow the pointer after it. Both halves follow the window's size. Both halves hide with their tab and with the view, and come back; the focus comes back to the half that had it. The left half's bar keeps Rename, Start Again and Close inside the half | Not run |
+| 219 | In a session, press ⇧⌘D. Press ⌘] and ⌘[. Click in each half, then on each half's line. Double-click the tab. Press ⌘D on the split tab, and on the New Session tab | A second shell starts below. The focus goes to the other half at each key and click. The tab's icon, name, number and dot are the ones of the half with the focus; the name on the other half's line is grey. The double-click renames the half with the focus. ⌘D starts no third session | Not run |
+| 220 | In a split tab where both halves run, press ⌘W in the first half and click Terminate. Split the tab again. Type `exit` in the new half, click Start Again in its bar, then press ⌘W in it and click Terminate | RAD asks before each ⌘W, since the half runs. The second half fills the tab, at the tab's place in the row. Start Again starts the half again in its place and gives it the focus. After the last ⌘W, the first half fills the tab | Not run |
+| 221 | Click × on a split tab where both halves run, then Cancel; click × again, then Terminate. Split a tab, ⌘-click a path in the second half, change the theme, then press ⌘Q while the split tab runs | One question names both halves. Cancel keeps both; Terminate closes the tab. The path opens in Browse. Both halves change colors with the theme. The quit question counts both sessions | Not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
