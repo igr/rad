@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
@@ -1064,13 +1064,6 @@ impl TerminalPanel {
         dark: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let project_name = self
-            .session
-            .read(cx)
-            .store(cx)
-            .project(s.project_id)
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| "removed project".into());
         let id = s.id;
         let running = s.is_running();
         let header = h_flex()
@@ -1080,11 +1073,7 @@ impl TerminalPanel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(command_icon(s.command.as_ref(), dark))
-            .child(
-                Label::new(format!("{} — {}", project_name, s.title))
-                    .text_sm()
-                    .font_semibold(),
-            )
+            .child(Label::new(s.title.clone()).text_sm())
             .child(
                 Label::new(platform::tilde(&s.cwd))
                     .text_xs()
