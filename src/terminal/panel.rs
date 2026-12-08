@@ -1291,8 +1291,8 @@ impl TerminalPanel {
             .child(col)
     }
 
-    /// A session: the line with its name and folder, the terminal, and the bar with the session's
-    /// commands. `focused`: the session is not the other half of a split tab, whose name is muted.
+    /// A session: the line with its name, folder and commands, and the terminal. `focused`: the
+    /// session is not the other half of a split tab, whose name is muted.
     fn render_session(
         &self,
         s: &TerminalSession,
@@ -1321,25 +1321,12 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground)
                     .flex_1()
                     .truncate(),
-            );
-        // The session's commands, as Browse and Review have theirs in the bar at the bottom.
-        let bar = crate::app::layout::bottom_bar(cx)
-            .child(
-                Button::new("rename-session")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(IconName::Pencil))
-                    .label("Rename")
-                    .tooltip("Or double-click the session's tab")
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(RenameSession { id }), cx)
-                    }),
             )
-            .child(div().flex_1())
-            .when(!running, |bar| {
-                bar.child(
+            // The tab's × and ⌘W end and close the session.
+            .when(!running, |header| {
+                header.child(
                     Button::new("restart")
-                        .small()
+                        .xsmall()
                         .ghost()
                         .icon(Icon::new(IconName::Play))
                         .label("Start Again")
@@ -1349,18 +1336,15 @@ impl TerminalPanel {
                 )
             })
             .child(
-                Button::new("close-session")
-                    .small()
+                Button::new("rename-session")
+                    .xsmall()
                     .ghost()
-                    .icon(Icon::new(if running {
-                        IconName::CircleStop
-                    } else {
-                        IconName::X
-                    }))
-                    .label(if running { "Terminate" } else { "Close" })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.request_close(id, window, cx)),
-                    ),
+                    .icon(Icon::new(IconName::Pencil))
+                    .label("Rename")
+                    .tooltip("Or double-click the session's tab")
+                    .on_click(move |_, window, cx| {
+                        window.dispatch_action(Box::new(RenameSession { id }), cx)
+                    }),
             );
         // Its own id: the two halves of a split tab have the same buttons.
         v_flex()
@@ -1368,7 +1352,6 @@ impl TerminalPanel {
             .size_full()
             .child(header)
             .child(div().flex_1().min_h_0().child(s.terminal.clone()))
-            .child(bar)
     }
 
     /// A split tab: its two halves, side by side or one above the other, each half of the tab.
@@ -1386,7 +1369,7 @@ impl TerminalPanel {
                 .flex_1()
                 .min_w_0()
                 .min_h_0()
-                // A press on the half's line or bar gives it the focus too, as the panel would
+                // A press on the half's line gives it the focus too, as the panel would
                 // give it back to the other half. A press in the terminal takes the focus itself.
                 .on_mouse_down(
                     MouseButton::Left,

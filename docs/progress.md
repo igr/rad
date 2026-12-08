@@ -1567,6 +1567,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - A drag now ends in the terminal it started in, also when the button comes up over the other half or out of the terminal. Before, that terminal did not get the release, and its selection followed the pointer until the next click. `Pressed` keeps the buttons that a terminal took the press of; only that terminal gets their release.
 - Tests: `a_release_goes_to_the_terminal_that_took_the_press`, `a_press_gets_one_release`, `only_a_tab_with_one_session_splits`, `a_second_half_has_no_tab_and_belongs_to_the_tab_of_its_first_half`, `the_half_that_gets_the_focus_is_the_focused_half`, `when_a_half_closes_the_other_half_fills_the_tab`, `the_selected_tab_follows_its_session_to_the_other_half`, `start_again_keeps_the_half_in_its_place_and_gives_it_the_focus` and `the_terminate_question_names_the_running_sessions` are new; `the_terminal_menu_opens_agent_settings` and `each_shortcut_reaches_its_action` check the menu items and the keys. All of them failed first. Manual checks #218–#221.
 
+## Terminal without a bottom bar (2026-12-08)
+
+- The owner asked to drop Terminate and the whole bar under the terminal, and to move Rename to the right of the line above the terminal. Now that line has Rename at its right. An ended session also has Start Again, before Rename: it had no other place, so it moved too. Close and Terminate went with the bar. × on the tab and ⌘W end and close a session, as before.
+- The buttons are extra small, so that the line keeps its height. In a split tab, each half's line has its own buttons.
+- No unit test: the change is in what the view draws. Manual check #222.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
