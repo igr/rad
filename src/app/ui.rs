@@ -17,8 +17,11 @@ use crate::config::RowColors;
 /// it, and the bottom border.
 pub const TOP_ROW_HEIGHT: f32 = 29.;
 
-/// The height of a tab: the tab bar without its bottom border.
-const TAB_HEIGHT: f32 = TOP_ROW_HEIGHT - 1.;
+/// The gap above the tabs of a tab bar, so that they do not touch the row above it.
+const TAB_GAP: f32 = 3.;
+
+/// The height of a tab: the tab bar without the gap and its bottom border.
+const TAB_HEIGHT: f32 = TOP_ROW_HEIGHT - TAB_GAP - 1.;
 
 /// The height of a header line: an extra small button, 2 px above and below it, and the bottom
 /// border.
@@ -52,11 +55,13 @@ pub fn top_row(cx: &App) -> Div {
         .border_color(cx.theme().border)
 }
 
-/// A row of tabs: Browse's files and Terminal's sessions.
+/// A row of tabs: Browse's files and Terminal's sessions. Its color shows in the gap above the
+/// tabs.
 pub fn tab_bar(cx: &App) -> Div {
     h_flex()
         .flex_none()
         .h(px(TOP_ROW_HEIGHT))
+        .pt(px(TAB_GAP))
         .border_b_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().tab_bar)

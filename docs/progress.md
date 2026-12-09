@@ -1651,6 +1651,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 - The owner asked for the same black play icon on Terminal and the agent buttons of the Terminal top row, in place of their command icons, and for tooltips such as "Start new Claude session". `render_top_row` gives each start button `IconName::Play` through `line_button`'s `.icon()`, as Start Again has it, so it is as large as Rename's icon and has the text color. Its tooltip is "Start new <name> session"; an agent button's tooltip was the agent's command. The New Session page, the tabs and the line above a terminal keep the command icons at 14 px, so `command_icon` has no size parameter again. RAD has no test harness for views: manual check #235 checks the ▶ and the tooltips. It passed in a sandbox run in a RAD Test copy of 4dfb865 (2026-12-09).
 
+## Gap above the tabs (2026-12-09)
+
+- The owner asked for 2–3 px above the tabs in Browse and Review, so that they do not touch the top row. The tabs of Browse and Terminal filled their whole tab bar (28 of its 29 pt), so the active tab touched the line under the top row; Review has no tab bar. A pixel mock-up from the site screenshots showed a gap of 2 pt and of 3 pt, and the owner chose 3 pt.
+- `ui::tab_bar` now has 3 pt of padding at the top (`TAB_GAP`) and `ui::tab` is 25 pt high, so the tab bar keeps its 29 pt and nothing under it moves. RAD has no test harness for views: manual check #237 checks the gap in a light and a dark theme. It passed in a sandbox run in a RAD Test copy built from this change (2026-12-09).
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

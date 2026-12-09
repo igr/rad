@@ -853,6 +853,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 236 | In a project folder, write `.envrc` with `export RAD_PROBE=from-envrc` and `PATH_add bin`, and allow it with `direnv allow`. Add `{ "name": "Probe", "command": "printenv RAD_PROBE" }` to `shell_commands`. In that project's Terminal view, start Probe on the New Session page. At the new prompt in Probe's session, run `echo $PATH`. Then click Terminal in the top row and run `printenv RAD_PROBE` | Probe's session shows direnv's lines, then `from-envrc`, then direnv's lines again and a new prompt. There `PATH` starts with the project's `bin` folder. The Terminal session also prints `from-envrc` | **Passed** (2026-12-09, sandbox run in a RAD Test copy of 4dfb865, in the owner's fish; the `[whitelist]` of a sandbox `DIRENV_CONFIG` allowed the project in place of `direnv allow`). Probe's session showed direnv's two lines, then `from-envrc`, then direnv's two lines again and a new prompt. There `echo $PATH` started with the project's `bin` folder. Terminal in the top row opened fish #2, where direnv loaded `.envrc` at the first prompt, and `printenv RAD\x5fPROBE` printed `from-envrc` (in fish, `\x5f` is `_`, which the test tool could not type) |
 
+## Gap above the tabs (added 2026-12-09)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 237 | Open two files in Browse and look at the tab row under the top row. Then look at the tab row of the Terminal view with a session. Do this in a light and in a dark theme | A 3 pt strip in the tab row's color shows above the tabs, so no tab touches the line under the top row. The tab row is as tall as the top row. The name and × of each tab are in the middle of the tab, and Terminal's + is on the same line as the names | **Passed** (2026-12-09, sandbox run in the background in a RAD Test copy built from this change before its commit, with window captures at 1 px per pt). In Browse with README.md and notes.txt open, and in the Terminal view with fish #1, a 3 pt strip in the tab row's color showed above 25 pt tabs, in the light and in the dark theme. The top row and the tab row were 29 pt each, and their lines were at y 62 and 91 in the window, as in the site screenshots before the change. The centers of the names, the × buttons and Terminal's + were at y 77 to 78, and the tabs spanned y 66 to 90 |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
