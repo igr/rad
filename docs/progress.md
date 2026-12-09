@@ -1618,10 +1618,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The fork's tests need `ZIG` set to RAD's Zig, because the fork has no `.cargo/config.toml`. With it, 20 tests and 1 doc test pass.
 - `Cargo.toml` asks for `=0.4.1` and pins `121f67d`. `Cargo.lock` changed only the `gpui-libghostty` entry. In `THIRD_PARTY_NOTICES.md` only the `gpui-libghostty` row changed, by hand: `scripts/notices.py` would drop the hand-written Codex icon and Material Icon Theme rows, and it would add 14 tree-sitter crates that the file does not list yet.
 - `docs/compatibility.md` has a new section, "gpui-libghostty fork": the branches, the two changes and the steps to move to a new upstream version.
-- Checks: `cargo fmt --check`, clippy, and 484 tests pass (6 ignored). Manual check #230 passed in part: the gap is 8 pt in both themes; the ⌘-click is not run yet.
+- Checks: `cargo fmt --check`, clippy, and 484 tests pass (6 ignored). Manual check #230 passed: a ⌘-click on grep's path opens `panel.rs` in Browse at line 1482, and the gap is 8 pt in both themes.
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the ⌘-click part of #230.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream).
 3. `THIRD_PARTY_NOTICES.md` does not list 14 tree-sitter crates, and `scripts/notices.py` does not keep the file's hand-written rows (the Codex icon and Material Icon Theme).

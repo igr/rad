@@ -835,7 +835,7 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 
 | # | Check | Expected | Status |
 | --- | --- | --- | --- |
-| 230 | In the Terminal view start a shell for RAD's own project, run `grep -rn '^fn clicked_path' src`, and ⌘-click the path in its output. Back in the Terminal view, look at the gap between the left edge of the terminal and its text. Switch the theme (View → Theme), look again, and start a new session | The path opens `panel.rs` in Browse at the line of `fn clicked_path`. The gap is 8 pt in both themes and in the new session | **Passed in part** (2026-12-09, sandbox run in a RAD Test copy built on `rad/0.4.1`). The gap, from the pixel columns of zoom pictures, was 8.0 pt in default-light and in default-dark, for the first session and for a new one. The ⌘-click is not run yet: it needs full-screen control |
+| 230 | In the Terminal view start a shell for RAD's own project, run `grep -rn '^fn clicked_path' src`, and ⌘-click the path in its output. Back in the Terminal view, look at the gap between the left edge of the terminal and its text. Switch the theme (View → Theme), look again, and start a new session | The path opens `panel.rs` in Browse at the line of `fn clicked_path`. The gap is 8 pt in both themes and in the new session | **Passed** (2026-12-09, sandbox run in a RAD Test copy built on `rad/0.4.1`). The ⌘-click on `src/terminal/panel.rs:1482:fn` opened `panel.rs` in Browse with the cursor at line 1482. The gap, from the pixel columns of zoom pictures, was 8.0 pt in default-light and in default-dark, for the first session and for a new one |
 
 ## End-to-end walkthrough (M6)
 
