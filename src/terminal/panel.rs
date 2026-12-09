@@ -1210,12 +1210,13 @@ impl TerminalPanel {
         )
     }
 
-    /// The row at the top, as in Browse and Review: Rename, then Split Right and Split Down at the
-    /// right end. Each is grey where its action does nothing.
+    /// The row at the top, as in Browse and Review: Rename, Split Right and Split Down at the right
+    /// end. Each is grey where its action does nothing.
     fn render_top_row(&self, shown: Tab, cx: &Context<Self>) -> impl IntoElement {
         let rename = rename_target(shown, &self.splits);
         let cannot_split = split_target(shown, &self.splits).is_none();
         ui::top_row(cx)
+            .justify_end()
             .child(
                 ui::line_button("terminal-rename")
                     .icon(Icon::new(IconName::Pencil))
@@ -1228,7 +1229,6 @@ impl TerminalPanel {
                         }
                     }),
             )
-            .child(div().flex_1())
             .child(
                 ui::line_button("terminal-split-right")
                     .icon(Icon::new(IconName::Columns2))

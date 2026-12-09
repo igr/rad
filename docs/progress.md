@@ -1629,6 +1629,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Test, failed first: `rename_renames_the_half_of_the_shown_tab_that_has_the_focus`. Manual check #231 passed in sandbox runs of RAD Test copies, first with accessibility presses, then with mouse clicks.
 - Rename puts the focus in the shown terminal before its dialog opens. The dialog gives the focus back to what had it, so after a press on an empty part of the Projects bar the keys typed after the dialog went nowhere. A double-click on the tab already focused the terminal first. No unit test: the repo has no GPUI window tests. Manual check #232 passed: in a build before the fix the keys went nowhere, in 31ee2b9 they went to the terminal.
 - The support matrix's Rename row now names the session's tab, not a list, and says that right-click (#202) and ⌘W (#222) are verified.
+- The owner asked to move Rename to the right side. Rename, Split Right and Split Down now stand together at the right end of the top row (`justify_end` instead of a spacer). No unit test: only the layout changed. Manual check #233 is new, and #231's check text is marked outdated. The site's Terminal screenshots (RAD 22) still show Rename at the left end.
 
 ## Next
 
