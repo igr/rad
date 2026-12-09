@@ -1,6 +1,6 @@
 //! Builds the command string handed to the terminal component.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// POSIX single-quote quoting: the result is one word for `/bin/sh`.
 pub fn shell_quote(s: &str) -> String {
@@ -40,16 +40,44 @@ pub enum LaunchSpec {
 ///
 /// On macOS Ghostty runs it as `bash -c "exec -l <command>"`, so it must be one program
 /// invocation in shell syntax, and the program becomes a login shell. A shell command adds
-/// `-i` (the user's interactive config, such as aliases) and `-c`.
+/// `-i` (the user's interactive config, such as aliases) and `-c`. Before the command the shell
+/// runs its prompt hooks, as before a prompt, so direnv loads the project's `.envrc`. The login
+/// shell after the command starts without direnv's `DIRENV_WATCHES`: direnv then loads `.envrc`
+/// again at its first prompt, after its login profile has set `PATH`.
 pub fn terminal_command(spec: &LaunchSpec) -> String {
     match spec {
         LaunchSpec::LoginShell { shell } => shell.display().to_string(),
-        LaunchSpec::ShellCommand { shell, command } => {
-            let shell = shell_quote(&shell.display().to_string());
-            // A new line, not `;`: a comment or a trailing `;` or `&` in `command` stays harmless.
-            let script = format!("{command}\nexec {shell} -l");
+        LaunchSpec::ShellCommand {
+            shell: path,
+            command,
+        } => {
+            let shell = shell_quote(&path.display().to_string());
+            // New lines, not `;` or `&&`: a hook that fails does not stop the command, and a
+            // comment or a trailing `;` or `&` in `command` stays harmless.
+            let script = match prompt_hooks(path) {
+                Some(hooks) => {
+                    format!("{hooks}\n{command}\nexec /usr/bin/env -u DIRENV_WATCHES {shell} -l")
+                }
+                None => format!("{command}\nexec {shell} -l"),
+            };
             format!("{shell} -i -c {}", shell_quote(&script))
         }
+    }
+}
+
+/// The line that runs the prompt hooks of `shell` (fish, zsh or bash, by its file name) as the
+/// shell runs them before a prompt. Other shells have none. In zsh, `always` clears an error of a
+/// hook, which would end the whole script, and `-` keeps `NO_UNSET` from failing on no hooks.
+fn prompt_hooks(shell: &Path) -> Option<&'static str> {
+    match shell.file_name()?.to_str()? {
+        "fish" => Some("emit fish_prompt"),
+        "zsh" => Some(
+            "for __rad_hook in precmd ${precmd_functions-}; do { (( $+functions[$__rad_hook] )) && $__rad_hook; } always { TRY_BLOCK_ERROR=0; }; done; unset __rad_hook",
+        ),
+        "bash" => Some(
+            r#"for __rad_hook in "${PROMPT_COMMAND[@]}"; do eval "$__rad_hook"; done; unset __rad_hook"#,
+        ),
+        _ => None,
     }
 }
 
@@ -77,8 +105,167 @@ mod tests {
         };
         assert_eq!(
             terminal_command(&spec),
-            "/opt/homebrew/bin/fish -i -c 'claude --resume\nexec /opt/homebrew/bin/fish -l'"
+            "/opt/homebrew/bin/fish -i -c 'emit fish_prompt\nclaude --resume\nexec /usr/bin/env -u DIRENV_WATCHES /opt/homebrew/bin/fish -l'"
         );
+    }
+
+    #[test]
+    fn another_shell_gets_no_hook_line() {
+        let spec = LaunchSpec::ShellCommand {
+            shell: PathBuf::from("/bin/sh"),
+            command: "make".into(),
+        };
+        assert_eq!(
+            terminal_command(&spec),
+            "/bin/sh -i -c 'make\nexec /bin/sh -l'"
+        );
+    }
+
+    /// Runs the string of `spec` in `home` the way Ghostty does on macOS
+    /// (`bash -c "exec -l <command>"`), with only `HOME` and a short `PATH`. Gives stderr.
+    /// fish's first prompt starts a man page parser that outlives the test, unless this
+    /// folder exists.
+    fn run_like_ghostty(spec: &LaunchSpec, home: &Path) -> String {
+        std::fs::create_dir_all(home.join(".cache/fish/generated_completions")).unwrap();
+        let out = Command::new("/bin/bash")
+            .args(["--noprofile", "--norc", "-c"])
+            .arg(format!("exec -l {}", terminal_command(spec)))
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    }
+
+    /// The shell runs its prompt hooks before the command, as before a prompt: a hook that exports
+    /// a variable gives it to the command. A hook that fails does not stop the command.
+    #[test]
+    fn prompt_hooks_run_before_the_command() {
+        let cases = [
+            (
+                "/bin/bash",
+                ".bash_profile",
+                "PROMPT_COMMAND='export RAD_HOOK=ran'\n",
+                "ran",
+            ),
+            (
+                "/bin/bash",
+                ".bash_profile",
+                "PROMPT_COMMAND='nosuchcmd-rad-hook'\n",
+                "",
+            ),
+            (
+                "/opt/homebrew/bin/bash",
+                ".bash_profile",
+                "PROMPT_COMMAND=(true 'export RAD_HOOK=ran')\n",
+                "ran",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "h() { export RAD_HOOK=ran }\nprecmd_functions+=(h)\n",
+                "ran",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "precmd() { export RAD_HOOK=ran }\n",
+                "ran",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "a() { export RAD_HOOK=a }\nb() { export RAD_HOOK=${RAD_HOOK}b }\nprecmd_functions+=(a b)\n",
+                "ab",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "precmd() { echo ${nosuch?oops} }\n",
+                "",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "setopt NO_UNSET\nprecmd() { export RAD_HOOK=ran }\n",
+                "ran",
+            ),
+            (
+                "/opt/homebrew/bin/fish",
+                ".config/fish/config.fish",
+                "function h --on-event fish_prompt; set -gx RAD_HOOK ran; end\n",
+                "ran",
+            ),
+        ];
+        for (shell, config, text, expected) in cases {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let config = home.join(config);
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(&config, text).unwrap();
+            let spec = LaunchSpec::ShellCommand {
+                shell: PathBuf::from(shell),
+                command: r#"printf %s "$RAD_HOOK" > hook"#.into(),
+            };
+            let stderr = run_like_ghostty(&spec, home);
+            let hook = std::fs::read_to_string(home.join("hook"));
+            assert_eq!(
+                hook.as_deref().ok(),
+                Some(expected),
+                "{shell}: {text}: {stderr}"
+            );
+        }
+    }
+
+    /// The hooks may load direnv. The login shell after the command does not get
+    /// `DIRENV_WATCHES` from them, so direnv loads `.envrc` again at its first prompt, after its
+    /// login profile has set `PATH`.
+    #[test]
+    fn the_login_shell_after_the_command_has_no_direnv_watches() {
+        let cases = [
+            (
+                "/bin/bash",
+                ".bash_profile",
+                "PROMPT_COMMAND='export DIRENV_WATCHES=x'\necho \"w=$DIRENV_WATCHES\" >> \"$HOME/watches\"\n",
+            ),
+            (
+                "/bin/zsh",
+                ".zprofile",
+                "precmd() { export DIRENV_WATCHES=x }\necho \"w=$DIRENV_WATCHES\" >> \"$HOME/watches\"\n",
+            ),
+            (
+                "/opt/homebrew/bin/fish",
+                ".config/fish/config.fish",
+                "function h --on-event fish_prompt; set -gx DIRENV_WATCHES x; end\nstatus is-login; and echo \"w=$DIRENV_WATCHES\" >> $HOME/watches\n",
+            ),
+        ];
+        for (shell, profile, text) in cases {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let profile = home.join(profile);
+            std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
+            std::fs::write(&profile, text).unwrap();
+            let spec = LaunchSpec::ShellCommand {
+                shell: PathBuf::from(shell),
+                command: "true".into(),
+            };
+            let stderr = run_like_ghostty(&spec, home);
+            let watches = std::fs::read_to_string(home.join("watches"));
+            assert_eq!(
+                watches.as_deref().ok(),
+                Some("w=\nw=\n"),
+                "{shell}: {stderr}"
+            );
+        }
     }
 
     /// Runs the generated string the way Ghostty does on macOS (`bash -c "exec -l <command>"`),
@@ -122,17 +309,7 @@ mod tests {
                     shell: PathBuf::from(shell),
                     command: command.into(),
                 };
-                let out = Command::new("/bin/bash")
-                    .args(["--noprofile", "--norc", "-c"])
-                    .arg(format!("exec -l {}", terminal_command(&spec)))
-                    .env_clear()
-                    .env("HOME", home)
-                    .env("PATH", "/usr/bin:/bin")
-                    .current_dir(home)
-                    .stdin(Stdio::null())
-                    .output()
-                    .unwrap();
-                let stderr = String::from_utf8_lossy(&out.stderr);
+                let stderr = run_like_ghostty(&spec, home);
                 assert_eq!(logins(), before + 2, "{shell}: {command}: {stderr}");
             }
             let read = |f: &str| std::fs::read_to_string(home.join(f)).unwrap();
