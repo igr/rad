@@ -1631,6 +1631,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The support matrix's Rename row now names the session's tab, not a list, and says that right-click (#202) and ⌘W (#222) are verified.
 - The owner asked to move Rename to the right side. Rename, Split Right and Split Down now stand together at the right end of the top row (`justify_end` instead of a spacer). No unit test: only the layout changed. Manual check #233 is new, and #231's check text is marked outdated. The site's Terminal screenshots (RAD 22) still show Rename at the left end.
 
+## Terminal start buttons (2026-12-09)
+
+- The owner asked for buttons at the left side of the Terminal top row: one for a new terminal and one for each agent that is on. Design: `docs/superpowers/specs/2026-12-09-terminal-start-buttons-design.md`. Plan: `docs/superpowers/plans/2026-12-09-terminal-start-buttons.md`.
+- The top row now starts with Terminal, then Claude, Codex, OpenCode and Antigravity when Agent Settings has them on, with the icons and names of the New Session page. A click runs the page's start code (`start_in`): the session starts in a new tab, which shows. When the New Session tab shows, it closes, as after a click on the page; else an open New Session tab stays. The commands of `config.json` and the resume of past sessions stay on the New Session page.
+- `Agents::enabled_commands` lists the agents that are on with their commands, for the page and the top row. Test, failed first: `enabled_commands_list_the_agents_that_are_on_in_order`.
+- With all four agents on, the buttons at the right end are cut off in a very narrow window; the owner accepted this. Manual check #234 is not run yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

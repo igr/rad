@@ -1210,13 +1210,38 @@ impl TerminalPanel {
         )
     }
 
-    /// The row at the top, as in Browse and Review: Rename, Split Right and Split Down at the right
-    /// end. Each is grey where its action does nothing.
-    fn render_top_row(&self, shown: Tab, cx: &Context<Self>) -> impl IntoElement {
+    /// The row at the top, as in Browse and Review. At the left end, Terminal and a button for each
+    /// agent that is on start a session in a new tab, as the New Session page does; the page's tab
+    /// closes when it shows. At the right end, Rename, Split Right and Split Down, each grey where
+    /// its action does nothing.
+    fn render_top_row(
+        &self,
+        project: ProjectId,
+        shown: Tab,
+        dark: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let rename = rename_target(shown, &self.splits);
         let cannot_split = split_target(shown, &self.splits).is_none();
+        let agents = crate::config::agents(cx).enabled_commands();
+        let commands = std::iter::once(None).chain(agents.into_iter().map(|(_, c)| Some(c)));
+        let starts = commands.enumerate().map(|(ix, command)| {
+            let name = command
+                .as_ref()
+                .map_or("Terminal", |c| c.name.as_str())
+                .to_string();
+            ui::line_button(("terminal-start", ix))
+                .accessibility_label(name.clone())
+                .child(command_icon(command.as_ref(), dark))
+                .child(SharedString::from(name))
+                .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.start_in(project, command.clone(), shown == Tab::New, window, cx)
+                }))
+        });
         ui::top_row(cx)
-            .justify_end()
+            .children(starts)
+            .child(div().flex_1())
             .child(
                 ui::line_button("terminal-rename")
                     .icon(Icon::new(IconName::Pencil))
@@ -1280,14 +1305,10 @@ impl TerminalPanel {
                 .unwrap_or_default();
             let mut ix = 0;
             col = col.child(self.start_row(project, None, None, ix, dark, cx));
-            for agent in Agent::ALL {
-                if !agents.get(agent).enabled {
-                    continue;
-                }
+            for (agent, command) in agents.enabled_commands() {
                 ix += 1;
-                let command = Some(agent.command(&agents.get(agent).command));
                 let folder_of = Some(agent).filter(|a| a.lists_sessions());
-                col = col.child(self.start_row(project, command, folder_of, ix, dark, cx));
+                col = col.child(self.start_row(project, Some(command), folder_of, ix, dark, cx));
                 if let Some(&listed) = self.open_folders.get(&agent) {
                     col = col.children(self.past_rows(project, agent, listed, &folder, cx));
                 }
@@ -1478,7 +1499,7 @@ impl Render for TerminalPanel {
                 };
                 v_flex()
                     .size_full()
-                    .child(self.render_top_row(shown, cx))
+                    .child(self.render_top_row(project, shown, dark, cx))
                     .child(self.render_tabs(project, &row, shown, dark, cx))
                     .children(error)
                     .child(div().flex_1().min_h_0().child(main))

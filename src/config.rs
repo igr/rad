@@ -160,6 +160,16 @@ impl Agents {
             .map(|s| s.command.as_str())
             .collect()
     }
+
+    /// The agents that are on, in the order of `Agent::ALL`, each with the command that starts
+    /// it: the New Session page and the Terminal top row show a button for each.
+    pub fn enabled_commands(&self) -> Vec<(Agent, ShellCommand)> {
+        Agent::ALL
+            .into_iter()
+            .filter(|&a| self.get(a).enabled)
+            .map(|a| (a, a.command(&self.get(a).command)))
+            .collect()
+    }
 }
 
 /// The agent settings in use; the defaults until a config is read.
@@ -1174,6 +1184,21 @@ mod tests {
             enabled,
             command: command.into(),
         }
+    }
+
+    #[test]
+    fn enabled_commands_list_the_agents_that_are_on_in_order() {
+        let mut agents = Agents::default();
+        agents.codex.enabled = false;
+        agents.claude = AgentSettings::new(Agent::Claude, true, "clauded");
+        assert_eq!(
+            agents.enabled_commands(),
+            vec![
+                (Agent::Claude, Agent::Claude.command("clauded")),
+                (Agent::OpenCode, Agent::OpenCode.command("opencode")),
+                (Agent::Antigravity, Agent::Antigravity.command("agy")),
+            ]
+        );
     }
 
     #[test]
