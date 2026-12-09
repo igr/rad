@@ -1050,7 +1050,7 @@ impl TerminalPanel {
                     h_flex()
                         .flex_1()
                         .gap_1()
-                        .child(command_icon(command.as_ref(), dark, px(14.)))
+                        .child(command_icon(command.as_ref(), dark))
                         .child(SharedString::from(name)),
                 )
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
@@ -1164,7 +1164,7 @@ impl TerminalPanel {
                         .context_menu(move |menu, _, _| {
                             menu.menu("Rename", Box::new(RenameSession { id: half }))
                         })
-                        .child(command_icon(s.command.as_ref(), dark, px(14.)))
+                        .child(command_icon(s.command.as_ref(), dark))
                         .child(label(format!("{} #{}", s.title, half.0)))
                         .child(
                             div()
@@ -1213,13 +1213,13 @@ impl TerminalPanel {
 
     /// The row at the top, as in Browse and Review. At the left end, Terminal and a button for each
     /// agent that is on start a session in a new tab, as the New Session page does; the page's tab
-    /// closes when it shows. Their icons are 12 px, as large as the icons of the other buttons. At
-    /// the right end, Rename, Split Right and Split Down, each grey where its action does nothing.
+    /// closes when it shows. Each has the ▶ of Start Again, not its command's icon, and the
+    /// tooltip "Start new <name> session". At the right end, Rename, Split Right and Split Down,
+    /// each grey where its action does nothing.
     fn render_top_row(
         &self,
         project: ProjectId,
         shown: Tab,
-        dark: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let rename = rename_target(shown, &self.splits);
@@ -1233,9 +1233,9 @@ impl TerminalPanel {
                 .to_string();
             ui::line_button(("terminal-start", ix))
                 .accessibility_label(name.clone())
-                .child(command_icon(command.as_ref(), dark, px(12.)))
-                .child(SharedString::from(name))
-                .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
+                .icon(Icon::new(IconName::Play))
+                .tooltip(format!("Start new {name} session"))
+                .label(name)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.start_in(project, command.clone(), shown == Tab::New, window, cx)
                 }))
@@ -1341,7 +1341,7 @@ impl TerminalPanel {
         let running = s.is_running();
         let muted = cx.theme().muted_foreground;
         let header = ui::header_line(cx)
-            .child(command_icon(s.command.as_ref(), dark, px(14.)))
+            .child(command_icon(s.command.as_ref(), dark))
             .child(
                 Label::new(s.title.clone())
                     .text_xs()
@@ -1440,13 +1440,13 @@ impl TerminalPanel {
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
-/// `dark`: the theme is dark. `size`: its width and height.
-fn command_icon(command: Option<&ShellCommand>, dark: bool, size: Pixels) -> AnyElement {
+/// `dark`: the theme is dark.
+fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
     let icon = command.and_then(|c| c.icon.as_deref());
     match icon.and_then(|name| rad_icon(name, dark)) {
-        Some(path) => img(path).flex_none().size(size).into_any_element(),
+        Some(path) => img(path).flex_none().size_3p5().into_any_element(),
         None => Icon::new(gpui_kit::assets::IconName::SquareTerminal)
-            .with_size(size)
+            .small()
             .into_any_element(),
     }
 }
@@ -1500,7 +1500,7 @@ impl Render for TerminalPanel {
                 };
                 v_flex()
                     .size_full()
-                    .child(self.render_top_row(project, shown, dark, cx))
+                    .child(self.render_top_row(project, shown, cx))
                     .child(self.render_tabs(project, &row, shown, dark, cx))
                     .children(error)
                     .child(div().flex_1().min_h_0().child(main))
