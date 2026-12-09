@@ -1672,4 +1672,3 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream).
-3. The site's two Terminal screenshots still show the Codex app icon. Retake them, at the latest with the next release, which also brings the ▶ buttons and the gap above the tabs.
