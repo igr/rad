@@ -114,8 +114,9 @@ impl ProjectTabs {
         self.selected = Some(Tab::New);
     }
 
-    /// Session `id` started and shows. A start from the page closes the New Session tab; a start
-    /// at once leaves an open one open.
+    /// Session `id` started and shows. `from_page`: it started from the New Session page, or from
+    /// the top row while the New Session tab showed; that tab closes. Any other start leaves an
+    /// open New Session tab open.
     fn started(&mut self, id: TerminalSessionId, from_page: bool) {
         if from_page {
             self.new_open = false;
@@ -668,8 +669,8 @@ impl TerminalPanel {
         self.start_in(project, command, false, window, cx);
     }
 
-    /// Starts a session and shows its tab. `from_page`: from the New Session page, whose tab
-    /// closes then.
+    /// Starts a session and shows its tab. `from_page`: from the New Session page, or from the top
+    /// row while the New Session tab shows; that tab closes then.
     fn start_in(
         &mut self,
         project: ProjectId,
@@ -1049,7 +1050,7 @@ impl TerminalPanel {
                     h_flex()
                         .flex_1()
                         .gap_1()
-                        .child(command_icon(command.as_ref(), dark))
+                        .child(command_icon(command.as_ref(), dark, px(14.)))
                         .child(SharedString::from(name)),
                 )
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
@@ -1163,7 +1164,7 @@ impl TerminalPanel {
                         .context_menu(move |menu, _, _| {
                             menu.menu("Rename", Box::new(RenameSession { id: half }))
                         })
-                        .child(command_icon(s.command.as_ref(), dark))
+                        .child(command_icon(s.command.as_ref(), dark, px(14.)))
                         .child(label(format!("{} #{}", s.title, half.0)))
                         .child(
                             div()
@@ -1212,8 +1213,8 @@ impl TerminalPanel {
 
     /// The row at the top, as in Browse and Review. At the left end, Terminal and a button for each
     /// agent that is on start a session in a new tab, as the New Session page does; the page's tab
-    /// closes when it shows. At the right end, Rename, Split Right and Split Down, each grey where
-    /// its action does nothing.
+    /// closes when it shows. Their icons are 12 px, as large as the icons of the other buttons. At
+    /// the right end, Rename, Split Right and Split Down, each grey where its action does nothing.
     fn render_top_row(
         &self,
         project: ProjectId,
@@ -1232,7 +1233,7 @@ impl TerminalPanel {
                 .to_string();
             ui::line_button(("terminal-start", ix))
                 .accessibility_label(name.clone())
-                .child(command_icon(command.as_ref(), dark))
+                .child(command_icon(command.as_ref(), dark, px(12.)))
                 .child(SharedString::from(name))
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1340,7 +1341,7 @@ impl TerminalPanel {
         let running = s.is_running();
         let muted = cx.theme().muted_foreground;
         let header = ui::header_line(cx)
-            .child(command_icon(s.command.as_ref(), dark))
+            .child(command_icon(s.command.as_ref(), dark, px(14.)))
             .child(
                 Label::new(s.title.clone())
                     .text_xs()
@@ -1439,13 +1440,13 @@ impl TerminalPanel {
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
-/// `dark`: the theme is dark.
-fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
+/// `dark`: the theme is dark. `size`: its width and height.
+fn command_icon(command: Option<&ShellCommand>, dark: bool, size: Pixels) -> AnyElement {
     let icon = command.and_then(|c| c.icon.as_deref());
     match icon.and_then(|name| rad_icon(name, dark)) {
-        Some(path) => img(path).flex_none().size_3p5().into_any_element(),
+        Some(path) => img(path).flex_none().size(size).into_any_element(),
         None => Icon::new(gpui_kit::assets::IconName::SquareTerminal)
-            .small()
+            .with_size(size)
             .into_any_element(),
     }
 }
