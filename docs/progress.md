@@ -1636,7 +1636,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked for buttons at the left side of the Terminal top row: one for a new terminal and one for each agent that is on. Design: `docs/superpowers/specs/2026-12-09-terminal-start-buttons-design.md`. Plan: `docs/superpowers/plans/2026-12-09-terminal-start-buttons.md`.
 - The top row now starts with Terminal, then Claude, Codex, OpenCode and Antigravity when Agent Settings has them on, with the icons and names of the New Session page. A click runs the page's start code (`start_in`): the session starts in a new tab, which shows. When the New Session tab shows, it closes, as after a click on the page; else an open New Session tab stays. The commands of `config.json` and the resume of past sessions stay on the New Session page.
 - `Agents::enabled_commands` lists the agents that are on with their commands, for the page and the top row. Test, failed first: `enabled_commands_list_the_agents_that_are_on_in_order`.
-- With all four agents on, the buttons at the right end are cut off in a very narrow window; the owner accepted this. Manual check #234 is not run yet.
+- With all four agents on, the buttons at the right end are cut off in a very narrow window; the owner accepted this. Manual checks #233 and #234 passed in a sandbox run with mouse clicks in a RAD Test copy of 954709b (2026-12-09). In that run each agent's command was `cat`, so no agent ran.
 
 ## Next
 
