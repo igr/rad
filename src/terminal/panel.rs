@@ -776,7 +776,7 @@ impl TerminalPanel {
                     .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
             }
             Some((path, _)) => cx.open_with_system(&path),
-            None => window.push_notification(format!("{text} was not found."), cx),
+            None => window.push_notification(not_found_note(text, &folder), cx),
         }
     }
 
@@ -1475,23 +1475,51 @@ impl Render for TerminalPanel {
 /// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and with
 /// `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in it,
 /// counted from 0. A path in `folder` comes back under `folder` also when the terminal wrote it
-/// through a link, as `/tmp/…` for `/private/tmp/…`. Ghostty's link also takes the marks that can
-/// end a sentence after a path, such as `.` in "See src/a.rs:12."; without the marks the path is
-/// looked for again. `None` when nothing is there.
+/// through a link, as `/tmp/…` for `/private/tmp/…`. Ghostty's link also takes what can follow a
+/// path: the marks that end a sentence ("See src/a.rs:12."), the text after the line in `grep -n`
+/// output ("src/a.rs:12:fn"), and `git diff` puts `a/` or `b/` before it. When the path is not
+/// there as written, it is looked for again without these. `None` when nothing is there.
 fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, usize)>)> {
-    let without_marks = text.trim_end_matches(['.', ':', ';', '!', '?', '*']);
-    [text, without_marks].into_iter().find_map(|text| {
-        let (file, place) = file_and_place(text, folder);
-        let mut path = PathBuf::new();
-        for part in folder.join(file).components() {
-            if part == Component::ParentDir {
-                path.pop();
-            } else {
-                path.push(part);
+    let cleaned = without_text_after_place(text)
+        .unwrap_or_else(|| text.trim_end_matches(['.', ':', ';', '!', '?', '*']));
+    let git = cleaned
+        .strip_prefix("a/")
+        .or_else(|| cleaned.strip_prefix("b/"));
+    [Some(text), Some(cleaned), git]
+        .into_iter()
+        .flatten()
+        .find_map(|text| {
+            let (file, place) = file_and_place(text, folder);
+            let mut path = PathBuf::new();
+            for part in folder.join(file).components() {
+                if part == Component::ParentDir {
+                    path.pop();
+                } else {
+                    path.push(part);
+                }
             }
-        }
-        path.exists().then(|| (under_folder(path, folder), place))
-    })
+            path.exists().then(|| (under_folder(path, folder), place))
+        })
+}
+
+/// `text` up to the end of its place: the line after the first `:`, then a column or a last line
+/// after `:` or `-`. `None` when no line follows the `:`.
+fn without_text_after_place(text: &str) -> Option<&str> {
+    let start = text.find(':')? + 1;
+    let digits = |from: usize| text[from..].bytes().take_while(u8::is_ascii_digit).count();
+    let mut end = start + digits(start);
+    if end == start {
+        return None;
+    }
+    if matches!(text.as_bytes().get(end), Some(b':' | b'-')) && digits(end + 1) > 0 {
+        end += 1 + digits(end + 1);
+    }
+    Some(&text[..end])
+}
+
+/// The note for a clicked path `text` that `clicked_path` did not find in `folder`.
+fn not_found_note(text: &str, folder: &Path) -> String {
+    format!("{text} was not found in {}.", platform::tilde(folder))
 }
 
 /// `path` under `folder` when it is in `folder` but written through a link; else `path`.
@@ -1510,8 +1538,8 @@ fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
 mod tests {
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, half_focused,
-        is_second, neighbor_tab, project_error, row, split_closed, split_restarted, split_target,
-        tab_session, terminate_question,
+        is_second, neighbor_tab, not_found_note, project_error, row, split_closed, split_restarted,
+        split_target, tab_session, terminate_question,
     };
     use crate::projects::model::ProjectId;
 
@@ -1696,6 +1724,55 @@ mod tests {
             at(2, 0)
         );
         assert_eq!(clicked_path("src/b.rs:1.", folder), None);
+    }
+
+    #[test]
+    fn a_clicked_path_from_grep_leaves_out_the_text_after_its_line() {
+        // `grep -n` writes "src/a.rs:12:fn main()", and Ghostty's link takes "src/a.rs:12:fn";
+        // `rg --vimgrep` adds the column.
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.rs"), "").unwrap();
+        let file = folder.join("src/a.rs");
+        let at = |line, column| Some((file.clone(), Some((line, column))));
+        assert_eq!(clicked_path("src/a.rs:12:fn", folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12:5:let", folder), at(11, 4));
+        assert_eq!(clicked_path("src/b.rs:12:fn", folder), None);
+    }
+
+    #[test]
+    fn a_clicked_path_from_git_diff_leaves_out_a_or_b() {
+        // `git diff` writes "--- a/src/a.rs" and "+++ b/src/a.rs".
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.rs"), "").unwrap();
+        let file = folder.join("src/a.rs");
+        assert_eq!(
+            clicked_path("a/src/a.rs", folder),
+            Some((file.clone(), None))
+        );
+        assert_eq!(
+            clicked_path("b/src/a.rs", folder),
+            Some((file.clone(), None))
+        );
+        assert_eq!(clicked_path("c/src/a.rs", folder), None);
+        // A folder that is named a opens as it is written.
+        std::fs::create_dir_all(folder.join("a/src")).unwrap();
+        std::fs::write(folder.join("a/src/a.rs"), "").unwrap();
+        assert_eq!(
+            clicked_path("a/src/a.rs", folder),
+            Some((folder.join("a/src/a.rs"), None))
+        );
+    }
+
+    #[test]
+    fn the_not_found_note_names_the_folder_that_was_looked_in() {
+        assert_eq!(
+            not_found_note("src/b.rs:1", std::path::Path::new("/p")),
+            "src/b.rs:1 was not found in /p."
+        );
     }
 
     #[test]

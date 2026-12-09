@@ -825,6 +825,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 228 | In the Terminal view start a shell for RAD's own project and run `printf '%s\n' 'See src/app/mod.rs:705.' 'Open src/terminal/panel.rs?' 'In src/app/ui.rs:12:5; done' "See $PWD/README.md."`. ⌘-click each path. Ask Claude where `fn clicked_path` is, and ⌘-click the path in its answer | Each path opens in Browse with no "was not found" note: `src/app/mod.rs` at line 705, `src/terminal/panel.rs` at its top, `src/app/ui.rs` at line 12, column 5, and `README.md` at its top. Claude's path opens at its line | **Passed** (2026-12-09, sandbox run in a RAD Test copy). The project was a copy of the four files under `/private/tmp`, and the four lines came from a file shown with `cat`, not from `printf`. Each ⌘-click opened Browse at the expected place, with no note: `mod.rs` at line 705, `panel.rs` at line 1, `ui.rs` at line 12 with the caret at column 5, and `README.md` at line 1. Not run: the Claude part (the agents stay off in the sandbox) |
 
+## grep and git diff paths (added 2026-12-09)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 229 | In the Terminal view start a shell for RAD's own project. Run `grep -rn '^fn clicked_path' src` and ⌘-click the path in its output. Run `git show --format= HEAD -- src/terminal/panel.rs \| head -4` and ⌘-click `a/src/terminal/panel.rs` and `b/src/terminal/panel.rs`. Run `echo src/nope.rs:3` and ⌘-click the path | The grep path opens `panel.rs` in Browse at the line of `fn clicked_path`. Both diff paths open `panel.rs` in Browse, with no note. The missing path shows the note "src/nope.rs:3 was not found in ~/prj/igr/rad." with the project's folder | **Passed** (2026-12-09, sandbox run in a RAD Test copy). The project was a git repo under a scratch `HOME` with `README.md` and `src/terminal/panel.rs`, in two commits (the old and the new `panel.rs`), and the three commands ran from a script file. Order of the clicks: `a/`, `b/`, the grep path, the missing path. `a/` and `b/` each opened `panel.rs` at line 1, the grep path opened it at line 1482 (`fn clicked_path`), and the missing path showed "src/nope.rs:3 was not found in ~/proj." |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

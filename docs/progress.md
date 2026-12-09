@@ -1604,6 +1604,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner reported that a ⌘-click on a relative path with a folder, such as `src/app/ui.rs:12`, underlined the path but showed "… was not found". Ghostty's path link keeps the marks that a path can contain, also at its end. So a click on "See src/app/ui.rs:12." gives RAD `src/app/ui.rs:12.`, and RAD read `12.` as part of the file name. Absolute paths have the same problem, but they seldom end a sentence.
 - `clicked_path` now looks for the path again without the marks `.`, `:`, `;`, `!`, `?` and `*` at its end. Test: `a_clicked_path_at_the_end_of_a_sentence_leaves_out_the_mark_after_it` (failed first). Manual check #228 passed in a sandbox run; its Claude part was not run.
 
+## grep and git diff paths in the terminal (2026-12-09)
+
+- A ⌘-click on a path from `grep -n` output (`src/a.rs:12:fn`) or from `git diff` (`a/src/a.rs`, `b/src/a.rs`) showed "… was not found". When the path is not there as written, `clicked_path` now leaves out the text after the line and column, and then a leading `a/` or `b/`. A folder that is really named `a` still opens as written.
+- The note for a path that is not found now names the folder that RAD looked in, such as "src/nope.rs:3 was not found in ~/prj/igr/rad.". This helps after a `cd`.
+- Tests, each failed first: `a_clicked_path_from_grep_leaves_out_the_text_after_its_line`, `a_clicked_path_from_git_diff_leaves_out_a_or_b` and `the_not_found_note_names_the_folder_that_was_looked_in`. Manual check #229 passed in a sandbox run of a RAD Test copy.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
