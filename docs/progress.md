@@ -1599,6 +1599,11 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - What changed on the screen: rows of the file tree and the outline are 24 px (were 22), the Projects bar's group and list rows 24 px (were 26), past sessions 24 px (were 20), and the results of Find in Project 44 px (were 36). The outline indents 14 px a level (was 12). The panel titles are 28 px, upper case and semibold, and the References title has no background. Browse's bottom bar has the padding of the other bottom bars, and its picture zoom buttons moved to the header line, as in Review. Review's Tree line is a header line. Details…, Open in Browse and Retry have no border. Browse's tab bar keeps its height when no file is open.
 - Tests: `selection_and_hover_stay_visible_on_every_list_and_the_projects_bar` now also checks the view and dialog backgrounds, and `result_rows_are_list_rows_that_grow_with_the_code_font` makes a result row at least a list row high. Both failed first. Manual check #227 passed in a sandbox run.
 
+## Terminal paths at the end of a sentence (2026-12-09)
+
+- The owner reported that a ⌘-click on a relative path with a folder, such as `src/app/ui.rs:12`, underlined the path but showed "… was not found". Ghostty's path link keeps the marks that a path can contain, also at its end. So a click on "See src/app/ui.rs:12." gives RAD `src/app/ui.rs:12.`, and RAD read `12.` as part of the file name. Absolute paths have the same problem, but they seldom end a sentence.
+- `clicked_path` now looks for the path again without the marks `.`, `:`, `;`, `!`, `?` and `*` at its end. Test: `a_clicked_path_at_the_end_of_a_sentence_leaves_out_the_mark_after_it` (failed first). Manual check #228 passed in a sandbox run; its Claude part was not run.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.

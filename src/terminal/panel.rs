@@ -1475,18 +1475,23 @@ impl Render for TerminalPanel {
 /// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and with
 /// `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in it,
 /// counted from 0. A path in `folder` comes back under `folder` also when the terminal wrote it
-/// through a link, as `/tmp/…` for `/private/tmp/…`. `None` when nothing is there.
+/// through a link, as `/tmp/…` for `/private/tmp/…`. Ghostty's link also takes the marks that can
+/// end a sentence after a path, such as `.` in "See src/a.rs:12."; without the marks the path is
+/// looked for again. `None` when nothing is there.
 fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, usize)>)> {
-    let (file, place) = file_and_place(text, folder);
-    let mut path = PathBuf::new();
-    for part in folder.join(file).components() {
-        if part == Component::ParentDir {
-            path.pop();
-        } else {
-            path.push(part);
+    let without_marks = text.trim_end_matches(['.', ':', ';', '!', '?', '*']);
+    [text, without_marks].into_iter().find_map(|text| {
+        let (file, place) = file_and_place(text, folder);
+        let mut path = PathBuf::new();
+        for part in folder.join(file).components() {
+            if part == Component::ParentDir {
+                path.pop();
+            } else {
+                path.push(part);
+            }
         }
-    }
-    path.exists().then(|| (under_folder(path, folder), place))
+        path.exists().then(|| (under_folder(path, folder), place))
+    })
 }
 
 /// `path` under `folder` when it is in `folder` but written through a link; else `path`.
@@ -1662,6 +1667,35 @@ mod tests {
             Some((folder.join("src"), None))
         );
         assert_eq!(clicked_path("src/b.rs:1", folder), None);
+    }
+
+    #[test]
+    fn a_clicked_path_at_the_end_of_a_sentence_leaves_out_the_mark_after_it() {
+        // Ghostty's path link takes the marks that a path can have, so the click on "See
+        // src/a.rs:12." gives "src/a.rs:12.".
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        std::fs::create_dir(folder.join("src")).unwrap();
+        std::fs::write(folder.join("src/a.rs"), "").unwrap();
+        let file = folder.join("src/a.rs");
+        let at = |line, column| Some((file.clone(), Some((line, column))));
+        assert_eq!(clicked_path("src/a.rs:12.", folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12:5;", folder), at(11, 4));
+        assert_eq!(clicked_path("src/a.rs:12?", folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12**", folder), at(11, 0));
+        assert_eq!(
+            clicked_path("src/a.rs.", folder),
+            Some((file.clone(), None))
+        );
+        assert_eq!(
+            clicked_path("src/a.rs!", folder),
+            Some((file.clone(), None))
+        );
+        assert_eq!(
+            clicked_path(&format!("{}:3.", file.display()), folder),
+            at(2, 0)
+        );
+        assert_eq!(clicked_path("src/b.rs:1.", folder), None);
     }
 
     #[test]
