@@ -1662,8 +1662,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The bash hook line reads `${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"}`: with `set -u` and no `PROMPT_COMMAND`, macOS's bash 3.2 printed "PROMPT_COMMAND[@]: unbound variable" above each command. Test, failed first: `bash_with_set_u_and_no_prompt_command_prints_no_error`.
 - `docs/setup.md`, the spec and the plan said "a fish greeting, if set". fish's greeting is on by default, and `set -U fish_greeting` turns it off.
 
+## Plain Codex icon (2026-12-09)
+
+- The Codex icon (`assets/icons/codex.png`, `codex_light.png`) was OpenAI's app artwork from ChatGPT.app. `THIRD_PARTY_NOTICES.md` marked it as not for publishing, but every release embedded it. The owner chose a plain icon.
+- The two files are gone, so `rad_icon("codex", …)` finds nothing. Codex's row on the New Session page, its tabs and the line above its terminal show the plain terminal icon (`SquareTerminal`), as a command of `shell_commands` does. `Agent::command` still names the icon `codex`, so a `codex.svg` in `assets/icons` would show again. Test, failed first: `rad_icons_are_found_by_name` now expects no Codex icon. `scripts/notices.py` and `THIRD_PARTY_NOTICES.md` no longer have the Codex icon row. Manual check #238 checks the icon in a light and a dark theme. It passed in a sandbox run in a RAD Test copy built from this change (2026-12-09).
+- Not changed: the site's two Terminal screenshots (RAD 23) still show the Codex app icon in the top row, and RAD 23 and earlier releases contain it.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream).
-3. The Codex icon (`codex.png`, `codex_light.png`) is OpenAI's app artwork, which `THIRD_PARTY_NOTICES.md` marks as not for publishing, but the release builds embed it and the site's Terminal shots show it. It needs a freely licensed or a plain icon; the owner has not decided yet.
+3. The site's two Terminal screenshots still show the Codex app icon. Retake them, at the latest with the next release, which also brings the ▶ buttons and the gap above the tabs.

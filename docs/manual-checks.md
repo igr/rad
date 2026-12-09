@@ -859,6 +859,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 237 | Open two files in Browse and look at the tab row under the top row. Then look at the tab row of the Terminal view with a session. Do this in a light and in a dark theme | A 3 pt strip in the tab row's color shows above the tabs, so no tab touches the line under the top row. The tab row is as tall as the top row. The name and × of each tab are in the middle of the tab, and Terminal's + is on the same line as the names | **Passed** (2026-12-09, sandbox run in the background in a RAD Test copy built from this change before its commit, with window captures at 1 px per pt). In Browse with README.md and notes.txt open, and in the Terminal view with fish #1, a 3 pt strip in the tab row's color showed above 25 pt tabs, in the light and in the dark theme. The top row and the tab row were 29 pt each, and their lines were at y 62 and 91 in the window, as in the site screenshots before the change. The centers of the names, the × buttons and Terminal's + were at y 77 to 78, and the tabs spanned y 66 to 90 |
 
+## Plain Codex icon (added 2026-12-09)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 238 | With Codex on in Agent Settings, look at Codex on the New Session page. Start Codex and look at its tab and at the line above its terminal. Do this in a light and in a dark theme | Codex shows the plain terminal icon, as Terminal does, in the color of the text next to it. The Codex app icon (a picture) shows nowhere | **Passed** (2026-12-09, sandbox run in a RAD Test copy built from this change before its commit, with Codex's command set to `cat` and window captures at 1 px per pt). On the New Session page, Codex's icon had the same pixels as Terminal's, in the text color: (203, 205, 211) in default-dark, (13, 13, 13) in default-light. Claude, OpenCode and Antigravity kept their own icons. The "Codex #1" tab and the line above its terminal showed the plain icon, with the same pixels as a fish session's tab and line in the #237 run. The app binary has no `codex.png` or `codex_light.png` |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
