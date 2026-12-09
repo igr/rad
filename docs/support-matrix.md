@@ -69,7 +69,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Option key as Alt (Meta) | Verified; Option never types special characters (`™`, `€`) |
 | Dead keys (Option-e, e → é) and IME composition | **Unsupported** by `gpui-libghostty` 0.4.1 (keys go to Ghostty without an input method handler) |
 | Non-US keyboard layouts (for example Serbian Latin letters) | Unverified (expected to work: letters arrive as text) |
-| Rename a session in a dialog (Rename in the bar, double-click or right-click in the list), ⌘W closes the shown session | Rename by the bar and by double-click verified (GUI check S24); right-click and ⌘W GUI unverified |
+| Rename a session in a dialog (Rename in the top row, double-click or right-click on the session's tab), ⌘W closes the shown session | Rename by the top row verified (manual check #231), by double-click verified (GUI check S24), by right-click on the tab verified (manual check #202); ⌘W verified (manual check #222) |
 | AI CLI (`claude`) in a session | Verified (Claude Code 2.1.332: trust prompt, mode switch, one prompt editing two files, `/exit`) |
 | Sessions survive view switches and project selection | Verified (same PID; no lost output while streaming) |
 | Two sessions in two projects | Verified |

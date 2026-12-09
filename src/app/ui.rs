@@ -41,7 +41,7 @@ pub const TWO_LINE_ROW_HEIGHT: f32 = 44.;
 /// How far a tree row moves right for each level.
 pub const INDENT: f32 = 14.;
 
-/// The row of buttons at the top of Browse and Review.
+/// The row of buttons at the top of Browse, Review and Terminal.
 pub fn top_row(cx: &App) -> Div {
     h_flex()
         .flex_none()

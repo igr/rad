@@ -1620,8 +1620,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `docs/compatibility.md` has a new section, "gpui-libghostty fork": the branches, the two changes and the steps to move to a new upstream version.
 - Checks: `cargo fmt --check`, clippy, and 484 tests pass (6 ignored). Manual check #230 passed: a ⌘-click on grep's path opens `panel.rs` in Browse at line 1482, and the gap is 8 pt in both themes.
 
+## Terminal top row (2026-12-09)
+
+- The owner asked for a top row in the Terminal view, like the ones in Browse and Review, so each view is the same. Design: `docs/superpowers/specs/2026-12-09-terminal-top-row-design.md`. Plan: `docs/superpowers/plans/2026-12-09-terminal-top-row.md`.
+- The Terminal view now starts with `ui::top_row`, above the tab bar. It has Rename at its left end, and Split Right and Split Down at its right end. Rename renames the half of the shown tab that has the focus, as a double-click on the tab does. Split Right and Split Down run the same code as ⌘D and ⇧⌘D.
+- Rename moved off the line above each terminal, as the owner chose, so a session has one Rename button. That line keeps the command's icon, the name, the folder, and Start Again for an ended session.
+- Split Right and Split Down are grey on a split tab and on the New Session tab, where ⌘D and ⇧⌘D do nothing. Rename is grey on the New Session tab.
+- Test, failed first: `rename_renames_the_half_of_the_shown_tab_that_has_the_focus`. Manual check #231 passed in part in a sandbox run of a RAD Test copy: the buttons were pressed through accessibility, and a press on the empty part of the top row was not run.
+- Rename puts the focus in the shown terminal before its dialog opens. The dialog gives the focus back to what had it, so after a press on an empty part of the Projects bar the keys typed after the dialog went nowhere. A double-click on the tab already focused the terminal first. No test: the repo has no GPUI window tests. Manual check #232 is not run yet.
+- The support matrix's Rename row now names the session's tab, not a list, and says that right-click (#202) and ⌘W (#222) are verified.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, mouse clicks on the buttons of Terminal's top row and on its empty part (#231), and Rename after a press on an empty part of the Projects bar (#232).
 2. Optional: IME support in the terminal component (upstream).
 3. `THIRD_PARTY_NOTICES.md` does not list 14 tree-sitter crates, and `scripts/notices.py` does not keep the file's hand-written rows (the Codex icon and Material Icon Theme).

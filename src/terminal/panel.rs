@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex, label::Label,
-    menu::ContextMenuExt as _, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex,
+    label::Label, menu::ContextMenuExt as _, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -190,6 +190,20 @@ fn split_target(shown: Tab, splits: &[Split]) -> Option<TerminalSessionId> {
     match shown {
         Tab::Session(id) if !splits.iter().any(|s| s.has(id)) => Some(id),
         _ => None,
+    }
+}
+
+/// The session that Rename renames: the half of the shown tab that has the focus. `None` for the
+/// New Session tab.
+fn rename_target(shown: Tab, splits: &[Split]) -> Option<TerminalSessionId> {
+    match shown {
+        Tab::Session(id) => Some(
+            splits
+                .iter()
+                .find(|s| s.first == id)
+                .map_or(id, Split::focused),
+        ),
+        Tab::New => None,
     }
 }
 
@@ -841,7 +855,9 @@ impl TerminalPanel {
         }
     }
 
-    /// Rename: shows session `id` and asks for its new name in the name dialog.
+    /// Rename: shows session `id` and asks for its new name in the name dialog. The dialog gives
+    /// the focus back to what had it, so the terminal gets the focus first, also after a press on
+    /// the Projects bar.
     pub fn start_rename(
         &mut self,
         id: TerminalSessionId,
@@ -856,6 +872,7 @@ impl TerminalPanel {
         if self.shown_tab(project) != tab {
             self.select_tab(project, tab, window, cx);
         }
+        self.focus_active(window, cx);
         crate::app::name_dialog(
             "Rename Session",
             "Rename",
@@ -1193,6 +1210,47 @@ impl TerminalPanel {
         )
     }
 
+    /// The row at the top, as in Browse and Review: Rename, then Split Right and Split Down at the
+    /// right end. Each is grey where its action does nothing.
+    fn render_top_row(&self, shown: Tab, cx: &Context<Self>) -> impl IntoElement {
+        let rename = rename_target(shown, &self.splits);
+        let cannot_split = split_target(shown, &self.splits).is_none();
+        ui::top_row(cx)
+            .child(
+                ui::line_button("terminal-rename")
+                    .icon(Icon::new(IconName::Pencil))
+                    .label("Rename")
+                    .tooltip("Or double-click the session's tab")
+                    .disabled(rename.is_none())
+                    .on_click(move |_, window, cx| {
+                        if let Some(id) = rename {
+                            window.dispatch_action(Box::new(RenameSession { id }), cx)
+                        }
+                    }),
+            )
+            .child(div().flex_1())
+            .child(
+                ui::line_button("terminal-split-right")
+                    .icon(Icon::new(IconName::Columns2))
+                    .label("Split Right")
+                    .tooltip("Split Right (⌘D)")
+                    .disabled(cannot_split)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.split(SplitDirection::Right, window, cx)
+                    })),
+            )
+            .child(
+                ui::line_button("terminal-split-down")
+                    .icon(Icon::new(IconName::Rows2))
+                    .label("Split Down")
+                    .tooltip("Split Down (⇧⌘D)")
+                    .disabled(cannot_split)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.split(SplitDirection::Down, window, cx)
+                    })),
+            )
+    }
+
     /// The New Session page: the start buttons, with the Claude and Codex folders.
     fn render_new_session_page(
         &self,
@@ -1248,7 +1306,7 @@ impl TerminalPanel {
             .child(col)
     }
 
-    /// A session: the line with its name, folder and commands, and the terminal. `focused`: the
+    /// A session: the line with its name, folder and Start Again, and the terminal. `focused`: the
     /// session is not the other half of a split tab, whose name is muted.
     fn render_session(
         &self,
@@ -1273,15 +1331,6 @@ impl TerminalPanel {
                     .text_color(cx.theme().muted_foreground)
                     .flex_1()
                     .truncate(),
-            )
-            .child(
-                ui::line_button("rename-session")
-                    .icon(Icon::new(IconName::Pencil))
-                    .label("Rename")
-                    .tooltip("Or double-click the session's tab")
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(Box::new(RenameSession { id }), cx)
-                    }),
             )
             // The tab's × and ⌘W end and close the session.
             .when(!running, |header| {
@@ -1429,6 +1478,7 @@ impl Render for TerminalPanel {
                 };
                 v_flex()
                     .size_full()
+                    .child(self.render_top_row(shown, cx))
                     .child(self.render_tabs(project, &row, shown, dark, cx))
                     .children(error)
                     .child(div().flex_1().min_h_0().child(main))
@@ -1538,8 +1588,8 @@ fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
 mod tests {
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, half_focused,
-        is_second, neighbor_tab, not_found_note, project_error, row, split_closed, split_restarted,
-        split_target, tab_session, terminate_question,
+        is_second, neighbor_tab, not_found_note, project_error, rename_target, row, split_closed,
+        split_restarted, split_target, tab_session, terminate_question,
     };
     use crate::projects::model::ProjectId;
 
@@ -1827,6 +1877,21 @@ mod tests {
         assert_eq!(split_target(Tab::Session(s(3)), &[split()]), Some(s(3)));
         assert_eq!(split_target(Tab::Session(s(1)), &[split()]), None);
         assert_eq!(split_target(Tab::New, &[]), None);
+    }
+
+    #[test]
+    fn rename_renames_the_half_of_the_shown_tab_that_has_the_focus() {
+        assert_eq!(rename_target(Tab::Session(s(3)), &[split()]), Some(s(3)));
+        assert_eq!(rename_target(Tab::Session(s(1)), &[split()]), Some(s(2)));
+        let first_focused = Split {
+            second_focused: false,
+            ..split()
+        };
+        assert_eq!(
+            rename_target(Tab::Session(s(1)), &[first_focused]),
+            Some(s(1))
+        );
+        assert_eq!(rename_target(Tab::New, &[split()]), None);
     }
 
     #[test]
