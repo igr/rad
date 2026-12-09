@@ -1656,8 +1656,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked for 2–3 px above the tabs in Browse and Review, so that they do not touch the top row. The tabs of Browse and Terminal filled their whole tab bar (28 of its 29 pt), so the active tab touched the line under the top row; Review has no tab bar. A pixel mock-up from the site screenshots showed a gap of 2 pt and of 3 pt, and the owner chose 3 pt.
 - `ui::tab_bar` now has 3 pt of padding at the top (`TAB_GAP`) and `ui::tab` is 25 pt high, so the tab bar keeps its 29 pt and nothing under it moves. RAD has no test harness for views: manual check #237 checks the gap in a light and a dark theme. It passed in a sandbox run in a RAD Test copy built from this change (2026-12-09).
 
+## Notices and review minors (2026-12-09)
+
+- `THIRD_PARTY_NOTICES.md` now lists the 14 tree-sitter crates it did not have: astro-next, c, cpp, css, diff, go, html, javascript, jsdoc, make, python, sequel, swift and typescript (846 crates). `scripts/notices.py` now writes the Codex icon and Material Icon Theme rows, so a new run keeps them, and its grammar row says "Tree-sitter grammars", not "Java / Kotlin". The new run changed nothing else.
+- The bash hook line reads `${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"}`: with `set -u` and no `PROMPT_COMMAND`, macOS's bash 3.2 printed "PROMPT_COMMAND[@]: unbound variable" above each command. Test, failed first: `bash_with_set_u_and_no_prompt_command_prints_no_error`.
+- `docs/setup.md`, the spec and the plan said "a fish greeting, if set". fish's greeting is on by default, and `set -U fish_greeting` turns it off.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
 2. Optional: IME support in the terminal component (upstream).
-3. `THIRD_PARTY_NOTICES.md` does not list 14 tree-sitter crates, and `scripts/notices.py` does not keep the file's hand-written rows (the Codex icon and Material Icon Theme).
+3. The Codex icon (`codex.png`, `codex_light.png`) is OpenAI's app artwork, which `THIRD_PARTY_NOTICES.md` marks as not for publishing, but the release builds embed it and the site's Terminal shots show it. It needs a freely licensed or a plain icon; the owner has not decided yet.

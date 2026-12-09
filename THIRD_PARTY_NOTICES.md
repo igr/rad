@@ -10,7 +10,7 @@ RAD is built from the components below. Each keeps its own license; full texts a
 | Lucide icons | 1.43.0 | ISC | embedded SVGs through `gpui-kit-assets` |
 | Codex app icon | from ChatGPT.app (2026) | OpenAI's app artwork, no license for reuse: for local use only, not for publishing | `assets/icons/codex.png`, `codex_light.png` (64 px copies), embedded |
 | Material Icon Theme (file icons) | 5.40.0 | MIT, Copyright (c) 2025 Material Extensions | 86 SVG files in `assets/icons` (file icons, the folder icon, and the Claude, OpenCode and Antigravity icons; Antigravity's is the theme's `gemini-ai.svg`), embedded; license text in `assets/icons/LICENSE-material-icon-theme` |
-| Tree-sitter Java / Kotlin grammars | see crates below | MIT | statically linked |
+| Tree-sitter grammars | see crates below | MIT | statically linked |
 
 Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs RAD runs but does not ship: Git, the user's shell, JDT LS (EPL-2.0), Kotlin LSP (Apache-2.0).
 
@@ -19,7 +19,7 @@ Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs
 | License expression | Crates |
 | --- | --- |
 | MIT OR Apache-2.0 | 379 |
-| MIT | 183 |
+| MIT | 196 |
 | Apache-2.0 OR MIT | 64 |
 | Apache-2.0 | 44 |
 | MIT/Apache-2.0 | 32 |
@@ -54,9 +54,10 @@ Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs
 | Apache-2.0 AND ISC | 1 |
 | Apache-2.0 OR BSL-1.0 | 1 |
 | Apache-2.0 OR GPL-2.0-only | 1 |
+| MIT or Apache-2.0 | 1 |
 | CDLA-Permissive-2.0 | 1 |
 
-## Crates (832)
+## Crates (846)
 
 | Crate | Version | License | Repository |
 | --- | --- | --- | --- |
@@ -691,14 +692,28 @@ Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs
 | tracing-attributes | 0.1.31 | MIT | https://github.com/tokio-rs/tracing |
 | tracing-core | 0.1.36 | MIT | https://github.com/tokio-rs/tracing |
 | tree-sitter | 0.26.13 | MIT | https://github.com/tree-sitter/tree-sitter |
+| tree-sitter-astro-next | 0.1.1 | MIT or Apache-2.0 | https://github.com/PRRPCHT/tree-sitter-astro-next |
 | tree-sitter-bash | 0.23.3 | MIT | https://github.com/tree-sitter/tree-sitter-bash |
+| tree-sitter-c | 0.24.2 | MIT | https://github.com/tree-sitter/tree-sitter-c |
+| tree-sitter-cpp | 0.23.4 | MIT | https://github.com/tree-sitter/tree-sitter-cpp |
+| tree-sitter-css | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-css |
+| tree-sitter-diff | 0.1.0 | MIT | https://github.com/tree-sitter/tree-sitter-diff |
+| tree-sitter-go | 0.23.4 | MIT | https://github.com/tree-sitter/tree-sitter-go |
+| tree-sitter-html | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-html |
 | tree-sitter-java | 0.23.5 | MIT | https://github.com/tree-sitter/tree-sitter-java |
+| tree-sitter-javascript | 0.23.1 | MIT | https://github.com/tree-sitter/tree-sitter-javascript |
+| tree-sitter-jsdoc | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-jsdoc |
 | tree-sitter-json | 0.24.8 | MIT | https://github.com/tree-sitter/tree-sitter-json |
 | tree-sitter-kotlin-sg | 0.4.1 | MIT | https://github.com/ast-grep/tree-sitter-kotlin |
 | tree-sitter-language | 0.1.9 | MIT | https://github.com/tree-sitter/tree-sitter |
+| tree-sitter-make | 1.1.1 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-make |
 | tree-sitter-md | 0.5.4 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-markdown |
+| tree-sitter-python | 0.23.6 | MIT | https://github.com/tree-sitter/tree-sitter-python |
 | tree-sitter-rust | 0.24.2 | MIT | https://github.com/tree-sitter/tree-sitter-rust |
+| tree-sitter-sequel | 0.3.13 | MIT | https://github.com/derekstride/tree-sitter-sql.git |
+| tree-sitter-swift | 0.7.4 | MIT | https://github.com/alex-pinkus/tree-sitter-swift |
 | tree-sitter-toml-ng | 0.7.0 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-toml |
+| tree-sitter-typescript | 0.23.2 | MIT | https://github.com/tree-sitter/tree-sitter-typescript |
 | tree-sitter-yaml | 0.7.2 | MIT | https://github.com/tree-sitter-grammars/tree-sitter-yaml |
 | triomphe | 0.1.17 | MIT OR Apache-2.0 | https://github.com/Manishearth/triomphe |
 | try-lock | 0.2.5 | MIT | https://github.com/seanmonstar/try-lock |

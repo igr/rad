@@ -91,7 +91,7 @@ Expected: no output from fmt, no warnings, `488 passed; 0 failed; 6 ignored`.
 
 - [ ] **Step 1: setup.md**
 
-The sentence says: the shell first runs its prompt hooks, as before a prompt (fish's `fish_prompt` event, zsh's `precmd`, bash's `PROMPT_COMMAND`), so direnv loads the project's `.envrc` before the command and its lines show above it; a fish greeting, if set, also shows there. The rest of the sentence stays (`PATH` and aliases, a Finder launch, the new login shell, the history, the Ctrl-C limit).
+The sentence says: the shell first runs its prompt hooks, as before a prompt (fish's `fish_prompt` event, zsh's `precmd`, bash's `PROMPT_COMMAND`), so direnv loads the project's `.envrc` before the command and its lines show above it; fish's greeting, which is on by default, also shows there. The rest of the sentence stays (`PATH` and aliases, a Finder launch, the new login shell, the history, the Ctrl-C limit).
 
 - [ ] **Step 2: manual-checks.md**
 

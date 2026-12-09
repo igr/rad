@@ -67,7 +67,8 @@ pub fn terminal_command(spec: &LaunchSpec) -> String {
 
 /// The line that runs the prompt hooks of `shell` (fish, zsh or bash, by its file name) as the
 /// shell runs them before a prompt. Other shells have none. In zsh, `always` clears an error of a
-/// hook, which would end the whole script, and `-` keeps `NO_UNSET` from failing on no hooks.
+/// hook, which would end the whole script, and `-` keeps `NO_UNSET` from failing on no hooks. In
+/// bash, `+` keeps `set -u` in bash 3.2 from failing on no `PROMPT_COMMAND`.
 fn prompt_hooks(shell: &Path) -> Option<&'static str> {
     match shell.file_name()?.to_str()? {
         "fish" => Some("emit fish_prompt"),
@@ -75,7 +76,7 @@ fn prompt_hooks(shell: &Path) -> Option<&'static str> {
             "for __rad_hook in precmd ${precmd_functions-}; do { (( $+functions[$__rad_hook] )) && $__rad_hook; } always { TRY_BLOCK_ERROR=0; }; done; unset __rad_hook",
         ),
         "bash" => Some(
-            r#"for __rad_hook in "${PROMPT_COMMAND[@]}"; do eval "$__rad_hook"; done; unset __rad_hook"#,
+            r#"for __rad_hook in ${PROMPT_COMMAND[@]+"${PROMPT_COMMAND[@]}"}; do eval "$__rad_hook"; done; unset __rad_hook"#,
         ),
         _ => None,
     }
@@ -221,6 +222,26 @@ mod tests {
                 "{shell}: {text}: {stderr}"
             );
         }
+    }
+
+    /// macOS's bash 3.2 with `set -u` and no `PROMPT_COMMAND` prints no error above the command.
+    #[test]
+    fn bash_with_set_u_and_no_prompt_command_prints_no_error() {
+        let shell = "/bin/bash";
+        if !Path::new(shell).exists() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::fs::write(home.join(".bash_profile"), "set -u\n").unwrap();
+        let spec = LaunchSpec::ShellCommand {
+            shell: PathBuf::from(shell),
+            command: "echo ran > hook".into(),
+        };
+        let stderr = run_like_ghostty(&spec, home);
+        let hook = std::fs::read_to_string(home.join("hook"));
+        assert_eq!(hook.as_deref().ok(), Some("ran\n"), "{stderr}");
+        assert!(!stderr.contains("unbound variable"), "{stderr}");
     }
 
     /// The hooks may load direnv. The login shell after the command does not get

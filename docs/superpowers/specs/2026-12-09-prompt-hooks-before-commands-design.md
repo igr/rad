@@ -34,7 +34,7 @@ Sandbox check (2026-12-09), with direnv 2.37.1 and a whitelisted `.envrc`: witho
 What the user sees:
 
 - direnv's "loading" and "export" lines at the top of the session, as in a terminal.
-- In fish, the first prompt event also runs fish's own first-prompt setup. A fish greeting, if set, shows above the command, and again when the next shell starts. Key bindings and the folder report (OSC 7) are set up early and show nothing.
+- In fish, the first prompt event also runs fish's own first-prompt setup. fish's greeting, which is on by default (`set -U fish_greeting` turns it off), shows above the command, and again when the next shell starts. Key bindings and the folder report (OSC 7) are set up early and show nothing.
 - An error of a hook shows above the command.
 - direnv's lines again at the first prompt of the shell after the command.
 
