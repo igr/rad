@@ -67,7 +67,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Paste (incl. multi-line, no extra Enter), copy, scrollback | Verified |
 | Full-screen programs (vim, less) | Verified |
 | Option key as Alt (Meta) | Verified; Option never types special characters (`™`, `€`) |
-| Dead keys (Option-e, e → é) and IME composition | **Unsupported** by `gpui-libghostty` 0.4.1-rc.1 (keys go to Ghostty without an input method handler) |
+| Dead keys (Option-e, e → é) and IME composition | **Unsupported** by `gpui-libghostty` 0.4.1 (keys go to Ghostty without an input method handler) |
 | Non-US keyboard layouts (for example Serbian Latin letters) | Unverified (expected to work: letters arrive as text) |
 | Rename a session in a dialog (Rename in the bar, double-click or right-click in the list), ⌘W closes the shown session | Rename by the bar and by double-click verified (GUI check S24); right-click and ⌘W GUI unverified |
 | AI CLI (`claude`) in a session | Verified (Claude Code 2.1.332: trust prompt, mode switch, one prompt editing two files, `/exit`) |

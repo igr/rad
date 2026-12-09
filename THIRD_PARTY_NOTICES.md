@@ -277,7 +277,7 @@ Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs
 | gpui-fast-windows | 0.1.19 | Apache-2.0 | https://github.com/longbridge/gpui-fast |
 | gpui-kit | 0.11.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
 | gpui-kit-assets | 0.11.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| gpui-libghostty | 0.4.1-rc.1 | MIT | https://github.com/behzade/gpui-libghostty |
+| gpui-libghostty | 0.4.1 | MIT | https://github.com/behzade/gpui-libghostty |
 | gpui-pre | 0.3.14 | Apache-2.0 | https://github.com/zed-industries/zed |
 | gpui-pre-apple | 0.3.14 | Apache-2.0 | https://github.com/zed-industries/zed |
 | gpui-pre-collections | 0.3.14 | Apache-2.0 | https://github.com/zed-industries/zed |

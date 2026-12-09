@@ -1610,7 +1610,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The note for a path that is not found now names the folder that RAD looked in, such as "src/nope.rs:3 was not found in ~/prj/igr/rad.". This helps after a `cd`.
 - Tests, each failed first: `a_clicked_path_from_grep_leaves_out_the_text_after_its_line`, `a_clicked_path_from_git_diff_leaves_out_a_or_b` and `the_not_found_note_names_the_folder_that_was_looked_in`. Manual check #229 passed in a sandbox run of a RAD Test copy.
 
+## gpui-libghostty 0.4.1 on a fork branch per version (2026-12-09)
+
+- The owner wants RAD's changes to gpui-libghostty kept as one exact set that goes on each new upstream version. Design: `docs/superpowers/specs/2026-12-09-gpui-libghostty-fork-branches-design.md`. Plan: `docs/superpowers/plans/2026-12-09-gpui-libghostty-fork-branches.md`.
+- The fork now has one branch per upstream version. `rad/0.4.1` (`121f67d`) is upstream's 0.4.1 tag plus the two commits of `rad-open-url`, cherry-picked with no conflicts, and its diff is the same as on 0.4.1-rc.1. `rad-open-url` (`12df025`) stays as it is, because v5 to v20 pin it.
+- Upstream's 0.4.1 adds one build fix: `toolchain()` in `build.rs` falls back to standalone Command Line Tools. RAD builds with Xcode, so this changes nothing for RAD.
+- The fork's tests need `ZIG` set to RAD's Zig, because the fork has no `.cargo/config.toml`. With it, 20 tests and 1 doc test pass.
+- `Cargo.toml` asks for `=0.4.1` and pins `121f67d`. `Cargo.lock` changed only the `gpui-libghostty` entry. In `THIRD_PARTY_NOTICES.md` only the `gpui-libghostty` row changed, by hand: `scripts/notices.py` would drop the hand-written Codex icon and Material Icon Theme rows, and it would add 14 tree-sitter crates that the file does not list yet.
+- `docs/compatibility.md` has a new section, "gpui-libghostty fork": the branches, the two changes and the steps to move to a new upstream version.
+- Checks: `cargo fmt --check`, clippy, and 484 tests pass (6 ignored). Manual check #230 passed in part: the gap is 8 pt in both themes; the ⌘-click is not run yet.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the ⌘-click part of #230.
 2. Optional: IME support in the terminal component (upstream).
+3. `THIRD_PARTY_NOTICES.md` does not list 14 tree-sitter crates, and `scripts/notices.py` does not keep the file's hand-written rows (the Codex icon and Material Icon Theme).

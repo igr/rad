@@ -831,6 +831,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 229 | In the Terminal view start a shell for RAD's own project. Run `grep -rn '^fn clicked_path' src` and ⌘-click the path in its output. Run `git show --format= HEAD -- src/terminal/panel.rs \| head -4` and ⌘-click `a/src/terminal/panel.rs` and `b/src/terminal/panel.rs`. Run `echo src/nope.rs:3` and ⌘-click the path | The grep path opens `panel.rs` in Browse at the line of `fn clicked_path`. Both diff paths open `panel.rs` in Browse, with no note. The missing path shows the note "src/nope.rs:3 was not found in ~/prj/igr/rad." with the project's folder | **Passed** (2026-12-09, sandbox run in a RAD Test copy). The project was a git repo under a scratch `HOME` with `README.md` and `src/terminal/panel.rs`, in two commits (the old and the new `panel.rs`), and the three commands ran from a script file. Order of the clicks: `a/`, `b/`, the grep path, the missing path. `a/` and `b/` each opened `panel.rs` at line 1, the grep path opened it at line 1482 (`fn clicked_path`), and the missing path showed "src/nope.rs:3 was not found in ~/proj." |
 
+## gpui-libghostty 0.4.1 (added 2026-12-09)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 230 | In the Terminal view start a shell for RAD's own project, run `grep -rn '^fn clicked_path' src`, and ⌘-click the path in its output. Back in the Terminal view, look at the gap between the left edge of the terminal and its text. Switch the theme (View → Theme), look again, and start a new session | The path opens `panel.rs` in Browse at the line of `fn clicked_path`. The gap is 8 pt in both themes and in the new session | **Passed in part** (2026-12-09, sandbox run in a RAD Test copy built on `rad/0.4.1`). The gap, from the pixel columns of zoom pictures, was 8.0 pt in default-light and in default-dark, for the first session and for a new one. The ⌘-click is not run yet: it needs full-screen control |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
