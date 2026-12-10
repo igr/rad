@@ -21,6 +21,7 @@ use gpui_kit::component::{
     label::Label,
     list as kit_list,
     native_menu::NativeMenu,
+    notification::Notification,
     resizable::{h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
     select::{SearchableVec, SelectDelegate, SelectGroup, SelectItem},
@@ -2157,7 +2158,7 @@ impl ReviewView {
     }
 
     /// Runs `action` on the selected project's worktree in the background, then reads Git again.
-    /// Success shows a note; an error shows a popup.
+    /// Success shows a note with a green check; an error shows a popup with a red cross.
     fn run_remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.shown_worktree(cx) else {
             return;
@@ -2205,7 +2206,10 @@ impl ReviewView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.remote_action = None;
                     match result {
-                        Ok(text) => window.push_notification(format!("{name}: {text}"), cx),
+                        Ok(text) => window.push_notification(
+                            Notification::success(format!("{name}: {text}")),
+                            cx,
+                        ),
                         Err(e) => {
                             let title = format!("{} failed in {name}", action.label());
                             let (title, text) = (SharedString::from(title), format!("{e:#}"));
@@ -2217,23 +2221,30 @@ impl ReviewView {
                                 // At most half the window high, so only this text scrolls, not
                                 // the dialog's body around it.
                                 let max_h = window.viewport_size().height / 2.;
-                                alert.title(title.clone()).child(
-                                    div()
-                                        .relative()
-                                        .child(
-                                            div()
-                                                .id("remote-failure")
-                                                .max_h(max_h)
-                                                .overflow_y_scroll()
-                                                .track_scroll(&scroll)
-                                                .child(
-                                                    Label::new(text.clone())
-                                                        .text_sm()
-                                                        .text_color(cx.theme().muted_foreground),
-                                                ),
-                                        )
-                                        .vertical_scrollbar(&scroll),
-                                )
+                                alert
+                                    .icon(
+                                        Icon::new(IconName::CircleX).text_color(cx.theme().danger),
+                                    )
+                                    .title(title.clone())
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                div()
+                                                    .id("remote-failure")
+                                                    .max_h(max_h)
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&scroll)
+                                                    .child(
+                                                        Label::new(text.clone())
+                                                            .text_sm()
+                                                            .text_color(
+                                                                cx.theme().muted_foreground,
+                                                            ),
+                                                    ),
+                                            )
+                                            .vertical_scrollbar(&scroll),
+                                    )
                             });
                         }
                     }
@@ -2490,7 +2501,9 @@ impl ReviewView {
         let Some(project) = project else { return };
         let Some(uri) = browse_target(&sel.worktree, &change, side) else {
             window.push_notification(
-                "This side of the comparison has no file content (the file was added or deleted).",
+                Notification::error(
+                    "This side of the comparison has no file content (the file was added or deleted).",
+                ),
                 cx,
             );
             return;

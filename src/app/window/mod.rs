@@ -5,6 +5,7 @@ use gpui_kit::component::{
     label::Label,
     link::Link,
     menu::{PopupMenu, PopupMenuItem},
+    notification::Notification,
     popover::Popover,
     resizable::{h_resizable, resizable_panel},
     v_flex,
@@ -65,11 +66,14 @@ impl RadWindow {
     fn set_theme(&mut self, action: &SetTheme, window: &mut Window, cx: &mut Context<Self>) {
         let dir = self.session.read(cx).config_dir.clone();
         if let Err(e) = crate::config::update_theme(&dir, &action.name) {
-            window.push_notification(format!("Could not save the theme: {e}"), cx);
+            window.push_notification(
+                Notification::error(format!("Could not save the theme: {e}")),
+                cx,
+            );
         }
         let (theme, notes) = UiTheme::load(&dir, &action.name);
         for n in notes {
-            window.push_notification(n, cx);
+            window.push_notification(Notification::error(n), cx);
         }
         self.use_theme(theme, cx);
     }
@@ -170,7 +174,7 @@ impl RadWindow {
         language.update(cx, |l, cx| l.apply_settings(servers, note, cx));
         if notes != self.config_notes {
             for n in &notes {
-                window.push_notification(n.clone(), cx);
+                window.push_notification(Notification::error(n.clone()), cx);
             }
             self.config_notes = notes;
         }
@@ -282,7 +286,7 @@ impl RadWindow {
             let view = this.session.read(cx).ui(cx).active_view;
             this.apply_view(view, window, cx);
             for n in notices {
-                window.push_notification(n, cx);
+                window.push_notification(Notification::error(n), cx);
             }
         });
         this

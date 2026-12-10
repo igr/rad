@@ -162,23 +162,51 @@ mod tests {
         }
     }
 
-    #[test]
-    fn every_kit_icon_that_rad_names_loads() {
-        fn read_sources(dir: &std::path::Path, out: &mut String) {
+    /// RAD's source files under `src`, with their text.
+    fn rad_sources() -> Vec<(std::path::PathBuf, String)> {
+        fn read(dir: &std::path::Path, out: &mut Vec<(std::path::PathBuf, String)>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    read_sources(&path, out);
+                    read(&path, out);
                 } else if path.extension().is_some_and(|e| e == "rs") {
-                    out.push_str(&std::fs::read_to_string(&path).unwrap());
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    out.push((path, text));
                 }
             }
         }
-        let mut src = String::new();
-        read_sources(
+        let mut out = Vec::new();
+        read(
             &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut src,
+            &mut out,
         );
+        out
+    }
+
+    #[test]
+    fn every_popup_shows_a_green_check_or_a_red_cross() {
+        // Built here, so that this test's own text is not a call.
+        let call = format!("{}(", "push_notification");
+        let mut plain = Vec::new();
+        for (path, text) in rad_sources() {
+            for (i, _) in text.match_indices(&call) {
+                let arg = text[i + call.len()..].trim_start();
+                let typed = ["Notification::success(", "Notification::error("];
+                if !typed.iter().any(|t| arg.starts_with(t)) {
+                    let line = text[..i].matches('\n').count() + 1;
+                    plain.push(format!("{}:{line}", path.display()));
+                }
+            }
+        }
+        assert!(
+            plain.is_empty(),
+            "use Notification::success or Notification::error: {plain:#?}"
+        );
+    }
+
+    #[test]
+    fn every_kit_icon_that_rad_names_loads() {
+        let src: String = rad_sources().into_iter().map(|(_, text)| text).collect();
         let named = |icon: &&IconName| {
             let name = format!("IconName::{icon:?}");
             src.match_indices(&name)

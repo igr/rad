@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex,
-    label::Label, menu::ContextMenuExt as _, v_flex,
+    label::Label, menu::ContextMenuExt as _, notification::Notification, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -791,7 +791,9 @@ impl TerminalPanel {
                     .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
             }
             Some((path, _)) => cx.open_with_system(&path),
-            None => window.push_notification(not_found_note(text, &folder), cx),
+            None => {
+                window.push_notification(Notification::error(not_found_note(text, &folder)), cx)
+            }
         }
     }
 

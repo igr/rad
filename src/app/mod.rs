@@ -14,6 +14,7 @@ use gpui_kit::component::{
     dialog::{DialogAction, DialogClose, DialogFooter},
     input::{Input, InputState},
     label::Label,
+    notification::Notification,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -337,7 +338,10 @@ pub fn save_tree_options(
     cx: &mut App,
 ) {
     if let Err(e) = crate::config::update_tree_options(dir, &options) {
-        window.push_notification(format!("Could not save the file tree settings: {e}"), cx);
+        window.push_notification(
+            Notification::error(format!("Could not save the file tree settings: {e}")),
+            cx,
+        );
     }
     use_tree_options(options, cx);
 }

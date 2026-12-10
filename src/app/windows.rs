@@ -1,6 +1,6 @@
 //! RAD's windows: opening them, finding them, and quitting.
 
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{WindowExt as _, notification::Notification};
 use gpui_kit::*;
 
 use super::RadWindow;
@@ -176,13 +176,14 @@ fn open_new_now(open_projects: Vec<ProjectId>, cx: &mut App) {
     open(key, bounds, display, Vec::new(), cx);
 }
 
-/// Shows `text` once, in the front window. Deferred: it can come while a window is busy.
+/// Shows `text` once, as an error with a red cross, in the front window. Deferred: it can come
+/// while a window is busy.
 pub fn show_notice(text: String, cx: &mut App) {
     cx.defer(move |cx| {
         if let Some(w) = front(cx) {
-            let _ = w
-                .handle
-                .update(cx, |_, window, cx| window.push_notification(text, cx));
+            let _ = w.handle.update(cx, |_, window, cx| {
+                window.push_notification(Notification::error(text), cx)
+            });
         }
     });
 }

@@ -865,6 +865,12 @@ The Terminal view no longer has the list on the left: no start buttons, folders 
 | --- | --- | --- | --- |
 | 238 | With Codex on in Agent Settings, look at Codex on the New Session page. Start Codex and look at its tab and at the line above its terminal. Do this in a light and in a dark theme | Codex shows the plain terminal icon, as Terminal does, in the color of the text next to it. The Codex app icon (a picture) shows nowhere | **Passed** (2026-12-09, sandbox run in a RAD Test copy built from this change before its commit, with Codex's command set to `cat` and window captures at 1 px per pt). On the New Session page, Codex's icon had the same pixels as Terminal's, in the text color: (203, 205, 211) in default-dark, (13, 13, 13) in default-light. Claude, OpenCode and Antigravity kept their own icons. The "Codex #1" tab and the line above its terminal showed the plain icon, with the same pixels as a fish session's tab and line in the #237 run. The app binary has no `codex.png` or `codex_light.png` |
 
+## Popup icons (added 2026-12-10)
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 239 | In Review, for a test project with `origin`, click New Branch… in the bottom row and create a branch. Then set `origin` to a folder that does not exist (`git remote set-url origin ../gone.git`) and click Push. In Browse, open a picture (a PNG) and press ⌘E. Do this in a light and in a dark theme | The note after New Branch has a green check before its text. The dialog for the failed push has a red cross before "Push failed in …". The note "Only a text file can be edited." has a red cross. The check has the theme's success color and the cross its danger color | **Passed** (2026-12-10, sandbox run in the background in a RAD Test copy built from this change before its commit, with window captures at 2 px per pt, changed from Display P3 to sRGB). The note "proj: Created try-light and switched to it." had a 15 pt green check: (34, 197, 93) in default-light, where green-500 is (34, 197, 94), and (109, 176, 132) in default-dark, whose success color is #6DB083. The note "Only a text file can be edited." and the dialog "Push failed in proj" (Git: '../gone.git' does not appear to be a git repository) had a 15 pt red cross: (239, 68, 68) in default-light, which is red-500, and (246, 126, 132) in default-dark, whose danger color is #F57E84. Each note showed for about 5 s |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

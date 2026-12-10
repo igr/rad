@@ -23,6 +23,7 @@ use gpui_kit::component::{
     input::{Editor, EditorState, Input, InputEvent, InputState},
     label::Label,
     menu::ContextMenuExt as _,
+    notification::Notification,
     resizable::{h_resizable, resizable_panel},
     text::TextView,
     v_flex,
@@ -1067,7 +1068,7 @@ impl BrowseView {
             None => Some("The file is still loading."),
         };
         if let Some(reason) = refusal {
-            window.push_notification(reason, cx);
+            window.push_notification(Notification::error(reason), cx);
             return;
         }
         if let Some(tab) = tab_of(&mut self.projects, &editor) {
@@ -1108,7 +1109,7 @@ impl BrowseView {
         let text: Arc<str> = Arc::from(editor.read(cx).value().as_ref());
         if let Err(e) = document::save_file(path, &text) {
             let note = format!("Could not save {}: {e}", tab.uri.file_name());
-            window.push_notification(note, cx);
+            window.push_notification(Notification::error(note), cx);
             return false;
         }
         let uri = tab.uri.clone();
@@ -1159,7 +1160,7 @@ impl BrowseView {
             return false;
         };
         let note = format!("Save “{name}” first (⌘S): RAD does not jump in unsaved text.");
-        window.push_notification(note, cx);
+        window.push_notification(Notification::error(note), cx);
         true
     }
 
@@ -3581,7 +3582,10 @@ impl Render for BrowseView {
             }))
             .on_action(cx.listener(move |this, _: &ShowLanguageLog, window, cx| {
                 let log = this.language.read(cx).log_path();
-                window.push_notification(format!("Language server logs: {}", tilde(&log)), cx);
+                window.push_notification(
+                    Notification::success(format!("Language server logs: {}", tilde(&log))),
+                    cx,
+                );
                 cx.open_url(&format!("file://{}", log.display()));
             }))
             .child(top_row)
