@@ -1696,6 +1696,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The tab's tooltip now names the side of every snapshot, such as “src/a.rs (commit) in ~/prj/x”.
 - Tests: `a_commit_snapshot_tab_shows_the_commit_icon_for_the_word` is new. It failed first. Manual check #243 is not run yet.
 
+## Small fixes (2026-12-10)
+
+- README.md lists ⌃⌘↑ ⌃⌘↓ for the previous and next file of the file tree, after ⇧⌘[ ⇧⌘] for the tabs.
+- A Terminal session now quotes the path of the login shell, as a session that runs a command already did. Before, a login shell whose path has a space did not start: bash cut the path at the space.
+- Tests: `a_login_shell_whose_path_has_a_space_starts` is new. It failed first. It runs the command with bash, the way Ghostty does, so it needs no manual check.
+- An older review note said that Rename in the Terminal's top row loses the focus after a press on the Projects bar. That note is out of date: `start_rename` focuses the terminal before the dialog opens, since 31ee2b9.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, stepping through files in Browse (#241), and the commit icon on snapshot tabs (#243).

@@ -46,7 +46,7 @@ pub enum LaunchSpec {
 /// again at its first prompt, after its login profile has set `PATH`.
 pub fn terminal_command(spec: &LaunchSpec) -> String {
     match spec {
-        LaunchSpec::LoginShell { shell } => shell.display().to_string(),
+        LaunchSpec::LoginShell { shell } => shell_quote(&shell.display().to_string()),
         LaunchSpec::ShellCommand {
             shell: path,
             command,
@@ -345,5 +345,20 @@ mod tests {
             shell: PathBuf::from("/opt/homebrew/bin/fish"),
         };
         assert_eq!(terminal_command(&spec), "/opt/homebrew/bin/fish");
+    }
+
+    /// A login shell whose path has a space starts: the path is one word for bash.
+    #[test]
+    fn a_login_shell_whose_path_has_a_space_starts() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let shell = home.join("my shells/sh");
+        std::fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        std::fs::write(&shell, "#!/bin/sh\necho started > \"$HOME/out\"\n").unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stderr = run_like_ghostty(&LaunchSpec::LoginShell { shell }, home);
+        let out = std::fs::read_to_string(home.join("out"));
+        assert_eq!(out.as_deref().ok(), Some("started\n"), "{stderr}");
     }
 }
