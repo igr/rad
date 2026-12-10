@@ -62,10 +62,14 @@ actions!(
         SaveFile,
         PreviousTab,
         NextTab,
+        MoveTabLeft,
+        MoveTabRight,
         PreviousFile,
         NextFile,
         PreviousSession,
         NextSession,
+        MoveSessionLeft,
+        MoveSessionRight,
         GoToLine,
         IncreaseFontSize,
         DecreaseFontSize,
@@ -265,6 +269,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // ⇧⌘[ ⇧⌘]: the editor tab before and after.
         KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
+        // ⌥⇧⌘[ ⌥⇧⌘]: move the editor tab one place.
+        KeyBinding::new("alt-cmd-{", MoveTabLeft, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("alt-cmd-}", MoveTabRight, Some(BROWSE_CONTEXT)),
         // ⌃⌘↑ ⌃⌘↓: the file before and after in the file tree. The editor keeps ⌘↑ ⌘↓ and ⌥⌘↑ ⌥⌘↓.
         KeyBinding::new("ctrl-cmd-up", PreviousFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("ctrl-cmd-down", NextFile, Some(BROWSE_CONTEXT)),
@@ -272,6 +279,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // terminal has focus.
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-}", NextSession, Some(TERMINAL_VIEW_CONTEXT)),
+        // ⌥⇧⌘[ ⌥⇧⌘]: move the session tab one place, also while a terminal has focus.
+        KeyBinding::new("alt-cmd-{", MoveSessionLeft, Some(TERMINAL_VIEW_CONTEXT)),
+        KeyBinding::new("alt-cmd-}", MoveSessionRight, Some(TERMINAL_VIEW_CONTEXT)),
         // iTerm's and Ghostty's keys: split the shown session's tab, and go to its other half.
         KeyBinding::new("cmd-d", SplitRight, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-shift-d", SplitDown, Some(TERMINAL_VIEW_CONTEXT)),
@@ -463,6 +473,8 @@ fn navigate_menu() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Previous Tab", PreviousTab),
         MenuItem::action("Next Tab", NextTab),
+        MenuItem::action("Move Tab Left", MoveTabLeft),
+        MenuItem::action("Move Tab Right", MoveTabRight),
         MenuItem::action("Previous File", PreviousFile),
         MenuItem::action("Next File", NextFile),
     ])
@@ -502,6 +514,8 @@ fn terminal_menu() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Previous Session", PreviousSession),
         MenuItem::action("Next Session", NextSession),
+        MenuItem::action("Move Session Left", MoveSessionLeft),
+        MenuItem::action("Move Session Right", MoveSessionRight),
         MenuItem::separator(),
         MenuItem::action("Agent Settings…", OpenAgentSettings),
     ])
@@ -671,6 +685,8 @@ mod tests {
                 "-",
                 "Previous Session (rad::PreviousSession)",
                 "Next Session (rad::NextSession)",
+                "Move Session Left (rad::MoveSessionLeft)",
+                "Move Session Right (rad::MoveSessionRight)",
                 "-",
                 "Agent Settings… (rad::OpenAgentSettings)",
             ]
@@ -694,6 +710,8 @@ mod tests {
                 "-",
                 "Previous Tab (rad::PreviousTab)",
                 "Next Tab (rad::NextTab)",
+                "Move Tab Left (rad::MoveTabLeft)",
+                "Move Tab Right (rad::MoveTabRight)",
                 "Previous File (rad::PreviousFile)",
                 "Next File (rad::NextFile)",
             ]
@@ -935,6 +953,19 @@ mod tests {
             for key in ["ctrl-cmd-up", "ctrl-cmd-down"] {
                 assert!(found(key, names).is_none(), "{key} in {names:?}");
             }
+        }
+        // ⌥⇧⌘[ ⌥⇧⌘]: move the editor tab one place. Review does not take them.
+        for names in [&editor[..], &browse_view[..], &search_field[..]] {
+            assert!(does("alt-cmd-{", names, &MoveTabLeft), "in {names:?}");
+            assert!(does("alt-cmd-}", names, &MoveTabRight), "in {names:?}");
+        }
+        for key in ["alt-cmd-{", "alt-cmd-}"] {
+            assert!(found(key, &review).is_none(), "{key} in Review");
+        }
+        // The same keys move the session tab, also while a terminal has focus.
+        for names in [&terminal[..], &terminal_view[..]] {
+            assert!(does("alt-cmd-{", names, &MoveSessionLeft), "in {names:?}");
+            assert!(does("alt-cmd-}", names, &MoveSessionRight), "in {names:?}");
         }
         for names in [&terminal[..], &terminal_view[..]] {
             assert!(does("cmd-{", names, &PreviousSession), "in {names:?}");

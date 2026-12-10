@@ -508,15 +508,7 @@ struct DraggedProject {
 
 impl Render for DraggedProject {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_0p5()
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().popover)
-            .text_sm()
-            .child(self.name.clone())
+        ui::drag_preview(self.name.clone(), cx)
     }
 }
 

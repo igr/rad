@@ -22,8 +22,8 @@ use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
 use crate::app::ui;
 use crate::app::{
-    NextSession, PreviousSession, RenameSession, SplitDown, SplitRight, SwitchHalf,
-    TERMINAL_VIEW_CONTEXT, step_index,
+    MoveSessionLeft, MoveSessionRight, NextSession, PreviousSession, RenameSession, SplitDown,
+    SplitRight, SwitchHalf, TERMINAL_VIEW_CONTEXT, step_index,
 };
 use crate::browse::BrowseView;
 use crate::browse::document::DocUri;
@@ -282,6 +282,85 @@ fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Opt
 fn neighbor_tab(row: &[Tab], current: Tab, forward: bool) -> Option<Tab> {
     let current = row.iter().position(|t| *t == current);
     step_index(current, row.len(), forward).map(|ix| row[ix])
+}
+
+/// The order of `sessions` after the tab of session `dragged` moves to the place of the tab of
+/// session `target`: before it when `dragged` came after it, else after it. A split tab moves
+/// with its second half. `None` when the two are the same, or either is missing or a second
+/// half.
+fn moved_sessions(
+    sessions: &[TerminalSessionId],
+    splits: &[Split],
+    dragged: TerminalSessionId,
+    target: TerminalSessionId,
+) -> Option<Vec<TerminalSessionId>> {
+    let from = sessions.iter().position(|&id| id == dragged)?;
+    let to = sessions.iter().position(|&id| id == target)?;
+    if from == to || is_second(splits, dragged) || is_second(splits, target) {
+        return None;
+    }
+    let second = |first| splits.iter().find(|s| s.first == first).map(|s| s.second);
+    let block: Vec<_> = std::iter::once(dragged).chain(second(dragged)).collect();
+    let mut order: Vec<_> = sessions
+        .iter()
+        .copied()
+        .filter(|id| !block.contains(id))
+        .collect();
+    let at = if from > to {
+        order.iter().position(|&id| id == target)?
+    } else {
+        let last = second(target).unwrap_or(target);
+        order.iter().position(|&id| id == last)? + 1
+    };
+    order.splice(at..at, block);
+    Some(order)
+}
+
+/// The session whose tab the shown tab takes the place of when it moves one place to the right
+/// or the left (⌥⇧⌘[ ⌥⇧⌘]). `None` at an end, before the New Session tab, and for that tab.
+fn move_target(row: &[Tab], shown: Tab, right: bool) -> Option<TerminalSessionId> {
+    let Tab::Session(_) = shown else { return None };
+    let ix = row.iter().position(|t| *t == shown)?;
+    let next = if right { ix + 1 } else { ix.checked_sub(1)? };
+    match row.get(next)? {
+        Tab::Session(id) => Some(*id),
+        Tab::New => None,
+    }
+}
+
+/// The session whose tab the tab of session `dragged` takes the place of for a drop on the tab of
+/// session `target`, or at the end of `row` (`None`). That is `dragged` itself for a drop that does
+/// not move the tab, which then shows as after a click. `None` when either tab is not in `row`.
+fn drop_target(
+    row: &[Tab],
+    dragged: TerminalSessionId,
+    target: Option<TerminalSessionId>,
+) -> Option<TerminalSessionId> {
+    let target = target.or_else(|| {
+        row.iter().rev().find_map(|t| match t {
+            Tab::Session(id) => Some(*id),
+            Tab::New => None,
+        })
+    })?;
+    let has = |id| row.contains(&Tab::Session(id));
+    (has(dragged) && has(target)).then_some(target)
+}
+
+/// The value and the preview of a dragged session tab. `id` is the tab's session, the first
+/// half of a split tab, and `ix` the tab's place in the row when the drag started, for the mark
+/// on the tab under the mouse.
+#[derive(Clone)]
+struct DraggedSession {
+    project: ProjectId,
+    id: TerminalSessionId,
+    ix: usize,
+    title: SharedString,
+}
+
+impl Render for DraggedSession {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::drag_preview(self.title.clone(), cx)
+    }
 }
 
 pub struct TerminalPanel {
@@ -598,6 +677,60 @@ impl TerminalPanel {
         if let Some(tab) = neighbor_tab(&row, self.shown_tab(project), forward) {
             self.select_tab(project, tab, window, cx);
         }
+    }
+
+    /// Moves the tab of session `dragged` to the place of the tab of session `target` (see
+    /// [`moved_sessions`]). The row scrolls to the shown tab again when it is out of view.
+    /// Returns whether the tab moved.
+    fn move_session(
+        &mut self,
+        dragged: TerminalSessionId,
+        target: TerminalSessionId,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ids: Vec<_> = self.sessions.iter().map(|s| s.id).collect();
+        let Some(order) = moved_sessions(&ids, &self.splits, dragged, target) else {
+            return false;
+        };
+        self.sessions
+            .sort_by_key(|s| order.iter().position(|&id| id == s.id));
+        self.scrolled_to = None;
+        cx.notify();
+        true
+    }
+
+    /// ⌥⇧⌘[ ⌥⇧⌘]: moves the shown session tab one place to the left or the right. Nothing at an
+    /// end, and nothing for the New Session tab.
+    fn move_shown_session(&mut self, right: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project(cx) else {
+            return;
+        };
+        let shown = self.shown_tab(project);
+        if let Tab::Session(id) = shown
+            && let Some(target) = move_target(&self.project_row(project), shown, right)
+        {
+            self.move_session(id, target, cx);
+        }
+    }
+
+    /// A drop of `dragged` on the tab of session `target` of `project`, or at the end of the row
+    /// (`None`): the dragged tab moves to that place and shows, also when it does not move.
+    fn drop_session(
+        &mut self,
+        project: ProjectId,
+        dragged: &DraggedSession,
+        target: Option<TerminalSessionId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if dragged.project != project {
+            return;
+        }
+        let Some(target) = drop_target(&self.project_row(project), dragged.id, target) else {
+            return;
+        };
+        self.move_session(dragged.id, target, cx);
+        self.select_tab(project, Tab::Session(dragged.id), window, cx);
     }
 
     /// ⌘T, + and Terminal → New Session: opens the selected project's New Session tab.
@@ -1139,12 +1272,13 @@ impl TerminalPanel {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let has_sessions = self.has_sessions(project);
+        let session_tabs = row.iter().filter(|t| matches!(t, Tab::Session(_))).count();
         let mut tabs = h_flex()
             .id("terminal-tabs")
             .min_w_0()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
-        for &tab in row {
+        for (ix, &tab) in row.iter().enumerate() {
             let active = tab == shown;
             let label = |text: String| ui::tab_label(text, active, cx);
             let element = match tab {
@@ -1154,6 +1288,13 @@ impl TerminalPanel {
                     let Some(s) = self.sessions.iter().find(|s| s.id == half) else {
                         continue;
                     };
+                    let text = format!("{} #{}", s.title, half.0);
+                    let dragged = DraggedSession {
+                        project,
+                        id,
+                        ix,
+                        title: text.clone().into(),
+                    };
                     ui::tab(("terminal-tab", id.0), active, cx)
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             this.select_tab(project, tab, window, cx);
@@ -1161,11 +1302,20 @@ impl TerminalPanel {
                                 window.dispatch_action(Box::new(RenameSession { id: half }), cx);
                             }
                         }))
+                        // A drop puts the dragged tab in this tab's place.
+                        .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                        .drag_over::<DraggedSession>(move |s, d, _, cx| {
+                            ui::drop_mark(s, ix.cmp(&d.ix), cx)
+                        })
+                        .on_drop(cx.listener(move |this, d: &DraggedSession, window, cx| {
+                            cx.stop_propagation();
+                            this.drop_session(project, d, Some(id), window, cx)
+                        }))
                         .context_menu(move |menu, _, _| {
                             menu.menu("Rename", Box::new(RenameSession { id: half }))
                         })
                         .child(command_icon(s.command.as_ref(), dark))
-                        .child(label(format!("{} #{}", s.title, half.0)))
+                        .child(label(text))
                         .child(
                             div()
                                 .flex_none()
@@ -1182,9 +1332,23 @@ impl TerminalPanel {
                         ))
                         .into_any_element()
                 }
+                // The New Session tab stays last: it does not move, and a drop on it moves the
+                // dragged tab to the end of the session tabs.
                 Tab::New => ui::tab("terminal-new-tab", active, cx)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_tab(project, Tab::New, window, cx)
+                    }))
+                    .drag_over::<DraggedSession>(move |s, d, _, cx| {
+                        let side = if d.ix + 1 < ix {
+                            std::cmp::Ordering::Less
+                        } else {
+                            std::cmp::Ordering::Equal
+                        };
+                        ui::drop_mark(s, side, cx)
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedSession, window, cx| {
+                        cx.stop_propagation();
+                        this.drop_session(project, d, None, window, cx)
                     }))
                     .child(Icon::new(IconName::Plus).xsmall())
                     .child(label("New Session".into()))
@@ -1202,13 +1366,34 @@ impl TerminalPanel {
             tabs = tabs.child(element);
         }
         // + stays in view when the tabs do not fit.
-        ui::tab_bar(cx).child(tabs).child(
-            ui::line_button("new-session")
-                .mx_1()
-                .icon(IconName::Plus)
-                .tooltip("New Session (⌘T)")
-                .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
-        )
+        ui::tab_bar(cx)
+            .child(tabs)
+            .child(
+                ui::line_button("new-session")
+                    .mx_1()
+                    .icon(IconName::Plus)
+                    .tooltip("New Session (⌘T)")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_new_session(window, cx))),
+            )
+            // A drop on the empty part of the row moves the tab to the end.
+            .child(
+                div()
+                    .id("terminal-tabs-end")
+                    .flex_grow_1()
+                    .min_w(px(24.))
+                    .h_full()
+                    .drag_over::<DraggedSession>(move |s, d, _, cx| {
+                        if d.ix + 1 < session_tabs {
+                            s.bg(cx.theme().drop_target)
+                        } else {
+                            s
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedSession, window, cx| {
+                        cx.stop_propagation();
+                        this.drop_session(project, d, None, window, cx)
+                    })),
+            )
     }
 
     /// The row at the top, as in Browse and Review. At the left end, Terminal and a button for each
@@ -1554,6 +1739,12 @@ impl Render for TerminalPanel {
                     this.step_session(true, window, cx)
                 }),
             )
+            .on_action(
+                cx.listener(|this, _: &MoveSessionLeft, _, cx| this.move_shown_session(false, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveSessionRight, _, cx| this.move_shown_session(true, cx)),
+            )
             .on_action(cx.listener(|this, _: &SplitRight, window, cx| {
                 this.split(SplitDirection::Right, window, cx)
             }))
@@ -1633,8 +1824,9 @@ mod tests {
 
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
-        half_focused, is_second, neighbor_tab, not_found_note, project_error, rename_target, row,
-        split_closed, split_restarted, split_target, tab_session, terminate_question,
+        drop_target, half_focused, is_second, move_target, moved_sessions, neighbor_tab,
+        not_found_note, project_error, rename_target, row, split_closed, split_restarted,
+        split_target, tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
@@ -1916,6 +2108,92 @@ mod tests {
             direction: SplitDirection::Right,
             second_focused: true,
         }
+    }
+
+    #[test]
+    fn a_session_tab_takes_the_place_of_the_tab_it_is_dropped_on() {
+        let ids = [s(1), s(2), s(3), s(4)];
+        // To the right, after the target; to the left, before it.
+        assert_eq!(
+            moved_sessions(&ids, &[], s(1), s(3)),
+            Some(vec![s(2), s(3), s(1), s(4)])
+        );
+        assert_eq!(
+            moved_sessions(&ids, &[], s(4), s(2)),
+            Some(vec![s(1), s(4), s(2), s(3)])
+        );
+    }
+
+    #[test]
+    fn a_split_tab_moves_with_its_second_half() {
+        let ids = [s(1), s(2), s(3), s(4)];
+        assert_eq!(
+            moved_sessions(&ids, &[split()], s(1), s(3)),
+            Some(vec![s(3), s(1), s(2), s(4)])
+        );
+        assert_eq!(
+            moved_sessions(&ids, &[split()], s(4), s(1)),
+            Some(vec![s(4), s(1), s(2), s(3)])
+        );
+        // A tab that moves right onto a split tab lands after its second half.
+        let ids = [s(3), s(1), s(2), s(4)];
+        assert_eq!(
+            moved_sessions(&ids, &[split()], s(3), s(1)),
+            Some(vec![s(1), s(2), s(3), s(4)])
+        );
+    }
+
+    #[test]
+    fn the_sessions_of_other_projects_keep_their_order() {
+        // 1, 2 and 3 are one project's sessions; 5 and 6 are another project's.
+        let ids = [s(1), s(5), s(2), s(6), s(3)];
+        assert_eq!(
+            moved_sessions(&ids, &[], s(1), s(3)),
+            Some(vec![s(5), s(2), s(6), s(3), s(1)])
+        );
+        assert_eq!(
+            moved_sessions(&ids, &[], s(3), s(2)),
+            Some(vec![s(1), s(5), s(3), s(2), s(6)])
+        );
+    }
+
+    #[test]
+    fn no_move_onto_itself_a_second_half_or_a_missing_session() {
+        let ids = [s(1), s(2), s(3)];
+        for (dragged, target) in [
+            (s(3), s(3)),
+            (s(2), s(3)),
+            (s(3), s(2)),
+            (s(9), s(1)),
+            (s(1), s(9)),
+        ] {
+            assert_eq!(moved_sessions(&ids, &[split()], dragged, target), None);
+        }
+    }
+
+    #[test]
+    fn the_keys_move_a_session_tab_to_its_neighbor_but_not_past_the_ends() {
+        let row = [Tab::Session(s(1)), Tab::Session(s(2)), Tab::New];
+        assert_eq!(move_target(&row, Tab::Session(s(1)), true), Some(s(2)));
+        assert_eq!(move_target(&row, Tab::Session(s(2)), false), Some(s(1)));
+        assert_eq!(move_target(&row, Tab::Session(s(1)), false), None);
+        // The New Session tab stays last and does not move.
+        assert_eq!(move_target(&row, Tab::Session(s(2)), true), None);
+        assert_eq!(move_target(&row, Tab::New, false), None);
+        assert_eq!(move_target(&row, Tab::New, true), None);
+    }
+
+    #[test]
+    fn a_drop_on_the_dragged_session_tab_itself_shows_it_as_a_click_does() {
+        let row = [Tab::Session(s(1)), Tab::Session(s(2)), Tab::New];
+        assert_eq!(drop_target(&row, s(2), Some(s(2))), Some(s(2)));
+        // At the end of the row, where the dragged tab already is.
+        assert_eq!(drop_target(&row, s(2), None), Some(s(2)));
+        assert_eq!(drop_target(&row, s(1), None), Some(s(2)));
+        // A tab that closed while the drag went on.
+        assert_eq!(drop_target(&row, s(1), Some(s(9))), None);
+        assert_eq!(drop_target(&row, s(9), Some(s(1))), None);
+        assert_eq!(drop_target(&[Tab::New], s(1), None), None);
     }
 
     #[test]

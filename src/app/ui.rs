@@ -81,6 +81,34 @@ pub fn tab(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
         .cursor_pointer()
 }
 
+/// The box that follows the mouse while a tab or a project row is dragged, with its name.
+pub fn drag_preview(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().popover)
+        .text_sm()
+        .child(text.into())
+}
+
+/// The mark on what a dragged tab is over: the drop target's background and a 2 px line on the
+/// side where the tab will land, the left side for `Less` and the right side for `Greater`.
+/// `Equal` gives no mark, as a drop there changes nothing.
+pub fn drop_mark(style: StyleRefinement, side: std::cmp::Ordering, cx: &App) -> StyleRefinement {
+    use std::cmp::Ordering;
+    let style = match side {
+        Ordering::Less => style.border_l_2().border_r_0(),
+        Ordering::Greater => style.border_r_2(),
+        Ordering::Equal => return style,
+    };
+    style
+        .bg(cx.theme().drop_target)
+        .border_color(cx.theme().drag_border)
+}
+
 /// The name on a tab: grey while the tab is not active. Each call gets its own label id.
 #[track_caller]
 pub fn tab_label(text: impl Into<SharedString>, active: bool, cx: &App) -> Label {

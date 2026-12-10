@@ -39,9 +39,10 @@ use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
-    NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousFile, PreviousTab,
-    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog,
-    ToggleEditMode, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
+    MoveTabLeft, MoveTabRight, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
+    PreviousFile, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile,
+    ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture,
+    step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -1026,6 +1027,69 @@ impl BrowseView {
         {
             self.activate_tab(id, ix, window, cx);
         }
+    }
+
+    /// Moves tab `from` of `project` to the place of tab `to` (see [`move_tab`]). The bar scrolls
+    /// to the active tab again when it is out of view. Returns whether the tab moved.
+    fn move_tab_to(
+        &mut self,
+        project: ProjectId,
+        from: usize,
+        to: usize,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(p) = self.projects.get_mut(&project) else {
+            return false;
+        };
+        if !move_tab(&mut p.tabs, &mut p.active, from, to, |t| &mut t.preview) {
+            return false;
+        }
+        self.scrolled_to = None;
+        self.save_ui(cx);
+        cx.notify();
+        true
+    }
+
+    /// ⌥⇧⌘[ ⌥⇧⌘]: moves the active tab one place to the left or the right. Nothing at an end.
+    fn move_active_tab(&mut self, right: bool, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(from) = self.projects.get(&id).and_then(|p| p.active) else {
+            return;
+        };
+        let to = if right {
+            Some(from + 1)
+        } else {
+            from.checked_sub(1)
+        };
+        if let Some(to) = to {
+            self.move_tab_to(id, from, to, cx);
+        }
+    }
+
+    /// A drop of `dragged` on tab `to` of `project`, or after the last tab (`None`): the dragged
+    /// tab moves to that place and shows, also when it does not move.
+    fn drop_tab(
+        &mut self,
+        project: ProjectId,
+        dragged: &DraggedTab,
+        to: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if dragged.project != project {
+            return;
+        }
+        let Some(p) = self.projects.get(&project) else {
+            return;
+        };
+        let Some(from) = p.tabs.iter().position(|t| t.uri == dragged.uri) else {
+            return;
+        };
+        let Some(to) = drop_place(from, to, p.tabs.len()) else {
+            return;
+        };
+        self.move_tab_to(project, from, to, cx);
+        self.activate_tab(project, to, window, cx);
     }
 
     /// ⌃⌘↑ ⌃⌘↓: shows the file before or after the active tab's file in the file tree, as a click
@@ -2058,6 +2122,22 @@ fn data_url_picture(url: &str) -> Option<Arc<Image>> {
     Some(Arc::new(Image::from_bytes(format, bytes)))
 }
 
+/// The value and the preview of a dragged editor tab. `ix` is the tab's place when the drag
+/// started, for the mark on the tab under the mouse; a drop finds the tab by `uri`.
+#[derive(Clone)]
+struct DraggedTab {
+    project: ProjectId,
+    uri: DocUri,
+    ix: usize,
+    title: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::drag_preview(self.title.clone(), cx)
+    }
+}
+
 /// Where a file opens among the tabs.
 #[derive(Debug, PartialEq, Eq)]
 enum TabPlace {
@@ -2079,6 +2159,45 @@ fn tab_place(tabs: &[(&DocUri, bool)], uri: &DocUri, preview: bool) -> TabPlace 
         Some(ix) if preview => TabPlace::Preview(ix),
         _ => TabPlace::New,
     }
+}
+
+/// Moves the tab at `from` to the place of the tab at `to`: after it when it moves right, before
+/// it when it moves left. `active` stays on the tab it showed, and a moved preview tab is kept
+/// (`preview` gives a tab's flag). False, with no change, when an index is out of range or the two
+/// are the same.
+fn move_tab<T>(
+    tabs: &mut Vec<T>,
+    active: &mut Option<usize>,
+    from: usize,
+    to: usize,
+    preview: impl FnOnce(&mut T) -> &mut bool,
+) -> bool {
+    if from == to || from >= tabs.len() || to >= tabs.len() {
+        return false;
+    }
+    let tab = tabs.remove(from);
+    tabs.insert(to, tab);
+    *active = active.map(|a| {
+        if a == from {
+            to
+        } else if from < a && a <= to {
+            a - 1
+        } else if to <= a && a < from {
+            a + 1
+        } else {
+            a
+        }
+    });
+    *preview(&mut tabs[to]) = false;
+    true
+}
+
+/// The place of the tab at `from` after a drop on the tab at `to`, or after the last tab
+/// (`None`), among `count` tabs. The tab shows there, as after a click, also when the drop does
+/// not move it. `None` when an index is out of range.
+fn drop_place(from: usize, to: Option<usize>, count: usize) -> Option<usize> {
+    let to = to.or(count.checked_sub(1))?;
+    (from < count && to < count).then_some(to)
 }
 
 /// The name on the tab of `uri`, and the icon of a snapshot's side, which the tab shows in
@@ -2505,6 +2624,7 @@ impl BrowseView {
             .id("tabs")
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll);
+        let count = p.tabs.len();
         for (ix, tab) in p.tabs.iter().enumerate() {
             let active = p.active == Some(ix);
             let missing = matches!(
@@ -2513,6 +2633,12 @@ impl BrowseView {
             );
             let (title, icon) = tab_title(&tab.uri);
             let tooltip = tab_tooltip(&tab.uri);
+            let dragged = DraggedTab {
+                project: id,
+                uri: tab.uri.clone(),
+                ix,
+                title: title.clone().into(),
+            };
             bar = bar.child(
                 ui::tab(("tab", ix), active, cx)
                     .tooltip(move |window, cx| {
@@ -2524,6 +2650,13 @@ impl BrowseView {
                         if ev.click_count() >= 2 {
                             this.keep_tab(id, ix, cx);
                         }
+                    }))
+                    // A drop puts the dragged tab in this tab's place.
+                    .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>(move |s, d, _, cx| ui::drop_mark(s, ix.cmp(&d.ix), cx))
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
+                        cx.stop_propagation();
+                        this.drop_tab(id, d, Some(ix), window, cx)
                     }))
                     .child(
                         ui::tab_label(title, active, cx)
@@ -2558,7 +2691,26 @@ impl BrowseView {
                     ))),
             );
         }
-        bar.into_any_element()
+        // A drop on the empty part of the bar moves the tab to the end.
+        bar.child(
+            div()
+                .id("tabs-end")
+                .flex_grow_1()
+                .min_w(px(24.))
+                .h_full()
+                .drag_over::<DraggedTab>(move |s, d, _, cx| {
+                    if d.ix + 1 < count {
+                        s.bg(cx.theme().drop_target)
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(move |this, d: &DraggedTab, window, cx| {
+                    cx.stop_propagation();
+                    this.drop_tab(id, d, None, window, cx)
+                })),
+        )
+        .into_any_element()
     }
 
     /// Whether `tab` of the project `id` has a reference (see [`Self::tab_reference`]), without
@@ -3646,6 +3798,8 @@ impl Render for BrowseView {
                 cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)),
             )
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabLeft, _, cx| this.move_active_tab(false, cx)))
+            .on_action(cx.listener(|this, _: &MoveTabRight, _, cx| this.move_active_tab(true, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousFile, window, cx| this.step_file(false, window, cx)),
             )
@@ -3680,10 +3834,10 @@ mod tests {
     use super::tree::{Entry, FileTree, Row};
     use super::{
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
-        RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, is_definition_click,
-        language_label, leads_to_definition, nav_reply_action, released_uris, result_row_height,
-        reveals_text, saved_active, tab_place, tab_title, tab_tooltip, touch_recent, tree_file,
-        tree_row_icons,
+        RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, drop_place,
+        is_definition_click, language_label, leads_to_definition, move_tab, nav_reply_action,
+        released_uris, result_row_height, reveals_text, saved_active, tab_place, tab_title,
+        tab_tooltip, touch_recent, tree_file, tree_row_icons,
     };
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
@@ -3835,6 +3989,69 @@ mod tests {
             tab_place(&[(&a, false), (&b, true)], &c, false),
             TabPlace::New
         );
+    }
+
+    fn flag(tab: &mut (char, bool)) -> &mut bool {
+        &mut tab.1
+    }
+
+    fn names(tabs: &[(char, bool)]) -> String {
+        tabs.iter().map(|(n, _)| *n).collect()
+    }
+
+    #[test]
+    fn the_active_tab_stays_on_its_tab_when_a_tab_moves() {
+        let tabs = || vec![('a', false), ('b', false), ('c', false), ('d', false)];
+        // To the right, a tab lands after the tab at `to`.
+        for (active, after) in [(0, 2), (1, 0), (2, 1), (3, 3)] {
+            let (mut t, mut a) = (tabs(), Some(active));
+            assert!(move_tab(&mut t, &mut a, 0, 2, flag));
+            assert_eq!(names(&t), "bcad");
+            assert_eq!(a, Some(after), "active {active}");
+        }
+        // To the left, before it.
+        for (active, after) in [(3, 1), (1, 2), (2, 3), (0, 0)] {
+            let (mut t, mut a) = (tabs(), Some(active));
+            assert!(move_tab(&mut t, &mut a, 3, 1, flag));
+            assert_eq!(names(&t), "adbc");
+            assert_eq!(a, Some(after), "active {active}");
+        }
+        let (mut t, mut a) = (tabs(), None);
+        assert!(move_tab(&mut t, &mut a, 1, 2, flag));
+        assert_eq!(a, None);
+    }
+
+    #[test]
+    fn a_move_out_of_range_or_onto_itself_changes_nothing() {
+        let mut t = vec![('a', true), ('b', false)];
+        let mut a = Some(1);
+        for (from, to) in [(0, 0), (1, 1), (2, 0), (0, 2)] {
+            assert!(!move_tab(&mut t, &mut a, from, to, flag), "{from} to {to}");
+        }
+        assert_eq!(t, [('a', true), ('b', false)]);
+        assert_eq!(a, Some(1));
+        assert!(!move_tab(&mut Vec::new(), &mut None, 0, 0, flag));
+    }
+
+    #[test]
+    fn a_moved_preview_tab_is_kept_and_the_other_tabs_keep_their_flag() {
+        let mut t = vec![('a', false), ('b', true), ('c', false)];
+        assert!(move_tab(&mut t, &mut None, 1, 2, flag));
+        assert_eq!(t, [('a', false), ('c', false), ('b', false)]);
+        let mut t = vec![('a', true), ('b', false), ('c', false)];
+        assert!(move_tab(&mut t, &mut None, 2, 0, flag));
+        assert_eq!(t, [('c', false), ('a', true), ('b', false)]);
+    }
+
+    #[test]
+    fn a_drop_on_the_dragged_tab_itself_shows_it_as_a_click_does() {
+        assert_eq!(drop_place(1, Some(1), 3), Some(1));
+        // After the last tab, which the dragged tab already is.
+        assert_eq!(drop_place(2, None, 3), Some(2));
+        assert_eq!(drop_place(0, None, 3), Some(2));
+        // A tab that closed while the drag went on.
+        assert_eq!(drop_place(0, Some(3), 3), None);
+        assert_eq!(drop_place(0, None, 0), None);
     }
 
     #[test]
