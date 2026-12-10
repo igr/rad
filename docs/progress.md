@@ -1674,7 +1674,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Each `push_notification` call now gives `Notification::success` (the kit's `CircleCheck` in the theme's `success` color, green) or `Notification::error` (`CircleX` in `danger`, red). Success: a Git action in Review ("<project>: <Git's text>") and the note with the language server log path. Error: all other notes, which are failed saves, theme and config notes, project list notes, refusals ("Save … first", edit refusals, a side of a comparison with no file content) and a ⌘-clicked path that is not found. The one dialog that shows an error, a failed Git action in Review, has the same red cross before its title (the alert dialog's `icon`). The other dialogs ask a question or take input, and they did not change.
 - Test, failed first: `every_popup_shows_a_green_check_or_a_red_cross` reads RAD's source and fails for a `push_notification` call whose note is not `Notification::success` or `Notification::error`. It shares its file reader with `every_kit_icon_that_rad_names_loads`. Manual check #239 checks the icons in a light and a dark theme. It passed in a sandbox run in a RAD Test copy built from this change (2026-12-10). The check first used a note about a missing code font, but RAD reads `config.json` again only when a window becomes active, so a run in the background cannot show it; the check now uses ⌘E on a picture.
 
+## The start command on the line above a terminal (2026-12-10)
+
+- The owner saw that the line above a terminal repeats the tab's name. They asked for something more useful there, such as the shell command.
+- The line now shows the session's icon, the command that the session started with, and its folder. The command is what RAD runs in the login shell, as Agent Settings, `shell_commands` or a resume give it, for example `claude --resume <id>`. A Terminal session shows the name of the shell, such as `fish`, not its path. A command of more than one line shows on one line.
+- The tab does not change, and Rename changes only the tab. In a split tab, the command of the half without the focus is grey, as its name was. On a narrow line the folder gets shorter first, then the command.
+- The command left this line on 2026-12-06, because the name said the same thing. The owner did not choose the other way: the folder after a `cd` and the program that runs now. It needs a change in RAD's gpui-libghostty fork, and in an agent session it would show almost the same. The live folder stays a parked idea.
+- Tests: `a_shell_session_line_shows_the_shells_name_not_its_path`, `a_command_session_line_shows_its_command_not_its_name` and `a_command_of_several_lines_shows_on_one_line` are new. They failed first. Manual check #240 is not run yet.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), and the terminal and log parts of #39.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the start command on the line above a terminal (#240).
 2. Optional: IME support in the terminal component (upstream).
+3. The site's Terminal card says that the line above each terminal shows "the session and its folder". At the next "update website" after a release with the start command on that line, it says the command.

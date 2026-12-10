@@ -51,6 +51,8 @@ pub struct TerminalSession {
     pub cwd: PathBuf,
     /// `None`: the built-in Terminal (the login shell).
     pub command: Option<ShellCommand>,
+    /// The line above the terminal shows it: see [`command_line`].
+    pub command_line: String,
     pub terminal: Entity<Terminal>,
     pub state: SessionState,
     /// The terminal's Command-clicks on paths, and its focus.
@@ -715,14 +717,9 @@ impl TerminalPanel {
         let id = TerminalSessionId(self.next_id);
         let cwd = project.root.clone();
         let shell = ws.login_shell(cx);
+        let line = command_line(command.as_ref(), &shell);
         let (spec, title) = match &command {
-            None => {
-                let name = shell
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "shell".into());
-                (LaunchSpec::LoginShell { shell }, name)
-            }
+            None => (LaunchSpec::LoginShell { shell }, line.clone()),
             Some(c) => (
                 LaunchSpec::ShellCommand {
                     shell,
@@ -762,6 +759,7 @@ impl TerminalPanel {
             title,
             cwd,
             command,
+            command_line: line,
             terminal,
             state: SessionState::Running,
             _events: events,
@@ -1330,8 +1328,8 @@ impl TerminalPanel {
             .child(col)
     }
 
-    /// A session: the line with its name, folder and Start Again, and the terminal. `focused`: the
-    /// session is not the other half of a split tab, whose name is muted.
+    /// A session: the line with its icon, command, folder and Start Again, and the terminal.
+    /// `focused`: the session is not the other half of a split tab, whose command is muted.
     fn render_session(
         &self,
         s: &TerminalSession,
@@ -1344,9 +1342,12 @@ impl TerminalPanel {
         let muted = cx.theme().muted_foreground;
         let header = ui::header_line(cx)
             .child(command_icon(s.command.as_ref(), dark))
+            // The folder gets shorter first: its width is what the command leaves.
             .child(
-                Label::new(s.title.clone())
+                Label::new(s.command_line.clone())
                     .text_xs()
+                    .min_w_0()
+                    .truncate()
                     .when(!focused, |l| l.text_color(muted)),
             )
             .child(
@@ -1438,6 +1439,24 @@ impl TerminalPanel {
                         cx.notify();
                     })),
             )
+    }
+}
+
+/// What a session started with, on one line: the command that RAD runs in the login shell
+/// `shell`, or for the built-in Terminal the shell's name.
+fn command_line(command: Option<&ShellCommand>, shell: &Path) -> String {
+    match command {
+        None => shell
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "shell".into()),
+        Some(c) => c
+            .command
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
     }
 }
 
@@ -1610,11 +1629,14 @@ fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{
-        ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, half_focused,
-        is_second, neighbor_tab, not_found_note, project_error, rename_target, row, split_closed,
-        split_restarted, split_target, tab_session, terminate_question,
+        ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
+        half_focused, is_second, neighbor_tab, not_found_note, project_error, rename_target, row,
+        split_closed, split_restarted, split_target, tab_session, terminate_question,
     };
+    use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
 
     #[test]
@@ -2002,6 +2024,39 @@ mod tests {
         assert_eq!(
             terminate_question(&["fish", "claude"]),
             "Terminate “fish” and “claude”?"
+        );
+    }
+
+    #[test]
+    fn a_shell_session_line_shows_the_shells_name_not_its_path() {
+        assert_eq!(
+            command_line(None, Path::new("/opt/homebrew/bin/fish")),
+            "fish"
+        );
+        assert_eq!(command_line(None, Path::new("/")), "shell");
+    }
+
+    #[test]
+    fn a_command_session_line_shows_its_command_not_its_name() {
+        let resume = ShellCommand {
+            name: "Penalties request X-Correlation-Id".into(),
+            command: "claude --resume 0a-1".into(),
+            icon: Some("claude".into()),
+        };
+        let fish = Path::new("/opt/homebrew/bin/fish");
+        assert_eq!(command_line(Some(&resume), fish), "claude --resume 0a-1");
+    }
+
+    #[test]
+    fn a_command_of_several_lines_shows_on_one_line() {
+        let build = ShellCommand {
+            name: "Build".into(),
+            command: "cd app\n  just build\n".into(),
+            icon: None,
+        };
+        assert_eq!(
+            command_line(Some(&build), Path::new("/bin/zsh")),
+            "cd app just build"
         );
     }
 }
