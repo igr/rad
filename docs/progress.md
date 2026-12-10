@@ -1687,14 +1687,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner asked for a way to move through the files in Browse with the up and down keys and a modifier.
 - ⌃⌘↓ and ⌃⌘↑ (Navigate → Next File and Previous File) show the next and the previous file of the file tree. The editor keeps ⌘↑ and ⌘↓ (start and end of the text) and ⌥⌘↑ and ⌥⌘↓ (add a cursor), and macOS keeps ⌃↑ and ⌃↓ for Mission Control, so ⌃⌘ was free. The owner chose it over ⌥↑ and ⌥↓, which code editors use to move a line.
 - A step opens the file as a click does, in the preview tab, so it adds no tabs. The order is the order of the tree's rows from top to bottom. Folders, the files in closed folders and "Loading…" rows are skipped. A step stops at the last and at the first file. When the active tab's file has no row, ⌃⌘↓ shows the first file and ⌃⌘↑ the last. The tree scrolls only when the row is out of view, and Find in Project stays open.
-- Tests: `a_step_shows_the_file_row_below_or_above`, `stepping_skips_folders_and_placeholder_rows`, `stepping_stops_at_the_first_and_the_last_file` and `without_the_current_file_in_the_rows_a_step_starts_at_an_end` are new. `each_shortcut_reaches_its_action` and `the_navigate_menu_locates_the_open_file_in_the_project_tree` now also check the keys and the menu items. They failed first. Manual check #241 is not run yet.
+- Tests: `a_step_shows_the_file_row_below_or_above`, `stepping_skips_folders_and_placeholder_rows`, `stepping_stops_at_the_first_and_the_last_file` and `without_the_current_file_in_the_rows_a_step_starts_at_an_end` are new. `each_shortcut_reaches_its_action` and `the_navigate_menu_locates_the_open_file_in_the_project_tree` now also check the keys and the menu items. They failed first. Manual check #241 passed in a sandbox run in the background on 2026-12-10. Its folder-closing steps ran with files that have no row, because a click on a folder row brings the window to the front.
 
 ## Commit icon on snapshot tabs (2026-12-10)
 
 - The owner asked for an icon in place of the word (commit) on a tab.
 - The tab of a file of a commit, opened from Review's Tree with Open in Browse, now shows the file name and the commit icon: the dot on a line of Review's Commit button. The other snapshot tabs keep their word: (HEAD), (Index), (base) and (parent).
 - The tab's tooltip now names the side of every snapshot, such as “src/a.rs (commit) in ~/prj/x”.
-- Tests: `a_commit_snapshot_tab_shows_the_commit_icon_for_the_word` is new. It failed first. Manual check #243 is not run yet.
+- Tests: `a_commit_snapshot_tab_shows_the_commit_icon_for_the_word` is new. It failed first. Manual check #243 passed in a sandbox run on 2026-12-10.
 
 ## Small fixes (2026-12-10)
 
@@ -1705,6 +1705,6 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, stepping through files in Browse (#241), and the commit icon on snapshot tabs (#243).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the `shell_commands` parts of #240.
 2. Optional: IME support in the terminal component (upstream).
 3. The site's Terminal card says that the line above each terminal shows "the session and its folder". At the next "update website" after a release with the start command on that line, it says the command.
