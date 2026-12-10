@@ -444,6 +444,24 @@ impl FileTree {
     }
 }
 
+/// The file after (`forward`) or before `current` among the file rows of `rows`, or `None` at an
+/// end. Without `current` among them: the first or the last file.
+pub fn step_file(rows: &[Row], current: Option<&Path>, forward: bool) -> Option<PathBuf> {
+    let files: Vec<&Path> = rows
+        .iter()
+        .filter(|r| !r.entry.is_dir && r.note.is_none())
+        .map(|r| r.entry.path.as_path())
+        .collect();
+    let at = current.and_then(|c| files.iter().position(|f| *f == c));
+    let next = match (at, forward) {
+        (Some(ix), true) => files.get(ix + 1),
+        (Some(ix), false) => ix.checked_sub(1).and_then(|ix| files.get(ix)),
+        (None, true) => files.first(),
+        (None, false) => files.last(),
+    };
+    next.map(|f| f.to_path_buf())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,5 +1109,87 @@ mod tests {
         assert_eq!(names(&root, showing(false, false)), ["src"]);
         let tree = FileTree::new(root.clone(), [], showing(false, false));
         assert!(tree.shows_file(&root.join("src/a.rs")));
+    }
+
+    fn file_row(path: &str) -> Row {
+        Row {
+            depth: 0,
+            entry: Entry {
+                name: path.into(),
+                path: PathBuf::from(path),
+                is_dir: false,
+            },
+            expanded: false,
+            note: None,
+        }
+    }
+
+    fn dir_row(path: &str) -> Row {
+        let mut r = file_row(path);
+        r.entry.is_dir = true;
+        r
+    }
+
+    fn note_row(path: &str) -> Row {
+        Row {
+            note: Some("Loading…".into()),
+            ..file_row(path)
+        }
+    }
+
+    #[test]
+    fn a_step_shows_the_file_row_below_or_above() {
+        let rows = [
+            dir_row("/p/a"),
+            file_row("/p/a/x"),
+            file_row("/p/a/y"),
+            file_row("/p/z"),
+        ];
+        let at = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(
+            step_file(&rows, Some(Path::new("/p/a/x")), true),
+            at("/p/a/y")
+        );
+        assert_eq!(
+            step_file(&rows, Some(Path::new("/p/a/y")), true),
+            at("/p/z")
+        );
+        assert_eq!(
+            step_file(&rows, Some(Path::new("/p/a/y")), false),
+            at("/p/a/x")
+        );
+    }
+
+    #[test]
+    fn stepping_skips_folders_and_placeholder_rows() {
+        let rows = [
+            file_row("/p/a"),
+            dir_row("/p/b"),
+            note_row("/p/b/\u{0}loading"),
+            file_row("/p/c"),
+        ];
+        let at = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(step_file(&rows, Some(Path::new("/p/a")), true), at("/p/c"));
+        assert_eq!(step_file(&rows, Some(Path::new("/p/c")), false), at("/p/a"));
+    }
+
+    #[test]
+    fn stepping_stops_at_the_first_and_the_last_file() {
+        let rows = [file_row("/p/a"), file_row("/p/b")];
+        assert_eq!(step_file(&rows, Some(Path::new("/p/b")), true), None);
+        assert_eq!(step_file(&rows, Some(Path::new("/p/a")), false), None);
+    }
+
+    #[test]
+    fn without_the_current_file_in_the_rows_a_step_starts_at_an_end() {
+        let rows = [dir_row("/p/a"), file_row("/p/b"), file_row("/p/c")];
+        for current in [None, Some(Path::new("/p/a/closed.rs"))] {
+            assert_eq!(step_file(&rows, current, true), Some(PathBuf::from("/p/b")));
+            assert_eq!(
+                step_file(&rows, current, false),
+                Some(PathBuf::from("/p/c"))
+            );
+        }
+        assert_eq!(step_file(&[dir_row("/p/a")], None, true), None);
     }
 }

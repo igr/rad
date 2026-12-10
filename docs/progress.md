@@ -1680,10 +1680,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The line now shows the session's icon, the command that the session started with, and its folder. The command is what RAD runs in the login shell, as Agent Settings, `shell_commands` or a resume give it, for example `claude --resume <id>`. A Terminal session shows the name of the shell, such as `fish`, not its path. A command of more than one line shows on one line.
 - The tab does not change, and Rename changes only the tab. In a split tab, the command of the half without the focus is grey, as its name was. On a narrow line the folder gets shorter first, then the command.
 - The command left this line on 2026-12-06, because the name said the same thing. The owner did not choose the other way: the folder after a `cd` and the program that runs now. It needs a change in RAD's gpui-libghostty fork, and in an agent session it would show almost the same. The live folder stays a parked idea.
-- Tests: `a_shell_session_line_shows_the_shells_name_not_its_path`, `a_command_session_line_shows_its_command_not_its_name` and `a_command_of_several_lines_shows_on_one_line` are new. They failed first. Manual check #240 is not run yet.
+- Tests: `a_shell_session_line_shows_the_shells_name_not_its_path`, `a_command_session_line_shows_its_command_not_its_name` and `a_command_of_several_lines_shows_on_one_line` are new. They failed first. Manual check #240 passed on the same day: the owner checked it in a dev build (`cargo run --release`). Its two `shell_commands` entries were not tried.
+
+## Stepping through files in Browse (2026-12-10)
+
+- The owner asked for a way to move through the files in Browse with the up and down keys and a modifier.
+- ⌃⌘↓ and ⌃⌘↑ (Navigate → Next File and Previous File) show the next and the previous file of the file tree. The editor keeps ⌘↑ and ⌘↓ (start and end of the text) and ⌥⌘↑ and ⌥⌘↓ (add a cursor), and macOS keeps ⌃↑ and ⌃↓ for Mission Control, so ⌃⌘ was free. The owner chose it over ⌥↑ and ⌥↓, which code editors use to move a line.
+- A step opens the file as a click does, in the preview tab, so it adds no tabs. The order is the order of the tree's rows from top to bottom. Folders, the files in closed folders and "Loading…" rows are skipped. A step stops at the last and at the first file. When the active tab's file has no row, ⌃⌘↓ shows the first file and ⌃⌘↑ the last. The tree scrolls only when the row is out of view, and Find in Project stays open.
+- Tests: `a_step_shows_the_file_row_below_or_above`, `stepping_skips_folders_and_placeholder_rows`, `stepping_stops_at_the_first_and_the_last_file` and `without_the_current_file_in_the_rows_a_step_starts_at_an_end` are new. `each_shortcut_reaches_its_action` and `the_navigate_menu_locates_the_open_file_in_the_project_tree` now also check the keys and the menu items. They failed first. Manual check #241 is not run yet.
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the start command on the line above a terminal (#240).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, and stepping through files in Browse (#241).
 2. Optional: IME support in the terminal component (upstream).
 3. The site's Terminal card says that the line above each terminal shows "the session and its folder". At the next "update website" after a release with the start command on that line, it says the command.

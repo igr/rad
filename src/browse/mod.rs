@@ -39,9 +39,9 @@ use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
-    NextTab, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousTab, ReimportProject,
-    RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline,
-    TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
+    NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousFile, PreviousTab,
+    ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog,
+    ToggleEditMode, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -1025,6 +1025,28 @@ impl BrowseView {
             .and_then(|p| step_index(p.active, p.tabs.len(), forward))
         {
             self.activate_tab(id, ix, window, cx);
+        }
+    }
+
+    /// ⌃⌘↑ ⌃⌘↓: shows the file before or after the active tab's file in the file tree, as a click
+    /// on its row does. The tree scrolls only when that row is out of view.
+    fn step_file(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(p) = self.projects.get(&id) else {
+            return;
+        };
+        let rows = p.tree.rows();
+        let current = match p.active.and_then(|ix| p.tabs.get(ix)).map(|t| &t.uri) {
+            Some(DocUri::File(path)) => Some(path.as_path()),
+            _ => None,
+        };
+        let Some(path) = tree::step_file(&rows, current, forward) else {
+            return;
+        };
+        let row = rows.iter().position(|r| r.entry.path == path);
+        self.open_preview(id, DocUri::File(path), window, cx);
+        if let (Some(p), Some(ix)) = (self.projects.get_mut(&id), row) {
+            p.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         }
     }
 
@@ -3571,6 +3593,12 @@ impl Render for BrowseView {
                 cx.listener(|this, _: &PreviousTab, window, cx| this.step_tab(false, window, cx)),
             )
             .on_action(cx.listener(|this, _: &NextTab, window, cx| this.step_tab(true, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &PreviousFile, window, cx| this.step_file(false, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &NextFile, window, cx| this.step_file(true, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.go_to_line(window, cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language

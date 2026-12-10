@@ -62,6 +62,8 @@ actions!(
         SaveFile,
         PreviousTab,
         NextTab,
+        PreviousFile,
+        NextFile,
         PreviousSession,
         NextSession,
         GoToLine,
@@ -263,6 +265,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // ⇧⌘[ ⇧⌘]: the editor tab before and after.
         KeyBinding::new("cmd-{", PreviousTab, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-}", NextTab, Some(BROWSE_CONTEXT)),
+        // ⌃⌘↑ ⌃⌘↓: the file before and after in the file tree. The editor keeps ⌘↑ ⌘↓ and ⌥⌘↑ ⌥⌘↓.
+        KeyBinding::new("ctrl-cmd-up", PreviousFile, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("ctrl-cmd-down", NextFile, Some(BROWSE_CONTEXT)),
         // The same keys for the tab before and after in the Terminal view's row, also while a
         // terminal has focus.
         KeyBinding::new("cmd-{", PreviousSession, Some(TERMINAL_VIEW_CONTEXT)),
@@ -458,6 +463,8 @@ fn navigate_menu() -> Menu {
         MenuItem::separator(),
         MenuItem::action("Previous Tab", PreviousTab),
         MenuItem::action("Next Tab", NextTab),
+        MenuItem::action("Previous File", PreviousFile),
+        MenuItem::action("Next File", NextFile),
     ])
 }
 
@@ -687,6 +694,8 @@ mod tests {
                 "-",
                 "Previous Tab (rad::PreviousTab)",
                 "Next Tab (rad::NextTab)",
+                "Previous File (rad::PreviousFile)",
+                "Next File (rad::NextFile)",
             ]
         );
     }
@@ -913,6 +922,17 @@ mod tests {
             assert!(does("cmd-{", names, &PreviousTab), "in {names:?}");
             assert!(does("cmd-}", names, &NextTab), "in {names:?}");
             for key in not_rads {
+                assert!(found(key, names).is_none(), "{key} in {names:?}");
+            }
+        }
+        // ⌃⌘↑ ⌃⌘↓: the file before and after in Browse's file tree. Review and Terminal do not take
+        // them.
+        for names in [&editor[..], &browse_view[..], &search_field[..]] {
+            assert!(does("ctrl-cmd-up", names, &PreviousFile), "in {names:?}");
+            assert!(does("ctrl-cmd-down", names, &NextFile), "in {names:?}");
+        }
+        for names in [&terminal[..], &terminal_view[..], &review[..]] {
+            for key in ["ctrl-cmd-up", "ctrl-cmd-down"] {
                 assert!(found(key, names).is_none(), "{key} in {names:?}");
             }
         }
