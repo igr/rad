@@ -250,11 +250,12 @@ footer a { color: var(--text); }
           <li>Go to Line <kbd>⌘L</kbd>, Find in Project <kbd>⌘⇧F</kbd>, Find in File <kbd>⌘F</kbd></li>
           <li>Highlighting for Java, Kotlin, Rust, TypeScript, JavaScript, Python, Go, Swift, C, C++ and more, and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
           <li>One click shows a file in a preview tab with an italic name, and the next click reuses that tab; a double click or an edit keeps it</li>
+          <li>Step through the files of the tree with <kbd>⌃⌘↓</kbd> <kbd>⌃⌘↑</kbd>, each in the preview tab</li>
           <li>Files open read-only: <kbd>⌘E</kbd> or the Edit button under the editor makes one editable, with its name in bold, and <kbd>⌘S</kbd> saves it, as do View and leaving the editor</li>
           <li>Pictures show as pictures, with − Fit + to zoom: PNG, JPEG, GIF, WebP, SVG and more; Markdown has a formatted Preview</li>
           <li>Go to Definition <kbd>⌘B</kbd> or <kbd>⌘</kbd>-click (on a declaration it lists the references), and Find References <kbd>⌘U</kbd> for Java, Kotlin, TypeScript, JavaScript and Rust; both are also buttons next to Outline</li>
           <li>When a language server fails, Details… tells why, with Settings… and Restart at hand</li>
-          <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd></li>
+          <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
           <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
           <li>Right-click a file in the tree to reveal it in Finder or open it in its default app; a binary or very large file has an Open with Default App button</li>
           <li>A ▶︎ beside each <code>justfile</code> recipe runs it in a terminal</li>
@@ -271,9 +272,9 @@ footer a { color: var(--text); }
           <li>Agent Settings: turn each agent on or off and choose the command that starts it, such as <code>clauded</code>; a resume uses it too</li>
           <li>Agents and your own commands start after your shell's prompt hooks, so direnv loads the project's <code>.envrc</code> first</li>
           <li>The top row also has Terminal for a new shell, Rename, and Split Right <kbd>⌘D</kbd> and Split Down <kbd>⇧⌘D</kbd> to split a tab in two; move between the halves with <kbd>⌘[</kbd> <kbd>⌘]</kbd></li>
-          <li>The line above each terminal shows the session and its folder, and Start Again once it has ended; the tab's dot is green while it runs</li>
+          <li>The line above each terminal shows the command the session started with and its folder, and Start Again once it has ended; the tab's dot is green while it runs</li>
           <li>Sessions keep running while you browse and review</li>
-          <li>Switch sessions with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd></li>
+          <li>Switch sessions with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
           <li><kbd>⌘</kbd>-click a path to open it in Browse at its line, also in the output of <code>grep -n</code> or <code>git diff</code>, or a link to open it in your browser</li>
           <li>Right-click a project for New Shell, even a closed one</li>
         </ul>
@@ -286,6 +287,7 @@ footer a { color: var(--text); }
         <ul>
           <li>Uncommitted changes, or the commits of the branch against a base you choose, in a tree of folders with line counts such as +12 −3</li>
           <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source; a changed picture shows the old and the new picture</li>
+          <li>A file of HEAD, the index, the base, the parent or a commit opens in Browse read-only, with the side's icon on its tab</li>
           <li>Check files, Stage and Commit <kbd>⌘Enter</kbd>; generate the message with a command you choose, or reuse the last commit's</li>
           <li>The commit tree with HEAD, branch, origin, tag and base badges, and each commit's details; right-click a commit to copy its id or message, or open it on GitHub</li>
           <li>Pick the branch the tree shows, local or on origin, newest first; check out a branch or a tag from the tree, or start a new branch</li>

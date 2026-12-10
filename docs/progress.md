@@ -1727,4 +1727,3 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), and ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245).
 2. Optional: IME support in the terminal component (upstream).
-3. The site's Terminal card says that the line above each terminal shows "the session and its folder". At the next "update website" after a release with the start command on that line, it says the command.
