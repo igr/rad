@@ -25,7 +25,8 @@ pub enum GitRev {
 }
 
 impl GitRev {
-    /// The side's word on a snapshot's tab and in its tooltip.
+    /// The side's word after a snapshot's file name, as in a note that names the file. The tab
+    /// shows an icon for the side instead.
     pub fn label(self) -> &'static str {
         match self {
             GitRev::Head => "HEAD",

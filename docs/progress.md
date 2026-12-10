@@ -1703,8 +1703,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `a_login_shell_whose_path_has_a_space_starts` is new. It failed first. It runs the command with bash, the way Ghostty does, so it needs no manual check.
 - An older review note said that Rename in the Terminal's top row loses the focus after a press on the Projects bar. That note is out of date: `start_rename` focuses the terminal before the dialog opens, since 31ee2b9.
 
+## Side icons on snapshot tabs (2026-12-10)
+
+- The owner asked for icons for the other side words on snapshot tabs too, in brackets, with the full name of the side in the tooltip. They picked the icons from a preview.
+- A snapshot's tab now shows the file name and the icon of its side in brackets: a pin for HEAD, a package for the index, a fork for the base, an arrow back to a dot for the parent and the commit icon for a commit. The brackets and the icon have the color of the name.
+- The tooltip spells out the side in brackets, such as “docs/a.md [parent commit] in ~/prj/x”. The line above the editor and the notes that name a file keep the words.
+- Tests: `each_snapshot_tab_shows_its_side_as_an_icon_and_spells_it_out_in_the_tooltip` replaces the test of the commit icon. It failed first. `every_kit_icon_that_rad_names_loads` failed until the new icons were added to `ExtraIcons`. Manual check #244 is not run yet.
+- The final review found that the two bracket labels got the element id of the name label, because `ui::tab_label` made all three at one place in the code. A debug build panics on that while an accessibility client is connected. `ui::tab_label` now gives each label the place of its caller (`#[track_caller]`). The test `every_label_helper_gives_the_label_the_id_of_its_caller` failed first.
+- Design and plan: `docs/superpowers/specs/2026-12-10-snapshot-tab-icons-design.md` and `docs/superpowers/plans/2026-12-10-snapshot-tab-icons.md`.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, and the `shell_commands` parts of #240.
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, and the side icons on snapshot tabs (#244).
 2. Optional: IME support in the terminal component (upstream).
 3. The site's Terminal card says that the line above each terminal shows "the session and its folder". At the next "update website" after a release with the start command on that line, it says the command.

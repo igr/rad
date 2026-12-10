@@ -81,7 +81,8 @@ pub fn tab(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
         .cursor_pointer()
 }
 
-/// The name on a tab: grey while the tab is not active.
+/// The name on a tab: grey while the tab is not active. Each call gets its own label id.
+#[track_caller]
 pub fn tab_label(text: impl Into<SharedString>, active: bool, cx: &App) -> Label {
     Label::new(text)
         .text_sm()
@@ -287,6 +288,20 @@ pub fn scroll_to_shown<K: PartialEq>(
 mod tests {
     use super::{fit_labels, scroll_to_shown};
     use gpui_kit::px;
+
+    #[test]
+    fn every_label_helper_gives_the_label_the_id_of_its_caller() {
+        // `Label::new` takes its element id from where it is called. A helper that makes the
+        // label must pass on its own caller, or all labels of one tab get one id: GPUI's debug
+        // builds panic on that while an accessibility client is connected.
+        let lines: Vec<&str> = include_str!("ui.rs").lines().collect();
+        let missing: Vec<&str> = (1..lines.len())
+            .filter(|&i| lines[i].starts_with("pub fn ") && lines[i].contains("-> Label "))
+            .filter(|&i| lines[i - 1] != "#[track_caller]")
+            .map(|i| lines[i])
+            .collect();
+        assert!(missing.is_empty(), "add #[track_caller]: {missing:#?}");
+    }
 
     #[test]
     fn a_narrow_bar_drops_labels_in_order_until_its_buttons_fit() {

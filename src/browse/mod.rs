@@ -2081,24 +2081,30 @@ fn tab_place(tabs: &[(&DocUri, bool)], uri: &DocUri, preview: bool) -> TabPlace 
     }
 }
 
-/// The name on the tab of `uri`, and an icon after it: a file of a commit shows the commit icon
-/// in place of the word "(commit)".
+/// The name on the tab of `uri`, and the icon of a snapshot's side, which the tab shows in
+/// brackets after the name.
 fn tab_title(uri: &DocUri) -> (String, Option<gpui_kit::assets::IconName>) {
+    use document::GitRev;
+    use gpui_kit::assets::IconName;
     match uri {
-        DocUri::Git {
-            rev: document::GitRev::Commit,
-            path,
-            ..
-        } => (
-            path.file_name(),
-            Some(gpui_kit::assets::IconName::GitCommitHorizontal),
-        ),
+        DocUri::Git { rev, path, .. } => {
+            let icon = match rev {
+                GitRev::Head => IconName::MapPin,
+                GitRev::Index => IconName::Package,
+                GitRev::Base => IconName::GitFork,
+                GitRev::Commit => IconName::GitCommitHorizontal,
+                GitRev::Parent => IconName::UndoDot,
+            };
+            (path.file_name(), Some(icon))
+        }
         other => (other.file_name(), None),
     }
 }
 
-/// The tooltip of the tab of `uri`. A snapshot names its side and its worktree.
+/// The tooltip of the tab of `uri`. A snapshot spells out its side in brackets, and names its
+/// worktree.
 fn tab_tooltip(uri: &DocUri) -> String {
+    use document::GitRev;
     match uri {
         DocUri::File(path) => tilde(path),
         DocUri::Git {
@@ -2106,12 +2112,16 @@ fn tab_tooltip(uri: &DocUri) -> String {
             rev,
             path,
             ..
-        } => format!(
-            "{} ({}) in {}",
-            path.display(),
-            rev.label(),
-            tilde(worktree)
-        ),
+        } => {
+            let side = match rev {
+                GitRev::Head => "HEAD, the last commit",
+                GitRev::Index => "Index, the staged file",
+                GitRev::Base => "base, where the branch started",
+                GitRev::Commit => "commit",
+                GitRev::Parent => "parent commit",
+            };
+            format!("{} [{side}] in {}", path.display(), tilde(worktree))
+        }
         DocUri::Virtual(s) => s.clone(),
     }
 }
@@ -2522,12 +2532,18 @@ impl BrowseView {
                             .when(tab.preview, |l| l.italic())
                             .when(missing, |l| l.line_through()),
                     )
+                    // A snapshot's side, in brackets.
                     .when_some(icon, |d, icon| {
                         let muted = cx.theme().muted_foreground;
                         d.child(
-                            Icon::new(icon)
-                                .xsmall()
-                                .when(!active, |i| i.text_color(muted)),
+                            h_flex()
+                                .child(ui::tab_label("[", active, cx))
+                                .child(
+                                    Icon::new(icon)
+                                        .xsmall()
+                                        .when(!active, |i| i.text_color(muted)),
+                                )
+                                .child(ui::tab_label("]", active, cx)),
                         )
                     })
                     // Unsaved changes.
@@ -3672,7 +3688,9 @@ mod tests {
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
-    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, GitCommitHorizontal};
+    use gpui_kit::assets::IconName::{
+        ChevronDown, ChevronRight, File, GitCommitHorizontal, GitFork, MapPin, Package, UndoDot,
+    };
     use gpui_kit::{Modifiers, MouseButton, px};
     use std::path::{Path, PathBuf};
 
@@ -3820,23 +3838,34 @@ mod tests {
     }
 
     #[test]
-    fn a_commit_snapshot_tab_shows_the_commit_icon_for_the_word() {
+    fn each_snapshot_tab_shows_its_side_as_an_icon_and_spells_it_out_in_the_tooltip() {
+        use super::document::GitRev;
         let snapshot = |rev| DocUri::Git {
             worktree: PathBuf::from("/p"),
             rev,
             path: crate::review::status::GitPath(b"src/a.rs".to_vec()),
             blob: "abc".into(),
         };
-        let commit = snapshot(super::document::GitRev::Commit);
-        assert_eq!(
-            tab_title(&commit),
-            ("a.rs".to_string(), Some(GitCommitHorizontal))
-        );
-        assert_eq!(tab_tooltip(&commit), "src/a.rs (commit) in /p");
-        let parent = snapshot(super::document::GitRev::Parent);
-        assert_eq!(tab_title(&parent), ("a.rs (parent)".to_string(), None));
+        for (rev, icon, side) in [
+            (GitRev::Head, MapPin, "HEAD, the last commit"),
+            (GitRev::Index, Package, "Index, the staged file"),
+            (GitRev::Base, GitFork, "base, where the branch started"),
+            (GitRev::Commit, GitCommitHorizontal, "commit"),
+            (GitRev::Parent, UndoDot, "parent commit"),
+        ] {
+            assert_eq!(
+                tab_title(&snapshot(rev)),
+                ("a.rs".to_string(), Some(icon)),
+                "{rev:?}"
+            );
+            assert_eq!(
+                tab_tooltip(&snapshot(rev)),
+                format!("src/a.rs [{side}] in /p")
+            );
+        }
         let file = DocUri::File(PathBuf::from("/p/src/a.rs"));
         assert_eq!(tab_title(&file), ("a.rs".to_string(), None));
+        assert_eq!(tab_tooltip(&file), "/p/src/a.rs");
     }
 
     #[test]
