@@ -24,6 +24,19 @@ pub enum GitRev {
     Parent,
 }
 
+impl GitRev {
+    /// The side's word on a snapshot's tab and in its tooltip.
+    pub fn label(self) -> &'static str {
+        match self {
+            GitRev::Head => "HEAD",
+            GitRev::Index => "Index",
+            GitRev::Base => "base",
+            GitRev::Commit => "commit",
+            GitRev::Parent => "parent",
+        }
+    }
+}
+
 /// Identity of a document. Display strings are never identities.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DocUri {
@@ -91,17 +104,7 @@ impl DocUri {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| p.display().to_string()),
-            DocUri::Git { rev, path, .. } => format!(
-                "{} ({})",
-                path.file_name(),
-                match rev {
-                    GitRev::Head => "HEAD",
-                    GitRev::Index => "Index",
-                    GitRev::Base => "base",
-                    GitRev::Commit => "commit",
-                    GitRev::Parent => "parent",
-                }
-            ),
+            DocUri::Git { rev, path, .. } => format!("{} ({})", path.file_name(), rev.label()),
             DocUri::Virtual(s) => virtual_name(s),
         }
     }

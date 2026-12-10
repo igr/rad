@@ -2081,6 +2081,41 @@ fn tab_place(tabs: &[(&DocUri, bool)], uri: &DocUri, preview: bool) -> TabPlace 
     }
 }
 
+/// The name on the tab of `uri`, and an icon after it: a file of a commit shows the commit icon
+/// in place of the word "(commit)".
+fn tab_title(uri: &DocUri) -> (String, Option<gpui_kit::assets::IconName>) {
+    match uri {
+        DocUri::Git {
+            rev: document::GitRev::Commit,
+            path,
+            ..
+        } => (
+            path.file_name(),
+            Some(gpui_kit::assets::IconName::GitCommitHorizontal),
+        ),
+        other => (other.file_name(), None),
+    }
+}
+
+/// The tooltip of the tab of `uri`. A snapshot names its side and its worktree.
+fn tab_tooltip(uri: &DocUri) -> String {
+    match uri {
+        DocUri::File(path) => tilde(path),
+        DocUri::Git {
+            worktree,
+            rev,
+            path,
+            ..
+        } => format!(
+            "{} ({}) in {}",
+            path.display(),
+            rev.label(),
+            tilde(worktree)
+        ),
+        DocUri::Virtual(s) => s.clone(),
+    }
+}
+
 /// A tab for `uri`, read-only, with an empty editor until its text is loaded.
 fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<BrowseView>) -> Tab {
     let language = uri.language();
@@ -2466,14 +2501,8 @@ impl BrowseView {
                 self.docs.get(&tab.uri).map(|d| &d.content),
                 Some(Content::Missing)
             );
-            let title = tab.uri.file_name();
-            let tooltip = match &tab.uri {
-                DocUri::File(path) => tilde(path),
-                DocUri::Git { worktree, path, .. } => {
-                    format!("{} in {}", path.display(), tilde(worktree))
-                }
-                DocUri::Virtual(s) => s.clone(),
-            };
+            let (title, icon) = tab_title(&tab.uri);
+            let tooltip = tab_tooltip(&tab.uri);
             bar = bar.child(
                 ui::tab(("tab", ix), active, cx)
                     .tooltip(move |window, cx| {
@@ -2493,6 +2522,14 @@ impl BrowseView {
                             .when(tab.preview, |l| l.italic())
                             .when(missing, |l| l.line_through()),
                     )
+                    .when_some(icon, |d, icon| {
+                        let muted = cx.theme().muted_foreground;
+                        d.child(
+                            Icon::new(icon)
+                                .xsmall()
+                                .when(!active, |i| i.text_color(muted)),
+                        )
+                    })
                     // Unsaved changes.
                     .when(tab.dirty, |d| d.child(Label::new("●").text_xs()))
                     .child(ui::close_button(("close-tab", ix)).on_click(cx.listener(
@@ -3629,12 +3666,13 @@ mod tests {
         DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
         RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, is_definition_click,
         language_label, leads_to_definition, nav_reply_action, released_uris, result_row_height,
-        reveals_text, saved_active, tab_place, touch_recent, tree_file, tree_row_icons,
+        reveals_text, saved_active, tab_place, tab_title, tab_tooltip, touch_recent, tree_file,
+        tree_row_icons,
     };
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
-    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File};
+    use gpui_kit::assets::IconName::{ChevronDown, ChevronRight, File, GitCommitHorizontal};
     use gpui_kit::{Modifiers, MouseButton, px};
     use std::path::{Path, PathBuf};
 
@@ -3779,6 +3817,26 @@ mod tests {
             tab_place(&[(&a, false), (&b, true)], &c, false),
             TabPlace::New
         );
+    }
+
+    #[test]
+    fn a_commit_snapshot_tab_shows_the_commit_icon_for_the_word() {
+        let snapshot = |rev| DocUri::Git {
+            worktree: PathBuf::from("/p"),
+            rev,
+            path: crate::review::status::GitPath(b"src/a.rs".to_vec()),
+            blob: "abc".into(),
+        };
+        let commit = snapshot(super::document::GitRev::Commit);
+        assert_eq!(
+            tab_title(&commit),
+            ("a.rs".to_string(), Some(GitCommitHorizontal))
+        );
+        assert_eq!(tab_tooltip(&commit), "src/a.rs (commit) in /p");
+        let parent = snapshot(super::document::GitRev::Parent);
+        assert_eq!(tab_title(&parent), ("a.rs (parent)".to_string(), None));
+        let file = DocUri::File(PathBuf::from("/p/src/a.rs"));
+        assert_eq!(tab_title(&file), ("a.rs".to_string(), None));
     }
 
     #[test]
