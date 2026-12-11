@@ -1,4 +1,4 @@
-//! Review's Git writes: Stage and Commit of the files the owner checked.
+//! Review's Git writes: Stage and Commit of the files the owner checked, and Unstage.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -18,7 +18,7 @@ pub fn is_blank(message: &str) -> bool {
 }
 
 /// The Commit button and ⌘Enter commit only when files are checked, the message is not blank and
-/// no Stage or Commit runs (`busy`).
+/// no write runs (`busy`).
 pub fn can_commit(busy: bool, some_checked: bool, blank: bool) -> bool {
     !busy && some_checked && !blank
 }
@@ -29,6 +29,16 @@ pub fn stage(worktree: &Path, add: &[GitPath]) -> Result<()> {
         bail!("No files are checked.");
     }
     run(worktree, &["add", "--all"], add)?;
+    Ok(())
+}
+
+/// `git reset` of `paths`: the index takes them from HEAD again, or drops them on a branch without
+/// commits (`git restore --staged` needs HEAD). The working files stay as they are.
+pub fn unstage(worktree: &Path, paths: &[GitPath]) -> Result<()> {
+    if paths.is_empty() {
+        bail!("No files to unstage.");
+    }
+    run(worktree, &["reset", "-q"], paths)?;
     Ok(())
 }
 
@@ -92,7 +102,7 @@ pub fn last_message(worktree: &Path) -> Result<String> {
 
 /// Runs Git with `args` and `paths`, and returns what it prints, trimmed. The paths go in a file
 /// (`--pathspec-from-file`), so any number of them fits. A failure carries Git's own message.
-fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
+pub(super) fn run(worktree: &Path, args: &[&str], paths: &[GitPath]) -> Result<String> {
     let list = match paths {
         [] => None,
         _ => Some(PathspecFile::write(paths)?),
@@ -228,7 +238,7 @@ pub(crate) mod tests {
         assert!(last_message(&empty).is_err());
     }
 
-    fn rows(root: &Path) -> Vec<(String, Category)> {
+    pub(crate) fn rows(root: &Path) -> Vec<(String, Category)> {
         let mut rows: Vec<(String, Category)> = changes(&git::status(root).unwrap())
             .into_iter()
             .map(|c| (c.path.display(), c.category))
@@ -293,6 +303,37 @@ pub(crate) mod tests {
                 row("new file.txt", Category::Staged),
             ]
         );
+    }
+
+    #[test]
+    fn unstage_takes_files_out_of_the_index_and_keeps_them_on_disk() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a staged\n").unwrap();
+        fs::write(root.join("n.txt"), "new\n").unwrap();
+        git_ok(&root, &["add", "a.txt", "n.txt"]);
+        git_ok(&root, &["mv", "b.txt", "moved.txt"]);
+        unstage(&root, &[p("a.txt"), p("n.txt"), p("moved.txt"), p("b.txt")]).unwrap();
+        let row = |path: &str, c| (path.to_string(), c);
+        assert_eq!(
+            rows(&root),
+            [
+                row("a.txt", Category::Unstaged),
+                row("b.txt", Category::Unstaged),
+                row("moved.txt", Category::Untracked),
+                row("n.txt", Category::Untracked),
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("a.txt")).unwrap(),
+            "a staged\n"
+        );
+        assert!(unstage(&root, &[]).is_err());
+        // A branch without commits: the index drops the file.
+        let (_empty_dir, empty) = empty_repo();
+        fs::write(empty.join("f.txt"), "first\n").unwrap();
+        git_ok(&empty, &["add", "f.txt"]);
+        unstage(&empty, &[p("f.txt")]).unwrap();
+        assert_eq!(rows(&empty), [row("f.txt", Category::Untracked)]);
     }
 
     #[test]

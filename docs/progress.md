@@ -1740,7 +1740,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The state is kept in memory with the collapsed folders. The key of a whole group is `GROUP`, the root of its tree. `change_tree` leaves out all of a collapsed group, so ↓ and ↑ skip its files. The note about changes that are not listed hides with the group.
 - Test: `a_collapsed_group_hides_all_its_rows` failed first. Manual check #248 is not run yet.
 
+## Discard and the list menu in Review (2026-12-11)
+
+- The owner chose "Discard + menu" from a list of UX ideas after a look at Tower, Zed and IntelliJ. Design: `docs/superpowers/specs/2026-12-11-review-discard-menu-design.md`; plan: `docs/superpowers/plans/2026-12-11-review-discard-menu.md`.
+- A right-click on a file, folder or group row of Review's list opens a native menu: Open in Browse, Unstage, Discard Changes, Discard, Add to .gitignore, Copy Path and Reveal in Finder, as fits the row. File rows had only Copy Path and Open in Browse.
+- Discard works per group: Unstaged goes back to the index (`git restore --worktree`), Untracked is deleted with the folders this empties. `discard::discard` first reads every path for Undo; folders and more than 64 MB refuse the whole discard. The note's Undo holds the content in memory; `Undo::put_back` puts back only the files that are still as the discard left them.
+- Unstage is `git reset` (`git restore --staged` needs HEAD). Add to .gitignore writes an escaped `/path` line.
+- Stage, Commit and the new actions share `run_write`, one write at a time; Review's results share `report`.
+- Tests: `unstage_takes_files_out_of_the_index_and_keeps_them_on_disk`, six `discard::` tests, `ignore_adds_a_line_that_ignores_exactly_the_file` and `discard_and_unstage_take_the_paths_git_needs` failed first. Manual check #249 is not run yet.
+- The final review found that Undo stopped at the first file it could not write and dropped the rest. Now Undo goes on, names such files, and a new note keeps their Undo. A state that Undo cannot read never counts as unchanged, and Discard refuses a FIFO or another path that is not a file or a symlink instead of waiting on it. Tests: `undo_goes_on_after_a_file_that_cannot_be_put_back_and_keeps_it_for_another_undo`, `undo_leaves_a_path_that_it_cannot_read_as_it_is` and `discard_refuses_what_is_not_a_file_or_a_symlink_at_once` failed first.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), a Commit that stops Generate's script (#247), and the collapsible groups in Review (#248).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), a Commit that stops Generate's script (#247), the collapsible groups in Review (#248), and Discard and the list menu in Review (#249).
 2. Optional: IME support in the terminal component (upstream).
