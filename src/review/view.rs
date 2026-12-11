@@ -734,9 +734,12 @@ fn tree_indent(depth: usize) -> Pixels {
     px(16. + ui::INDENT * depth as f32)
 }
 
+/// The key of a whole group in the collapsed folders: the root of its tree.
+const GROUP: &str = "";
+
 /// `paths` (a change's index and its path) as a tree: folders first, then files, each by name.
 /// With `compact`, a folder whose only child is a folder shares its row, as in Browse. What is
-/// under a collapsed folder is left out.
+/// under a collapsed folder is left out, and all of it when `GROUP` is collapsed.
 fn change_tree(
     paths: &[(usize, String)],
     compact: bool,
@@ -806,7 +809,9 @@ fn change_tree(
         dir.files.push((file, *index));
     }
     let mut out = Vec::new();
-    emit(&root, "", 0, compact, collapsed, &mut out);
+    if !collapsed(GROUP) {
+        emit(&root, "", 0, compact, collapsed, &mut out);
+    }
     out
 }
 
@@ -829,10 +834,12 @@ enum Row {
         tone: Tone,
         retry: Option<PathBuf>,
     },
+    /// The header of a category; a click collapses or expands the category.
     Category {
         category: Category,
         count: usize,
         worktree: PathBuf,
+        collapsed: bool,
         /// The checkbox of a checkable category: all checked, and some checked.
         check: Option<(bool, bool)>,
     },
@@ -1145,7 +1152,8 @@ pub struct ReviewView {
     drawn_pictures: Vec<Arc<Image>>,
     focus: FocusHandle,
     checks: Checks,
-    /// Folders of the change trees that are collapsed, by worktree, category and folder path.
+    /// Folders of the change trees that are collapsed, by worktree, category and folder path;
+    /// `GROUP` for a whole category.
     collapsed: HashSet<(PathBuf, Category, String)>,
     /// The commit message per worktree, in memory only.
     messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
@@ -2520,7 +2528,7 @@ impl ReviewView {
         self.open_in_browse(window, cx);
     }
 
-    /// Collapses or expands a folder of a category's tree.
+    /// Collapses or expands a folder of a category's tree, or with `GROUP` the whole category.
     fn toggle_folder(&mut self, worktree: PathBuf, category: Category, path: String) {
         let key = (worktree, category, path);
         if !self.collapsed.remove(&key) {
@@ -2566,10 +2574,15 @@ impl ReviewView {
             self.checks
                 .state(root, items.iter().map(|&i| &list[i].path))
         });
+        let collapsed = |path: &str| {
+            self.collapsed
+                .contains(&(root.to_path_buf(), category, path.to_string()))
+        };
         rows.push(Row::Category {
             category,
             count: items.len(),
             worktree: root.to_path_buf(),
+            collapsed: collapsed(GROUP),
             check,
         });
         let paths: Vec<(usize, String)> = items
@@ -2577,10 +2590,6 @@ impl ReviewView {
             .take(MAX_ROWS_PER_CATEGORY)
             .map(|&i| (i, list[i].path.display()))
             .collect();
-        let collapsed = |path: &str| {
-            self.collapsed
-                .contains(&(root.to_path_buf(), category, path.to_string()))
-        };
         for item in change_tree(&paths, compact, &collapsed) {
             match item {
                 TreeItem::Folder {
@@ -2619,7 +2628,7 @@ impl ReviewView {
                 }
             }
         }
-        if items.len() > MAX_ROWS_PER_CATEGORY {
+        if items.len() > MAX_ROWS_PER_CATEGORY && !collapsed(GROUP) {
             let tool = if two_commits(category) {
                 "git diff"
             } else {
@@ -3175,10 +3184,13 @@ impl ReviewView {
                             category,
                             count,
                             worktree,
+                            collapsed,
                             check,
                         } => {
                             let (left, right) = category.sides();
-                            base.pl_3()
+                            let toggle = (view.clone(), worktree.clone());
+                            clickable(false)
+                                .pl_3()
                                 .when_some(check, |h, (all, some)| {
                                     let view = view.clone();
                                     h.child(
@@ -3186,6 +3198,7 @@ impl ReviewView {
                                             .checked(all)
                                             .indeterminate(some && !all)
                                             .on_click(move |on, _, cx| {
+                                                cx.stop_propagation();
                                                 let on = *on;
                                                 let _ = view.update(cx, |this, cx| {
                                                     this.check_category(&worktree, category, on);
@@ -3194,6 +3207,15 @@ impl ReviewView {
                                             }),
                                     )
                                 })
+                                .child(
+                                    Icon::new(if collapsed {
+                                        IconName::ChevronRight
+                                    } else {
+                                        IconName::ChevronDown
+                                    })
+                                    .xsmall()
+                                    .text_color(theme.muted_foreground),
+                                )
                                 .child(
                                     Label::new(format!("{} ({count})", category.label()))
                                         .text_xs()
@@ -3205,6 +3227,13 @@ impl ReviewView {
                                         .text_color(theme.muted_foreground)
                                         .truncate(),
                                 )
+                                .on_click(move |_, _, cx| {
+                                    let (view, worktree) = toggle.clone();
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.toggle_folder(worktree, category, GROUP.into());
+                                        cx.notify();
+                                    });
+                                })
                                 .into_any_element()
                         }
                         Row::Folder {
@@ -4661,6 +4690,12 @@ mod tests {
         assert_eq!(tree_rows(true, &["src"]), ["src/ [0, 1, 2]", "README.md"]);
     }
 
+    #[test]
+    fn a_collapsed_group_hides_all_its_rows() {
+        assert_eq!(tree_rows(true, &[GROUP]), Vec::<String>::new());
+        assert_eq!(tree_rows(false, &[GROUP, "src"]), Vec::<String>::new());
+    }
+
     fn sel(worktree: &str, category: Category, path: &str) -> ReviewSelection {
         ReviewSelection {
             worktree: PathBuf::from(worktree),
@@ -4941,6 +4976,7 @@ mod tests {
             category,
             count: 1,
             worktree: worktree.clone(),
+            collapsed: false,
             check: None,
         };
         let rows = |selected: Option<usize>| {

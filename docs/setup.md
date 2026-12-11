@@ -212,6 +212,8 @@ In `default-dark` the title bar, the Projects bar and the side panels use Island
 
 Colors are `#rrggbb` or `#rrggbbaa` (the last two digits are the opacity). A missing `rad` key, or `null`, uses the color of the built-in theme with the same mode. An invalid color does the same and shows a note; invalid `terminal` colors give a note and Ghostty's colors. A theme that is missing or cannot be read uses `default-light` and shows a note. The light Git colors are GitHub's; the dark ones are IntelliJ's.
 
+**Groups.** Review's list shows the changes in groups, such as Staged and Unstaged, each as a tree of folders. A click on the row of a group or of a folder collapses it, and the chevron before its name then points right. A second click expands it. A collapsed group keeps its count and its checkbox, so a click on the box still checks or unchecks all its files. ↓ and ↑ skip the files of a collapsed group or folder. After a restart, all groups and folders are open again.
+
 **Line counts.** Each file in Review's list shows the lines it adds and deletes, for example +12 −3, as `git diff --numstat` counts them; a count of 0 does not show. Untracked, conflicted and binary files show none. In a row too narrow for them, the counts do not show.
 
 **Diff header.** The line above the diff shows the worktree, the path of the file and the sides that the diff compares. The diff has no header line of its own. Only a type change, such as a file that became a symlink, has a diff in two parts: Git deletes the file and adds the link. Then each part has a header line with its path, "Deleted file" or "Added file", and a button that collapses the part.

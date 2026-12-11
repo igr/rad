@@ -1733,7 +1733,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Check #246 showed that after a Commit stopped Generate, the script ran on until it ended, up to 2 minutes, and RAD threw its result away. With a Codex script, that is a model call for nothing. Now the Generate task holds a `StopOnDrop` guard. When the Commit drops the task, the guard sets a flag, and `wait_group` stops the script's process group at once. The test `a_dropped_stop_guard_stops_the_command_and_its_group` failed first. Manual check #247 is not run yet.
 - Design and plan: `docs/superpowers/specs/2026-12-11-result-popups-design.md` and `docs/superpowers/plans/2026-12-11-result-popups.md`.
 
+## Collapsible groups in Review (2026-12-11)
+
+- The owner asked for a quick way to collapse a group of Review's list, such as Staged. The state does not have to last after a restart.
+- A click on a group's row collapses or expands it, as a click on a folder's row does. The row has a chevron after its checkbox, as folder rows have. A click on the checkbox only checks or unchecks the group's files.
+- The state is kept in memory with the collapsed folders. The key of a whole group is `GROUP`, the root of its tree. `change_tree` leaves out all of a collapsed group, so ↓ and ↑ skip its files. The note about changes that are not listed hides with the group.
+- Test: `a_collapsed_group_hides_all_its_rows` failed first. Manual check #248 is not run yet.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), and a Commit that stops Generate's script (#247).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), a Commit that stops Generate's script (#247), and the collapsible groups in Review (#248).
 2. Optional: IME support in the terminal component (upstream).
