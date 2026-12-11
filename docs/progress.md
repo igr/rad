@@ -1730,9 +1730,10 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - A Terminal session that cannot start shows a note with a red cross, in place of the red line with Dismiss under the project's tabs.
 - The other inline messages stay, because they show a state that lasts: the save error inside Language Settings and Agent Settings, "No results." in the references panel, "Could not load the diff", the commit details that could not be read, the branch list while it loads, the missing project folder and the language server's state.
 - Tests: `a_finished_action_names_its_worktree`, and `every_popup_shows_a_green_check_or_a_red_cross` checks the new notes. The tests of the cut texts (`first_lines`, `last_lines`) and of the Terminal's error line went with the code. Manual check #246 passed in the light and the dark theme in a sandbox run on 2026-12-11; older checks #69, #70, #71, #73 and #202 have outdated-text notes.
+- Check #246 showed that after a Commit stopped Generate, the script ran on until it ended, up to 2 minutes, and RAD threw its result away. With a Codex script, that is a model call for nothing. Now the Generate task holds a `StopOnDrop` guard. When the Commit drops the task, the guard sets a flag, and `wait_group` stops the script's process group at once. The test `a_dropped_stop_guard_stops_the_command_and_its_group` failed first. Manual check #247 is not run yet.
 - Design and plan: `docs/superpowers/specs/2026-12-11-result-popups-design.md` and `docs/superpowers/plans/2026-12-11-result-popups.md`.
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), and ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), and a Commit that stops Generate's script (#247).
 2. Optional: IME support in the terminal component (upstream).

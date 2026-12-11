@@ -7,6 +7,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
@@ -66,9 +68,19 @@ fn base(worktree: &Path) -> Result<String> {
     Ok(git::run(worktree, &args, 4096)?.ok()?.text())
 }
 
+/// Sets its flag when dropped. The Generate task holds it, so a Commit that drops the task stops
+/// the command.
+pub struct StopOnDrop(pub Arc<AtomicBool>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Runs the owner's command in `worktree` with `diff` on stdin and returns what it prints. It
-/// gets the login shell's environment, `RAD_WORKTREE` and `RAD_FILES`. When the command ends, or
-/// after `time_limit`, what is left of its process group is stopped.
+/// gets the login shell's environment, `RAD_WORKTREE` and `RAD_FILES`. When the command ends,
+/// after `time_limit`, or when `stop` is set, what is left of its process group is stopped.
 pub fn generate(
     command: &MessageCommand,
     env: &LoginEnvironment,
@@ -76,6 +88,7 @@ pub fn generate(
     files: &[GitPath],
     diff: &str,
     time_limit: Duration,
+    stop: &AtomicBool,
 ) -> Result<String> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let program = program(&command.command, env, home.as_deref(), worktree)?;
@@ -103,7 +116,10 @@ pub fn generate(
     drop(writer);
     let out = read_all(child.stdout.take());
     let err = read_all(child.stderr.take());
-    let Some(status) = wait_group(&mut child, time_limit)? else {
+    let Some(status) = wait_group(&mut child, time_limit, stop)? else {
+        if stop.load(Ordering::Relaxed) {
+            bail!("Generate was stopped.");
+        }
         bail!(
             "The commit message command did not finish within {} s.",
             time_limit.as_secs()
@@ -272,7 +288,16 @@ mod tests {
         let diff = "+line\n".repeat(200_000);
         let files = [p("a.txt"), p("b.txt")];
         let env = LoginEnvironment::default();
-        let out = generate(&command(&s), &env, &root, &files, &diff, TIME_LIMIT).unwrap();
+        let out = generate(
+            &command(&s),
+            &env,
+            &root,
+            &files,
+            &diff,
+            TIME_LIMIT,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(out, "Lines: 200000\n\nIn repo: a.txt\nb.txt");
     }
 
@@ -282,9 +307,17 @@ mod tests {
         let run = |name: &str, body: &str| {
             let s = script(dir.path(), name, body);
             let env = LoginEnvironment::default();
-            generate(&command(&s), &env, &root, &[p("a.txt")], "diff", TIME_LIMIT)
-                .unwrap_err()
-                .to_string()
+            generate(
+                &command(&s),
+                &env,
+                &root,
+                &[p("a.txt")],
+                "diff",
+                TIME_LIMIT,
+                &AtomicBool::new(false),
+            )
+            .unwrap_err()
+            .to_string()
         };
         let e = run("fail.sh", "echo 'no key' >&2; exit 3");
         assert!(e.contains("no key"), "{e}");
@@ -304,11 +337,55 @@ mod tests {
         let env = LoginEnvironment::default();
         // A new script takes up to about 0.4 s to start on macOS.
         let limit = Duration::from_secs(2);
-        let e = generate(&command(&s), &env, &root, &[p("a.txt")], "diff", limit)
-            .unwrap_err()
-            .to_string();
+        let e = generate(
+            &command(&s),
+            &env,
+            &root,
+            &[p("a.txt")],
+            "diff",
+            limit,
+            &AtomicBool::new(false),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(e.contains("did not finish"), "{e}");
         assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(gone(read_pid(&pid_file)), "the sleep child still runs");
+    }
+
+    #[test]
+    fn a_dropped_stop_guard_stops_the_command_and_its_group() {
+        let (dir, root) = repo();
+        let pid_file = dir.path().join("child.pid");
+        let body = format!("sleep 8 & echo $! > '{}'; wait", pid_file.display());
+        let s = script(dir.path(), "slow.sh", &body);
+        let stop = Arc::new(AtomicBool::new(false));
+        let guard = StopOnDrop(stop.clone());
+        let run = std::thread::spawn(move || {
+            let env = LoginEnvironment::default();
+            generate(
+                &command(&s),
+                &env,
+                &root,
+                &[p("a.txt")],
+                "diff",
+                TIME_LIMIT,
+                &stop,
+            )
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !pid_file.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let start = Instant::now();
+        drop(guard);
+        let e = run.join().unwrap().unwrap_err().to_string();
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(e.contains("stopped"), "{e}");
         assert!(gone(read_pid(&pid_file)), "the sleep child still runs");
     }
 
@@ -320,7 +397,16 @@ mod tests {
         let s = script(dir.path(), "leaves.sh", &body);
         let start = Instant::now();
         let env = LoginEnvironment::default();
-        let out = generate(&command(&s), &env, &root, &[p("a.txt")], "diff", TIME_LIMIT).unwrap();
+        let out = generate(
+            &command(&s),
+            &env,
+            &root,
+            &[p("a.txt")],
+            "diff",
+            TIME_LIMIT,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         assert_eq!(out, "msg");
         assert!(
             start.elapsed() < Duration::from_secs(5),
@@ -362,6 +448,7 @@ printf 'Fix the thing
                 &[p("a.txt")],
                 "diff",
                 TIME_LIMIT,
+                &AtomicBool::new(false),
             )
         };
         assert_eq!(run(&env).unwrap(), "Fix the thing\n\n- detail");

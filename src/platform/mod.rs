@@ -7,6 +7,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -72,7 +73,7 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
         }
     };
     let out = read_all(child.stdout.take());
-    match wait_group(&mut child, timeout) {
+    match wait_group(&mut child, timeout, &AtomicBool::new(false)) {
         Ok(Some(_)) => LoginEnvironment {
             vars: parse_env0(&out.bytes(Duration::from_millis(500))),
             error: None,
@@ -88,24 +89,29 @@ pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnviro
     }
 }
 
-/// Waits up to `limit` for `child`, the leader of its own process group, to end. It is watched
-/// without reaping it, so the group id stays its own until the group is stopped. Then stops what
-/// is left of the group and reaps `child`. `None`: the time ran out.
-pub fn wait_group(child: &mut Child, limit: Duration) -> std::io::Result<Option<ExitStatus>> {
+/// Waits up to `limit` for `child`, the leader of its own process group, to end, or until `stop`
+/// is set. It is watched without reaping it, so the group id stays its own until the group is
+/// stopped. Then stops what is left of the group and reaps `child`. `None`: the time ran out or
+/// `stop` was set.
+pub fn wait_group(
+    child: &mut Child,
+    limit: Duration,
+    stop: &AtomicBool,
+) -> std::io::Result<Option<ExitStatus>> {
     let pid = child.id() as i32;
     let deadline = Instant::now() + limit;
-    let mut timed_out = false;
+    let mut cut_short = false;
     while peek_exit(pid).is_none() {
-        if Instant::now() >= deadline {
-            timed_out = true;
+        if Instant::now() >= deadline || stop.load(Ordering::Relaxed) {
+            cut_short = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    // On a time-out the whole group; otherwise helpers that outlive the command.
+    // When cut short the whole group; otherwise helpers that outlive the command.
     unsafe { libc::killpg(pid, libc::SIGKILL) };
     let status = child.wait()?;
-    Ok((!timed_out).then_some(status))
+    Ok((!cut_short).then_some(status))
 }
 
 /// A pipe read in its own thread, so a process that keeps it open cannot block RAD.

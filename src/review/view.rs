@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ElementExt as _, SelectableText};
@@ -2941,9 +2942,6 @@ impl ReviewView {
         )
     }
 
-    /// Runs the `commit_message` command for the checked files of the shown worktree, in the
-    /// background. Its text goes into that worktree's message box, also when another worktree is
-    /// shown by then.
     /// Puts the whole message of the last commit in the message box. It replaces the text and
     /// keeps undo, as Generate does.
     fn use_last_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2979,6 +2977,9 @@ impl ReviewView {
         .detach();
     }
 
+    /// Runs the `commit_message` command for the checked files of the shown worktree, in the
+    /// background. Its text goes into that worktree's message box, also when another worktree is
+    /// shown by then. A Commit of that worktree stops it.
     fn generate_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.generating.is_some() {
             return;
@@ -2997,15 +2998,20 @@ impl ReviewView {
         self.generating = Some(root.clone());
         let name = self.worktree_name(&root);
         cx.notify();
+        let stop = Arc::new(AtomicBool::new(false));
         self._generate_task = Some(cx.spawn_in(
             window,
             async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
                 let r = root.clone();
+                let flag = stop.clone();
+                // When this task is dropped, the guard stops the command.
+                let _stop = message::StopOnDrop(stop);
                 let result = cx
                     .background_spawn(async move {
                         let env = env.unwrap_or_default();
                         let diff = message::checked_diff(&r, &paths, message::DIFF_LIMIT)?;
-                        message::generate(&command, &env, &r, &paths, &diff, message::TIME_LIMIT)
+                        let limit = message::TIME_LIMIT;
+                        message::generate(&command, &env, &r, &paths, &diff, limit, &flag)
                     })
                     .await;
                 let _ = this.update_in(cx, |this, window, cx| {
@@ -3030,8 +3036,8 @@ impl ReviewView {
         ));
     }
 
-    /// Stage or Commit of the checked files of the shown worktree, in the background. The result
-    /// and the refresh go to that worktree, also when another one is shown by then.
+    /// Stage or Commit of the checked files of the shown worktree, in the background. Its note
+    /// names that worktree, and the refresh goes to it, also when another one is shown by then.
     fn write(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.writing.is_some() {
             return;
@@ -3077,7 +3083,8 @@ impl ReviewView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.writing = None;
                     if commit && result.is_ok() {
-                        // A message being generated would describe the commit just made.
+                        // A message being generated would describe the commit just made. Dropping
+                        // its task also stops its command.
                         if this.generating.as_ref() == Some(&root) {
                             this.generating = None;
                             this._generate_task = None;
