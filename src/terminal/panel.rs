@@ -270,14 +270,6 @@ const TERMINATE_ONE: &str = "The running process and its children in this sessio
 const TERMINATE_TWO: &str = "The running processes and their children in these sessions will \
                              be stopped. Their output will be lost.";
 
-/// The error to show under `project`'s tabs.
-fn project_error(error: &Option<(ProjectId, String)>, project: ProjectId) -> Option<&str> {
-    error
-        .as_ref()
-        .filter(|(p, _)| *p == project)
-        .map(|(_, e)| e.as_str())
-}
-
 /// The tab after (`forward`) or before `current` in `row`, going round at its ends (⇧⌘[ ⇧⌘]).
 fn neighbor_tab(row: &[Tab], current: Tab, forward: bool) -> Option<Tab> {
     let current = row.iter().position(|t| *t == current);
@@ -376,8 +368,6 @@ pub struct TerminalPanel {
     /// The shown tab that the row scrolled to last.
     scrolled_to: Option<((ProjectId, Tab), Pixels)>,
     shown: bool,
-    /// The last failed start, with its project. It shows under that project's tabs only.
-    error: Option<(ProjectId, String)>,
     next_id: u64,
     focus: FocusHandle,
     /// The Claude and Codex folders that are open, while RAD runs, with how many sessions each
@@ -470,7 +460,6 @@ impl TerminalPanel {
             tab_scroll: ScrollHandle::new(),
             scrolled_to: None,
             shown: false,
-            error: None,
             next_id: 1,
             focus: cx.focus_handle(),
             open_folders: HashMap::new(),
@@ -769,13 +758,9 @@ impl TerminalPanel {
                     direction,
                     second_focused: true,
                 });
-                self.error = None;
                 self.tab_changed(window, cx);
             }
-            Err(e) => {
-                self.error = Some((project, e));
-                cx.notify();
-            }
+            Err(e) => window.push_notification(Notification::error(e), cx),
         }
     }
 
@@ -819,13 +804,9 @@ impl TerminalPanel {
                 let id = session.id;
                 self.sessions.push(session);
                 self.tabs.entry(project).or_default().started(id, from_page);
-                self.error = None;
                 self.tab_changed(window, cx);
             }
-            Err(e) => {
-                self.error = Some((project, e));
-                cx.notify();
-            }
+            Err(e) => window.push_notification(Notification::error(e), cx),
         }
     }
 
@@ -946,13 +927,9 @@ impl TerminalPanel {
                 split_restarted(&mut self.splits, id, new_id);
                 let tab = tab_session(&self.splits, new_id);
                 self.tabs.entry(project).or_default().started(tab, false);
-                self.error = None;
                 self.tab_changed(window, cx);
             }
-            Err(e) => {
-                self.error = Some((project, e));
-                cx.notify();
-            }
+            Err(e) => window.push_notification(Notification::error(e), cx),
         }
     }
 
@@ -1116,7 +1093,6 @@ impl TerminalPanel {
             self.remove_session(id, cx);
         }
         self.tabs.remove(&project);
-        self.error.take_if(|(p, _)| *p == project);
     }
 
     pub fn terminate_all(&mut self, cx: &mut Context<Self>) {
@@ -1606,25 +1582,6 @@ impl TerminalPanel {
                 .child(half(second)),
         }
     }
-
-    /// The red line with the last start's error.
-    fn render_error(&self, error: String, cx: &Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .px_3()
-            .py_2()
-            .bg(cx.theme().danger.opacity(0.12))
-            .child(Icon::new(IconName::CircleAlert).small())
-            .child(Label::new(error).text_sm().flex_1())
-            .child(
-                ui::line_button("dismiss-error")
-                    .label("Dismiss")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.error = None;
-                        cx.notify();
-                    })),
-            )
-    }
 }
 
 /// What a session started with, on one line: the command that RAD runs in the login shell
@@ -1682,8 +1639,6 @@ impl Render for TerminalPanel {
                 {
                     self.tab_scroll.scroll_to_item(ix);
                 }
-                let error = project_error(&self.error, project)
-                    .map(|e| self.render_error(e.to_string(), cx));
                 let session = match shown {
                     Tab::Session(id) => self.sessions.iter().find(|s| s.id == id),
                     Tab::New => None,
@@ -1708,7 +1663,6 @@ impl Render for TerminalPanel {
                     .size_full()
                     .child(self.render_top_row(project, shown, cx))
                     .child(self.render_tabs(project, &row, shown, dark, cx))
-                    .children(error)
                     .child(div().flex_1().min_h_0().child(main))
             }
             None => v_flex().size_full().child(
@@ -1825,8 +1779,8 @@ mod tests {
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
         drop_target, half_focused, is_second, move_target, moved_sessions, neighbor_tab,
-        not_found_note, project_error, rename_target, row, split_closed, split_restarted,
-        split_target, tab_session, terminate_question,
+        not_found_note, rename_target, row, split_closed, split_restarted, split_target,
+        tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
@@ -2083,18 +2037,6 @@ mod tests {
             clicked_path(&outside.display().to_string(), &folder),
             Some((outside, None))
         );
-    }
-
-    #[test]
-    fn an_error_shows_only_under_its_projects_tabs() {
-        let (a, b) = (ProjectId::new(), ProjectId::new());
-        let error = Some((a, "Cannot start a terminal: ~/a is missing.".to_string()));
-        assert_eq!(
-            project_error(&error, a),
-            Some("Cannot start a terminal: ~/a is missing.")
-        );
-        assert_eq!(project_error(&error, b), None);
-        assert_eq!(project_error(&None, a), None);
     }
 
     fn s(n: u64) -> TerminalSessionId {

@@ -1723,7 +1723,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The final review found that a drop on the dragged tab itself showed nothing. A press that moves more than 2 px starts a drag, so a click that moved a little inside the tab no longer showed it, and a drag that started on × left the focus on ×. The design said that such a drop changes nothing; it now keeps the order and shows the tab, as a click does. The tests `a_drop_on_the_dragged_tab_itself_shows_it_as_a_click_does` and `a_drop_on_the_dragged_session_tab_itself_shows_it_as_a_click_does` failed first.
 - Design and plan: `docs/superpowers/specs/2026-12-10-tab-reordering-design.md` and `docs/superpowers/plans/2026-12-10-tab-reordering.md`.
 
+## Results as popups (2026-12-11)
+
+- The owner asked that the result of Commit, "Committed N files (…).", show as a popup like the results of the other actions, with the green check or the red cross. The owner also asked which other inline messages should be popups.
+- Stage and Commit that work show a note with a green check that names the worktree, as Pull and Push do. Stage, Commit, Generate and Use the last commit's message that fail open the dialog of a failed Git action: a red cross before the title, and the whole output, scrolled to its end. A popup closes by itself after a few seconds, which is too soon for a hook's output. Nothing shows under the Stage and Commit buttons any more, so the result no longer waits there for the worktree to show again.
+- A Terminal session that cannot start shows a note with a red cross, in place of the red line with Dismiss under the project's tabs.
+- The other inline messages stay, because they show a state that lasts: the save error inside Language Settings and Agent Settings, "No results." in the references panel, "Could not load the diff", the commit details that could not be read, the branch list while it loads, the missing project folder and the language server's state.
+- Tests: `a_finished_action_names_its_worktree`, and `every_popup_shows_a_green_check_or_a_red_cross` checks the new notes. The tests of the cut texts (`first_lines`, `last_lines`) and of the Terminal's error line went with the code. Manual check #246 is not run yet; older checks #69, #70, #71, #73 and #202 have outdated-text notes.
+- Design and plan: `docs/superpowers/specs/2026-12-11-result-popups-design.md` and `docs/superpowers/plans/2026-12-11-result-popups.md`.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), and ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), and the results as popups (#246).
 2. Optional: IME support in the terminal component (upstream).

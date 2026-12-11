@@ -562,16 +562,6 @@ fn two_commits(category: Category) -> bool {
     matches!(category, Category::BranchCommits | Category::Commit)
 }
 
-/// The first `n` lines of a Git message, then "…" when there are more.
-fn first_lines(text: &str, n: usize) -> String {
-    let mut lines = text.lines();
-    let mut out = lines.by_ref().take(n).collect::<Vec<_>>().join("\n");
-    if lines.next().is_some() {
-        out.push_str("\n…");
-    }
-    out
-}
-
 /// The lines of a commit message that the commit details show while it is collapsed.
 const MESSAGE_LINES: usize = 6;
 
@@ -590,17 +580,50 @@ fn message_view(message: &str, expanded: bool) -> (String, Option<String>) {
     (first.join("\n"), Some(format!("Show {hidden} more lines")))
 }
 
-/// "…" when there are more, then the last `n` lines of a message. A command that fails, such as
-/// Codex, prints its error at the end.
-fn last_lines(text: &str, n: usize) -> String {
-    let lines = text.lines().collect::<Vec<_>>();
-    let start = lines.len().saturating_sub(n);
-    let tail = lines[start..].join("\n");
-    if start > 0 {
-        format!("…\n{tail}")
-    } else {
-        tail
-    }
+/// What the failure dialog of Use the last commit's message calls the action.
+const LAST_MESSAGE: &str = "Reading the last commit's message";
+
+/// The text of the popup of an action that worked, with the name of its worktree first.
+fn done_note(name: &str, text: &str) -> String {
+    format!("{name}: {text}")
+}
+
+/// The title of the failure dialog of `what` in the worktree `name`.
+fn failure_title(what: &str, name: &str) -> String {
+    format!("{what} failed in {name}")
+}
+
+/// The dialog of an action that failed: a red cross before the title, and the whole output of
+/// Git or of the command. The last lines say what failed, so a long output opens at its end.
+fn show_failure(title: String, text: String, window: &mut Window, cx: &mut App) {
+    let title = SharedString::from(title);
+    let scroll = ScrollHandle::new();
+    scroll.scroll_to_bottom();
+    window.open_alert_dialog(cx, move |alert, window, cx| {
+        // At most half the window high, so only this text scrolls, not the dialog's body around
+        // it.
+        let max_h = window.viewport_size().height / 2.;
+        alert
+            .icon(Icon::new(IconName::CircleX).text_color(cx.theme().danger))
+            .title(title.clone())
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("failure-output")
+                            .max_h(max_h)
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .child(
+                                Label::new(text.clone())
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground),
+                            ),
+                    )
+                    .vertical_scrollbar(&scroll),
+            )
+    });
 }
 
 fn files(n: usize) -> String {
@@ -1127,10 +1150,6 @@ pub struct ReviewView {
     messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
     /// The worktree that Stage or Commit runs on, and the button text meanwhile.
     writing: Option<(PathBuf, &'static str)>,
-    /// The last Stage or Commit result per worktree.
-    results: HashMap<PathBuf, Result<String, String>>,
-    /// The scroll position of the shown result: a Generate error shows its end.
-    result_scroll: ScrollHandle,
     /// The list, and the rest of the view.
     panels: FittedLayout,
     /// The diff and the Tree, above the bottom bar.
@@ -1239,8 +1258,6 @@ impl ReviewView {
             collapsed: HashSet::new(),
             messages: HashMap::new(),
             writing: None,
-            results: HashMap::new(),
-            result_scroll: ScrollHandle::new(),
             panels: FittedLayout::default(),
             tree_panels: FittedLayout::default(),
             _preview_task: None,
@@ -2157,8 +2174,18 @@ impl ReviewView {
         self.set_mode(ReviewMode::BranchCommits, cx);
     }
 
+    /// The name that the popup and the failure dialog of an action on `root` give. It is read
+    /// when the action starts, because another project may be selected when it ends.
+    fn worktree_name(&self, root: &Path) -> String {
+        self.worktrees
+            .iter()
+            .find(|w| w.info.root == root)
+            .map(|w| w.info.name())
+            .unwrap_or_default()
+    }
+
     /// Runs `action` on the selected project's worktree in the background, then reads Git again.
-    /// Success shows a note with a green check; an error shows a popup with a red cross.
+    /// Success shows a popup with a green check; an error opens the failure dialog.
     fn run_remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.shown_worktree(cx) else {
             return;
@@ -2167,13 +2194,7 @@ impl ReviewView {
             return;
         }
         self.remote_action = Some((action.clone(), root.clone()));
-        // Another project may be selected when it ends: the note and the popup name the folder.
-        let name = self
-            .worktrees
-            .iter()
-            .find(|w| w.info.root == root)
-            .map(|w| w.info.name())
-            .unwrap_or_default();
+        let name = self.worktree_name(&root);
         // Update rebases onto Review's base: the one chosen for this worktree, else the default.
         let base = self
             .session
@@ -2206,47 +2227,14 @@ impl ReviewView {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.remote_action = None;
                     match result {
-                        Ok(text) => window.push_notification(
-                            Notification::success(format!("{name}: {text}")),
+                        Ok(text) => window
+                            .push_notification(Notification::success(done_note(&name, &text)), cx),
+                        Err(e) => show_failure(
+                            failure_title(action.label(), &name),
+                            format!("{e:#}"),
+                            window,
                             cx,
                         ),
-                        Err(e) => {
-                            let title = format!("{} failed in {name}", action.label());
-                            let (title, text) = (SharedString::from(title), format!("{e:#}"));
-                            // Git's last lines say what failed, so a long hook output opens at
-                            // its end.
-                            let scroll = ScrollHandle::new();
-                            scroll.scroll_to_bottom();
-                            window.open_alert_dialog(cx, move |alert, window, cx| {
-                                // At most half the window high, so only this text scrolls, not
-                                // the dialog's body around it.
-                                let max_h = window.viewport_size().height / 2.;
-                                alert
-                                    .icon(
-                                        Icon::new(IconName::CircleX).text_color(cx.theme().danger),
-                                    )
-                                    .title(title.clone())
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .child(
-                                                div()
-                                                    .id("remote-failure")
-                                                    .max_h(max_h)
-                                                    .overflow_y_scroll()
-                                                    .track_scroll(&scroll)
-                                                    .child(
-                                                        Label::new(text.clone())
-                                                            .text_sm()
-                                                            .text_color(
-                                                                cx.theme().muted_foreground,
-                                                            ),
-                                                    ),
-                                            )
-                                            .vertical_scrollbar(&scroll),
-                                    )
-                            });
-                        }
                     }
                     this.refresh_all(cx);
                     cx.notify();
@@ -2873,10 +2861,6 @@ impl ReviewView {
             .filter(|(r, _)| *r == root)
             .map(|(_, label)| *label);
         let theme = cx.theme();
-        let result = self.results.get(&root).map(|r| match r {
-            Ok(text) => Label::new(text.clone()).text_color(theme.muted_foreground),
-            Err(text) => Label::new(text.clone()).text_color(theme.danger),
-        });
         let label = |name: &'static str, running: &'static str| {
             if busy_here == Some(running) {
                 running
@@ -2953,18 +2937,6 @@ impl ReviewView {
                                 ),
                         ),
                 )
-                // Under the buttons and limited in height, so a long hook output cannot push them
-                // away.
-                .when_some(result, |v, l| {
-                    v.child(
-                        div()
-                            .id("write-result")
-                            .max_h(px(64.))
-                            .overflow_y_scroll()
-                            .track_scroll(&self.result_scroll)
-                            .child(l.text_xs()),
-                    )
-                })
                 .into_any_element(),
         )
     }
@@ -2978,7 +2950,7 @@ impl ReviewView {
         let Some(root) = self.shown_worktree(cx) else {
             return;
         };
-        self.results.remove(&root);
+        let name = self.worktree_name(&root);
         cx.spawn_in(
             window,
             async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
@@ -2993,10 +2965,12 @@ impl ReviewView {
                                 m.update(cx, |m, cx| m.replace_all(text, window, cx));
                             }
                         }
-                        Err(e) => {
-                            let text = last_lines(&format!("{e:#}"), 8);
-                            this.results.insert(root, Err(text));
-                        }
+                        Err(e) => show_failure(
+                            failure_title(LAST_MESSAGE, &name),
+                            format!("{e:#}"),
+                            window,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 });
@@ -3021,7 +2995,7 @@ impl ReviewView {
             return;
         }
         self.generating = Some(root.clone());
-        self.results.remove(&root);
+        let name = self.worktree_name(&root);
         cx.notify();
         self._generate_task = Some(cx.spawn_in(
             window,
@@ -3043,11 +3017,12 @@ impl ReviewView {
                                 m.update(cx, |m, cx| m.replace_all(text, window, cx));
                             }
                         }
-                        Err(e) => {
-                            let text = last_lines(&format!("{e:#}"), 8);
-                            this.results.insert(root.clone(), Err(text));
-                            this.result_scroll.scroll_to_bottom();
-                        }
+                        Err(e) => show_failure(
+                            failure_title("Generate", &name),
+                            format!("{e:#}"),
+                            window,
+                            cx,
+                        ),
                     }
                     cx.notify();
                 });
@@ -3076,7 +3051,7 @@ impl ReviewView {
             "Staging…"
         };
         self.writing = Some((root.clone(), running));
-        self.results.remove(&root);
+        let name = self.worktree_name(&root);
         cx.notify();
         self._write_task = Some(cx.spawn_in(
             window,
@@ -3111,11 +3086,16 @@ impl ReviewView {
                             m.update(cx, |m, cx| m.set_value("", window, cx));
                         }
                     }
-                    this.results.insert(
-                        root.clone(),
-                        result.map_err(|e| first_lines(&format!("{e:#}"), 8)),
-                    );
-                    this.result_scroll.set_offset(Point::default());
+                    match result {
+                        Ok(text) => window
+                            .push_notification(Notification::success(done_note(&name, &text)), cx),
+                        Err(e) => show_failure(
+                            failure_title(if commit { "Commit" } else { "Stage" }, &name),
+                            format!("{e:#}"),
+                            window,
+                            cx,
+                        ),
+                    }
                     this.refresh(&root, cx);
                     cx.notify();
                 });
@@ -4854,13 +4834,16 @@ mod tests {
     }
 
     #[test]
-    fn long_git_messages_are_cut_to_a_few_lines() {
-        let long: String = (1..=30).map(|i| format!("line {i}\n")).collect();
-        let short = first_lines(&long, 8);
-        assert_eq!(short.lines().count(), 9, "{short}");
-        assert!(short.starts_with("line 1\n"), "{short}");
-        assert!(short.ends_with("line 8\n…"), "{short}");
-        assert_eq!(first_lines("one\ntwo", 8), "one\ntwo");
+    fn a_finished_action_names_its_worktree() {
+        assert_eq!(
+            done_note("rad", "Committed 3 files (abc1234)."),
+            "rad: Committed 3 files (abc1234)."
+        );
+        assert_eq!(failure_title("Commit", "rad"), "Commit failed in rad");
+        assert_eq!(
+            failure_title(LAST_MESSAGE, "rad"),
+            "Reading the last commit's message failed in rad"
+        );
     }
 
     #[test]
@@ -4880,17 +4863,6 @@ mod tests {
             .map(|i| format!("line {i}\n"))
             .collect();
         assert_eq!(message_view(&seven, false), (seven.clone(), None));
-    }
-
-    #[test]
-    fn a_long_generate_error_keeps_its_last_lines() {
-        // Codex prints a banner first; the error is at the end.
-        let long: String = (1..=30).map(|i| format!("line {i}\n")).collect();
-        let short = last_lines(&long, 8);
-        assert_eq!(short.lines().count(), 9, "{short}");
-        assert!(short.starts_with("…\nline 23\n"), "{short}");
-        assert!(short.ends_with("line 30"), "{short}");
-        assert_eq!(last_lines("one\ntwo", 8), "one\ntwo");
     }
 
     #[test]
