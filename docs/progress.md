@@ -1770,6 +1770,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Edit → Trim Trailing Spaces on Save (`ToggleTrimEditedLines`) is a checked item of `edit_menu`. A click writes `trim_edited_lines` with `config::update_trim_edited_lines` and calls `use_trim_edited_lines`, which sets the global and builds the menus again. `reload_config` calls it when a hand edit changed the value.
 - Tests: `saving_the_trim_setting_keeps_the_rest_of_the_file`, `the_edit_menu_has_replace_after_find_and_the_trim_option_last` and `the_trim_option_is_checked_only_while_it_is_on` failed first. Manual checks #252 and #253 are not run yet.
 
+## New app icon (2026-12-14)
+
+- The owner's new artwork, "Tangerine Tri-Loop" (an orange mark of three loops on a cream rounded square), replaces the RAD letters. The downloaded PNG had a flat grey background and no see-through margin, so the grey around the square was cut away by its color, with a soft edge (a one-off step). The result is `assets/rad-icon.png`.
+- `scripts/make-icon.swift` and `iconutil` built `assets/AppIcon.icns` from it; the script did not change. `assets/icons/app-icon.png` (192 px, the About dialog), `site/icon.png` (512 px) and `site/favicon.png` (64 px) are copies of it.
+- The site's pink, orange and teal, the colors of the old icon's letters, became one accent: the icon's tangerine, `#e1601f`, and `#e67841` in dark mode. It colors the tagline, the warning row, the selected view tab, the ✓ marks of the install section and the feature cards.
+- The icon's cream square nearly matches the light page's cream background, so the site's hero icon has a thin edge and a soft shadow (two `drop-shadow` filters). In dark mode the shadow does not show, and the square stands out by itself.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), the trim of edited lines on save (#250, #251), and Replace in File and the trim option in the Edit menu (#252, #253).

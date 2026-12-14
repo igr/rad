@@ -15,9 +15,7 @@
   --line: #eadfd3;
   --code-bg: #1f1d1b;
   --code-text: #f3ede7;
-  --pink: #e5336e;
-  --orange: #e97d1c;
-  --teal: #0f9f92;
+  --accent: #e1601f;
   --shadow: 0 18px 50px rgba(60, 40, 20, 0.16);
   color-scheme: light;
 }
@@ -30,9 +28,7 @@
     --line: #2f3034;
     --code-bg: #0f1011;
     --code-text: #ece7e2;
-    --pink: #f0558a;
-    --orange: #f59a45;
-    --teal: #2cc7b8;
+    --accent: #e67841;
     --shadow: 0 18px 50px rgba(0, 0, 0, 0.5);
     color-scheme: dark;
   }
@@ -58,11 +54,11 @@ nav .links a { color: var(--muted); text-decoration: none; }
 nav .links a:hover { color: var(--text); }
 
 .hero { text-align: center; padding: 56px 0 40px; }
-.hero img.icon { display: block; width: 148px; height: 148px; margin: 0 auto 20px; }
-.tagline { font-size: 26px; font-weight: 600; margin: 0 0 18px; }
-.tagline .r { color: var(--pink); }
-.tagline .a { color: var(--orange); }
-.tagline .d { color: var(--teal); }
+.hero img.icon {
+  display: block; width: 148px; height: 148px; margin: 0 auto 20px;
+  filter: drop-shadow(0 1px 2px rgba(60, 40, 20, 0.2)) drop-shadow(0 8px 20px rgba(60, 40, 20, 0.14));
+}
+.tagline { font-size: 26px; font-weight: 600; margin: 0 0 18px; color: var(--accent); }
 .tagline .dot { color: var(--muted); font-weight: 400; }
 .lead { max-width: 680px; margin: 0 auto 30px; color: var(--muted); font-size: 19px; }
 .buttons { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
@@ -75,11 +71,11 @@ nav .links a:hover { color: var(--text); }
 .button:hover { filter: brightness(1.08); }
 .warning {
   width: fit-content; margin: 22px auto 0; padding: 8px 16px; border-radius: 10px;
-  background: color-mix(in srgb, var(--orange) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--orange) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
   font-size: 15px; font-weight: 600;
 }
-.warning .sign { color: var(--orange); }
+.warning .sign { color: var(--accent); }
 
 section { padding: 48px 0; }
 h2 { font-size: 34px; letter-spacing: -0.01em; margin: 0 0 10px; text-align: center; }
@@ -91,10 +87,7 @@ h2 { font-size: 34px; letter-spacing: -0.01em; margin: 0 0 10px; text-align: cen
   padding: 8px 18px; border-radius: 999px; border: 1px solid var(--line);
   background: var(--panel); color: var(--muted);
 }
-.tab[aria-selected="true"] { color: #fff; border-color: transparent; }
-.tab[data-view="browse"][aria-selected="true"] { background: var(--pink); }
-.tab[data-view="review"][aria-selected="true"] { background: var(--orange); }
-.tab[data-view="terminal"][aria-selected="true"] { background: var(--teal); }
+.tab[aria-selected="true"] { color: #fff; border-color: transparent; background: var(--accent); }
 figure { margin: 0 0 34px; }
 figure img {
   display: block; width: 100%; height: auto;
@@ -121,7 +114,7 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
   background: #2b2826; color: var(--code-text);
 }
 .facts { display: flex; gap: 10px 22px; flex-wrap: wrap; justify-content: center; margin: 18px 0 6px; color: var(--muted); font-size: 15px; }
-.facts span::before { content: "✓ "; color: var(--teal); font-weight: 700; }
+.facts span::before { content: "✓ "; color: var(--accent); font-weight: 700; }
 .install p { text-align: center; margin: 14px 0 0; color: var(--muted); font-size: 15px; }
 .install p code { font: 14px ui-monospace, "SF Mono", Menlo, monospace; }
 
@@ -135,9 +128,6 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
 .card .what { color: var(--accent); font-weight: 600; margin: 0; font-size: 15px; }
 .card ul { margin: 0; padding-left: 18px; }
 .card li { margin: 0 0 8px; }
-.card.browse { --accent: var(--pink); }
-.card.review { --accent: var(--orange); }
-.card.terminal { --accent: var(--teal); }
 .more { margin: 30px 0 0; text-align: center; color: var(--muted); }
 kbd {
   font: 13px ui-monospace, "SF Mono", Menlo, monospace;
@@ -176,7 +166,7 @@ footer a { color: var(--text); }
 
   <header class="hero">
     <img class="icon" src="icon.png" alt="RAD app icon">
-    <h1 class="tagline"><span class="r">Read</span> <span class="dot">·</span> <span class="a">Ask</span> <span class="dot">·</span> <span class="d">Decide</span></h1>
+    <h1 class="tagline">Read <span class="dot">·</span> Ask <span class="dot">·</span> Decide</h1>
     <p class="lead">A native macOS app for coding with AI agents on your own projects: browse the code, run Claude, Codex, OpenCode or Antigravity in real terminals, and review every change before you commit it.</p>
     <div class="buttons">
       <a class="button primary" href="#install">Install with Homebrew</a>
