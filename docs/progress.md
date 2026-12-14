@@ -1762,7 +1762,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `"trim_edited_lines": true` in `config.json` (the global `TrimEditedLines`).
 - Tests: `only_new_and_changed_lines_lose_their_end_spaces`, `the_line_of_keep_is_not_cut`, `crlf_line_ends_and_text_before_the_spaces_stay`, `markdown_keeps_two_or_more_spaces_after_text`, `diff_files_are_not_cut`, `offsets_move_back_by_the_cut_bytes_before_them`, `trim_edited_lines_is_on_unless_the_file_says_false` and `the_file_holds_the_text_until_another_program_changes_it` failed first. Manual checks #250 and #251 are not run yet.
 
+## Replace in File and the trim option in the Edit menu (2026-12-14)
+
+- The owner asked for Replace in a file and for a menu option for the trim of edited lines. Design: `docs/superpowers/specs/2026-12-14-replace-and-trim-toggle-design.md`; plan: `docs/superpowers/plans/2026-12-14-replace-and-trim-toggle.md`.
+- Replace in File (⌥⌘F, `ReplaceInFile`) uses the editor engine's own Replace row, through `open_search(true)`. The engine binds ⌘⇧F to it, but RAD binds ⌘⇧F to Find in Project. Find and Replace share `BrowseView::open_find_bar`. A tab in view mode goes to edit mode first (`toggle_edit`). The editor takes edit mode's `readonly(false)` only when it renders next, and the engine opens the Replace row only in a writable editor, so `open_find_bar` makes the editor writable first.
+- A replace from the find bar changes the text while the editor does not have the focus, so no Blur saves it. The editor's Change event now saves the tab at once when the editor does not have the focus. The final review found this; it has no unit test, and #252 checks the file on disk.
+- Edit → Trim Trailing Spaces on Save (`ToggleTrimEditedLines`) is a checked item of `edit_menu`. A click writes `trim_edited_lines` with `config::update_trim_edited_lines` and calls `use_trim_edited_lines`, which sets the global and builds the menus again. `reload_config` calls it when a hand edit changed the value.
+- Tests: `saving_the_trim_setting_keeps_the_rest_of_the_file`, `the_edit_menu_has_replace_after_find_and_the_trim_option_last` and `the_trim_option_is_checked_only_while_it_is_on` failed first. Manual checks #252 and #253 are not run yet.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), and the trim of edited lines on save (#250, #251).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, the side icons on snapshot tabs (#244), ⌥⇧⌘[ ⌥⇧⌘] pressed as keys and a double click on a tab when reordering tabs (#245), the trim of edited lines on save (#250, #251), and Replace in File and the trim option in the Edit menu (#252, #253).
 2. Optional: IME support in the terminal component (upstream).

@@ -45,6 +45,7 @@ actions!(
         QuickOpen,
         LocateInTree,
         FindInFile,
+        ReplaceInFile,
         FindNext,
         FindPrevious,
         FindInProject,
@@ -80,6 +81,7 @@ actions!(
         ToggleBuildFolders,
         ToggleHiddenFiles,
         ToggleCompactFolders,
+        ToggleTrimEditedLines,
         ToggleTree,
         ToggleProjects,
         SelectProject,
@@ -255,6 +257,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Browse-only shortcuts, so they never take keys from a focused terminal.
         KeyBinding::new("cmd-k", QuickOpen, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-f", FindInFile, Some(BROWSE_CONTEXT)),
+        KeyBinding::new("alt-cmd-f", ReplaceInFile, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-g", FindNext, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-g", FindPrevious, Some(BROWSE_CONTEXT)),
         KeyBinding::new("cmd-shift-f", FindInProject, Some(BROWSE_CONTEXT)),
@@ -344,6 +347,25 @@ pub fn use_tree_options(options: crate::config::TreeOptions, cx: &mut App) {
     set_menus(cx);
 }
 
+/// Turns the trim of edited lines on save on or off in every window and in the check mark of
+/// Edit → Trim Trailing Spaces on Save.
+pub fn use_trim_edited_lines(on: bool, cx: &mut App) {
+    cx.set_global(crate::config::TrimEditedLines(on));
+    set_menus(cx);
+}
+
+/// Edit → Trim Trailing Spaces on Save: saves `on` in `config.json` and uses it. When the file
+/// cannot be saved, `window` says so; the setting applies anyway.
+pub fn save_trim_edited_lines(dir: &std::path::Path, on: bool, window: &mut Window, cx: &mut App) {
+    if let Err(e) = crate::config::update_trim_edited_lines(dir, on) {
+        window.push_notification(
+            Notification::error(format!("Could not save the trim setting: {e}")),
+            cx,
+        );
+    }
+    use_trim_edited_lines(on, cx);
+}
+
 /// Browse's Show popup and the View menu: save the file tree options in `config.json`
 /// and uses them. When the file cannot be saved, `window` says so; the options apply anyway.
 pub fn save_tree_options(
@@ -394,23 +416,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Close Window", CloseWindow),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
-            MenuItem::action("Copy Path", CopyReference),
-            MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
-            MenuItem::os_action(
-                "Select All",
-                gpui_kit::component::input::SelectAll,
-                OsAction::SelectAll,
-            ),
-            MenuItem::separator(),
-            MenuItem::action("Find in File", FindInFile),
-            MenuItem::action("Find Next", FindNext),
-            MenuItem::action("Find Previous", FindPrevious),
-            MenuItem::action("Find in Project…", FindInProject),
-            MenuItem::separator(),
-            MenuItem::action("Toggle Edit Mode", ToggleEditMode),
-        ]),
+        edit_menu(crate::config::trim_edited_lines(cx)),
         view_menu(themes, crate::config::tree_options(cx)),
         navigate_menu(),
         review_menu(),
@@ -432,6 +438,29 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]
+}
+
+/// The Edit menu. Trim Trailing Spaces on Save has a check mark while `trim` is on.
+fn edit_menu(trim: bool) -> Menu {
+    Menu::new("Edit").items([
+        MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
+        MenuItem::action("Copy Path", CopyReference),
+        MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
+        MenuItem::os_action(
+            "Select All",
+            gpui_kit::component::input::SelectAll,
+            OsAction::SelectAll,
+        ),
+        MenuItem::separator(),
+        MenuItem::action("Find in File", FindInFile),
+        MenuItem::action("Replace in File", ReplaceInFile),
+        MenuItem::action("Find Next", FindNext),
+        MenuItem::action("Find Previous", FindPrevious),
+        MenuItem::action("Find in Project…", FindInProject),
+        MenuItem::separator(),
+        MenuItem::action("Toggle Edit Mode", ToggleEditMode),
+        MenuItem::action("Trim Trailing Spaces on Save", ToggleTrimEditedLines).checked(trim),
+    ])
 }
 
 /// The View menu. Theme lists `themes`; each file tree option has a check mark while it is on.
@@ -808,6 +837,38 @@ mod tests {
         assert_eq!(marked(no_build), [hidden, compact]);
         assert_eq!(marked(no_hidden), [build, compact]);
         assert_eq!(marked(no_compact), [build, hidden]);
+    }
+
+    #[test]
+    fn the_edit_menu_has_replace_after_find_and_the_trim_option_last() {
+        let items: Vec<String> = edit_menu(true).items.iter().map(menu_text).collect();
+        let find = items
+            .iter()
+            .position(|t| t == "Find in File (rad::FindInFile)")
+            .unwrap();
+        assert_eq!(
+            items[find..],
+            [
+                "Find in File (rad::FindInFile)",
+                "Replace in File (rad::ReplaceInFile)",
+                "Find Next (rad::FindNext)",
+                "Find Previous (rad::FindPrevious)",
+                "Find in Project… (rad::FindInProject)",
+                "-",
+                "Toggle Edit Mode (rad::ToggleEditMode)",
+                "✓ Trim Trailing Spaces on Save (rad::ToggleTrimEditedLines)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_trim_option_is_checked_only_while_it_is_on() {
+        let items: Vec<String> = edit_menu(false).items.iter().map(menu_text).collect();
+        assert_eq!(
+            items.last().unwrap(),
+            "Trim Trailing Spaces on Save (rad::ToggleTrimEditedLines)"
+        );
+        assert!(!items.iter().any(|t| t.starts_with("✓ ")));
     }
 
     #[test]

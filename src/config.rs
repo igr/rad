@@ -1057,6 +1057,16 @@ pub fn update_tree_options(dir: &Path, options: &TreeOptions) -> io::Result<()> 
     write_atomic(&path, &json)
 }
 
+/// Edit → Trim Trailing Spaces on Save: saves `trim_edited_lines` and keeps the rest of
+/// `config.json`.
+pub fn update_trim_edited_lines(dir: &Path, on: bool) -> io::Result<()> {
+    let path = config_path(dir);
+    let mut value = current_value(&path)?;
+    value["trim_edited_lines"] = on.into();
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    write_atomic(&path, &json)
+}
+
 /// Parses an opaque `#rrggbb`.
 fn parse_rgb(s: &str) -> Result<[u8; 3], String> {
     let hex = s
@@ -1195,6 +1205,20 @@ mod tests {
         assert_eq!(config.tree, options);
         assert_eq!(config.theme, "default-dark");
         assert!(config.shell_commands.is_empty());
+    }
+
+    #[test]
+    fn saving_the_trim_setting_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = r#"{"theme": "default-dark", "show_hidden_files": false}"#;
+        fs::write(config_path(dir.path()), file).unwrap();
+        update_trim_edited_lines(dir.path(), false).unwrap();
+        let (config, _) = load(dir.path());
+        assert!(!config.trim_edited_lines);
+        assert_eq!(config.theme, "default-dark");
+        assert!(!config.tree.show_hidden_files);
+        update_trim_edited_lines(dir.path(), true).unwrap();
+        assert!(load(dir.path()).0.trim_edited_lines);
     }
 
     #[test]

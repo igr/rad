@@ -156,7 +156,9 @@ impl RadWindow {
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
-        cx.set_global(crate::config::TrimEditedLines(config.trim_edited_lines));
+        if config.trim_edited_lines != crate::config::trim_edited_lines(cx) {
+            crate::app::use_trim_edited_lines(config.trim_edited_lines, cx);
+        }
         if config.tree != crate::config::tree_options(cx) {
             crate::app::use_tree_options(config.tree, cx);
         }
@@ -946,6 +948,11 @@ impl Render for RadWindow {
             }))
             .on_action(cx.listener(|this, _: &ToggleCompactFolders, w, cx| {
                 this.flip_tree_option(|o| o.compact_folders = !o.compact_folders, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTrimEditedLines, w, cx| {
+                let on = !crate::config::trim_edited_lines(cx);
+                let dir = this.session.read(cx).config_dir.clone();
+                crate::app::save_trim_edited_lines(&dir, on, w, cx);
             }))
             .on_action(cx.listener(Self::close_selected_project))
             .on_action(cx.listener(Self::open_language_settings))

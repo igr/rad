@@ -40,9 +40,9 @@ use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
     MoveTabLeft, MoveTabRight, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
-    PreviousFile, PreviousTab, ReimportProject, RestartLanguageServer, RunInTerminal, SaveFile,
-    ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture,
-    step_index,
+    PreviousFile, PreviousTab, ReimportProject, ReplaceInFile, RestartLanguageServer,
+    RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview,
+    ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -1168,6 +1168,32 @@ impl BrowseView {
         }
         editor.update(cx, |e, cx| e.focus(window, cx));
         self.save_ui(cx);
+        cx.notify();
+    }
+
+    /// ⌘F, and ⌥⌘F with `replace`: opens the find bar of the active tab. For Replace, a tab in
+    /// view mode goes to edit mode first, as ⌘E does; when the file cannot be edited, the bar
+    /// opens without its Replace row.
+    fn open_find_bar(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if replace && self.active_tab(cx).is_some_and(|t| !t.editing) {
+            self.toggle_edit(window, cx);
+        }
+        let Some(tab) = self.active_tab_mut(cx) else {
+            return;
+        };
+        // Find searches the text, so a Markdown preview or an SVG picture shows it.
+        tab.source = true;
+        let writable = replace && tab.editing;
+        let editor = tab.editor.clone();
+        editor.update(cx, |e, cx| {
+            // Edit mode makes the editor writable only when it renders next; the Replace row
+            // opens only in a writable editor.
+            if writable {
+                e.set_readonly(false, cx);
+            }
+            e.focus(window, cx);
+            e.open_search(replace, cx);
+        });
         cx.notify();
     }
 
@@ -2329,7 +2355,13 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
     editor.update(cx, |e, cx| e.set_readonly(true, cx));
     let sub = cx.subscribe_in(&editor, window, |this, editor, ev, window, cx| {
         match ev {
-            InputEvent::Change => this.text_changed(editor, cx),
+            InputEvent::Change => {
+                this.text_changed(editor, cx);
+                // A change without the focus, such as a replace from the find bar, gets no Blur.
+                if !editor.read(cx).focus_handle(cx).is_focused(window) {
+                    this.save_tab(editor, true, window, cx);
+                }
+            }
             // Unsaved text lasts only while the editor has focus. It loses focus also when another
             // tab, view or app comes to the front.
             InputEvent::Blur => {
@@ -3831,17 +3863,13 @@ impl Render for BrowseView {
                     this.find_again(false, window, cx)
                 }),
             )
-            .on_action(cx.listener(|this, _: &FindInFile, window, cx| {
-                // Find searches the text, so a Markdown preview or an SVG picture shows it.
-                if let Some(tab) = this.active_tab_mut(cx) {
-                    tab.source = true;
-                    let editor = tab.editor.clone();
-                    editor.update(cx, |e, cx| {
-                        e.focus(window, cx);
-                        e.open_search(false, cx);
-                    });
-                    cx.notify();
-                }
+            .on_action(
+                cx.listener(|this, _: &FindInFile, window, cx| {
+                    this.open_find_bar(false, window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ReplaceInFile, window, cx| {
+                this.open_find_bar(true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &FindReferences, window, cx| {
                 this.request_nav(NavKind::References, window, cx)
