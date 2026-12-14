@@ -156,6 +156,7 @@ impl RadWindow {
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
+        cx.set_global(crate::config::TrimEditedLines(config.trim_edited_lines));
         if config.tree != crate::config::tree_options(cx) {
             crate::app::use_tree_options(config.tree, cx);
         }

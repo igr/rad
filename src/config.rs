@@ -30,6 +30,8 @@ pub struct AppConfig {
     /// Browse's file tree: three top-level keys.
     #[serde(flatten)]
     pub tree: TreeOptions,
+    /// Browse trims the spaces and tabs at the end of edited lines when it saves them.
+    pub trim_edited_lines: bool,
     /// Each agent: shown or not, and its command.
     pub agents: Agents,
 }
@@ -44,6 +46,7 @@ impl Default for AppConfig {
             commit_message: None,
             shell_commands: default_shell_commands(),
             tree: TreeOptions::default(),
+            trim_edited_lines: true,
             agents: Agents::default(),
         }
     }
@@ -265,6 +268,16 @@ pub fn tree_options(cx: &gpui_kit::App) -> TreeOptions {
     cx.try_global::<TreeOptions>().copied().unwrap_or_default()
 }
 
+/// Whether Browse trims the spaces at the end of edited lines when it saves them.
+pub struct TrimEditedLines(pub bool);
+
+impl gpui_kit::Global for TrimEditedLines {}
+
+/// Whether Browse trims edited lines; on until a config is read.
+pub fn trim_edited_lines(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<TrimEditedLines>().is_none_or(|t| t.0)
+}
+
 pub const DEFAULT_THEME: &str = "default-light";
 
 /// The themes that RAD ships, by file name.
@@ -323,6 +336,7 @@ pub struct Notes {
     pub commit_message: Option<String>,
     pub shell_commands: Option<String>,
     pub tree: Vec<String>,
+    pub editor: Vec<String>,
     /// The missing settings could not be written into the file.
     pub missing_settings: Option<String>,
     pub agents: Vec<String>,
@@ -341,6 +355,7 @@ impl Notes {
             .collect();
         all.extend(self.theme.iter().cloned());
         all.extend(self.tree.iter().cloned());
+        all.extend(self.editor.iter().cloned());
         all.extend(self.agents.iter().cloned());
         all
     }
@@ -514,6 +529,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         show_build_folders: flag(value, "show_build_folders", &mut notes.tree),
         show_hidden_files: flag(value, "show_hidden_files", &mut notes.tree),
     };
+    let trim_edited_lines = flag(value, "trim_edited_lines", &mut notes.editor);
     let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
         schema_version: CONFIG_SCHEMA_VERSION,
@@ -523,6 +539,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         commit_message,
         shell_commands,
         tree,
+        trim_edited_lines,
         agents,
     };
     (config, notes)
@@ -1146,6 +1163,24 @@ mod tests {
     }
 
     #[test]
+    fn trim_edited_lines_is_on_unless_the_file_says_false() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).0.trim_edited_lines);
+        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(written["trim_edited_lines"], true);
+        fs::write(config_path(dir.path()), r#"{"trim_edited_lines": false}"#).unwrap();
+        assert!(!load(dir.path()).0.trim_edited_lines);
+        fs::write(config_path(dir.path()), r#"{"trim_edited_lines": "no"}"#).unwrap();
+        let (config, notes) = load(dir.path());
+        assert!(config.trim_edited_lines);
+        assert_eq!(
+            notes.editor,
+            ["config.json trim_edited_lines is not true or false; using true."]
+        );
+        assert!(notes.all().contains(&notes.editor[0]));
+    }
+
+    #[test]
     fn saving_the_tree_settings_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = r#"{"theme": "default-dark", "shell_commands": []}"#;
@@ -1462,6 +1497,7 @@ mod tests {
                 "compact_folders",
                 "show_build_folders",
                 "show_hidden_files",
+                "trim_edited_lines",
                 "agents"
             ]
         );

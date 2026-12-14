@@ -86,6 +86,9 @@ struct Tab {
     editing: bool,
     /// The text is not the file's text: it has unsaved changes. Only in edit mode.
     dirty: bool,
+    /// The text the tab last took from its file: when it showed the file first, or again after a
+    /// change on disk. Its own saves keep it. The lines that differ from it are the edited lines.
+    loaded: Option<Arc<str>>,
     /// The preview tab (its name in italic): a single click in the tree shows its file here, and
     /// the next one replaces it. At most one per project.
     preview: bool,
@@ -948,7 +951,7 @@ impl BrowseView {
                 if tab.shown_revision != revision && !tab.dirty {
                     // Without text (the file is gone, for example) there is nothing to edit.
                     tab.editing &= text.is_some();
-                    show_text(tab, text.as_deref().unwrap_or(""), revision, window, cx);
+                    show_text(tab, text.as_ref(), revision, window, cx);
                 }
                 if let (Some(reveal), Some(text)) = (tab.pending.clone(), text.as_ref()) {
                     tab.pending = None;
@@ -1137,7 +1140,7 @@ impl BrowseView {
         };
         let editor = tab.editor.clone();
         if tab.editing {
-            if self.save_tab(&editor, window, cx)
+            if self.save_tab(&editor, false, window, cx)
                 && let Some(tab) = tab_of(&mut self.projects, &editor)
             {
                 tab.editing = false;
@@ -1171,27 +1174,56 @@ impl BrowseView {
     /// ⌘S: writes the text of the active tab into its file, when it has unsaved changes.
     fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.active_tab(cx).map(|t| t.editor.clone()) {
-            self.save_tab(&editor, window, cx);
+            self.save_tab(&editor, true, window, cx);
         }
     }
 
-    /// Writes the unsaved changes of the tab of `editor` into its file. False when the file could
-    /// not be written; a note says why.
+    /// Writes the text of the tab of `editor` into its file when it is in edit mode and the text
+    /// differs from the file's. First, unless `trim_edited_lines` is off, it removes the spaces at
+    /// the end of the edited lines; the cursor's line keeps them while `editing_goes_on`. A tab
+    /// without unsaved changes trims only while its file holds the text RAD last read or wrote.
+    /// False when the file could not be written; a note says why.
     fn save_tab(
         &mut self,
         editor: &Entity<EditorState>,
+        editing_goes_on: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let trim = crate::config::trim_edited_lines(cx);
         let Some(tab) = tab_of(&mut self.projects, editor) else {
             return true;
         };
         let DocUri::File(path) = &tab.uri else {
             return true;
         };
-        if !tab.dirty {
+        if !tab.editing {
             return true;
         }
+        let saved = self
+            .docs
+            .get(&tab.uri)
+            .and_then(|d| d.content.text())
+            .cloned();
+        if trim && let Some(loaded) = &tab.loaded {
+            let language = tab.uri.language();
+            let cuts = spaces_to_trim_in(editor.read(cx), loaded, editing_goes_on, language);
+            // Without unsaved changes, only the trim writes the file: not over a change on disk
+            // that RAD has not read yet.
+            let unchanged = || {
+                saved
+                    .as_deref()
+                    .is_some_and(|s| document::file_holds(path, s))
+            };
+            if !cuts.is_empty() && (tab.dirty || unchanged()) {
+                editor.update(cx, |e, cx| trim_editor(e, &cuts, window, cx));
+            }
+        }
+        if saved.is_some_and(|s| *editor.read(cx).text() == *s) {
+            return true;
+        }
+        // A trim changes the text before its Change event updates `dirty`.
+        tab.dirty = true;
         let text: Arc<str> = Arc::from(editor.read(cx).value().as_ref());
         if let Err(e) = document::save_file(path, &text) {
             let note = format!("Could not save {}: {e}", tab.uri.file_name());
@@ -1225,12 +1257,12 @@ impl BrowseView {
             .iter()
             .filter(|(id, _)| projects.is_none_or(|ids| ids.contains(id)))
             .flat_map(|(_, p)| &p.tabs)
-            .filter(|t| t.dirty)
+            .filter(|t| t.editing)
             .map(|t| t.editor.clone())
             .collect();
         let mut saved = true;
         for editor in editors {
-            saved &= self.save_tab(&editor, window, cx);
+            saved &= self.save_tab(&editor, false, window, cx);
         }
         saved
     }
@@ -1274,7 +1306,7 @@ impl BrowseView {
         else {
             return;
         };
-        if self.save_tab(&editor, window, cx) {
+        if self.save_tab(&editor, false, window, cx) {
             self.close_tab(project, ix, cx);
         }
     }
@@ -1917,7 +1949,7 @@ fn run_strip(tab: &Tab, root: &Path, path: &Path, browse: WeakEntity<BrowseView>
                 .on_click(move |_, window, cx| {
                     // just reads the file on disk, so unsaved changes are saved first.
                     let saved = browse
-                        .update(cx, |b, cx| b.save_tab(&editor, window, cx))
+                        .update(cx, |b, cx| b.save_tab(&editor, true, window, cx))
                         .unwrap_or(true);
                     if saved {
                         let command = command.clone();
@@ -1962,21 +1994,60 @@ fn run_strip(tab: &Tab, root: &Path, path: &Path, browse: WeakEntity<BrowseView>
         )
 }
 
-/// Shows `text`, revision `revision` of the tab's document, in `tab`. Once the tab showed text,
-/// its selection and scroll position stay.
-fn show_text(tab: &mut Tab, text: &str, revision: u64, window: &mut Window, cx: &mut App) {
+/// Shows `text` (none: no text), revision `revision` of the tab's document, in `tab`, and keeps it
+/// as the text the tab loaded. Once the tab showed text, its selection and scroll position stay.
+fn show_text(
+    tab: &mut Tab,
+    text: Option<&Arc<str>>,
+    revision: u64,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let keep_place = tab.shown_revision != 0;
+    let shown = text.map_or("", |t| t.as_ref());
     tab.editor.update(cx, |e, cx| {
         let selection = e.selected_range();
         let scroll = e.scroll_offset();
-        e.set_value(SharedString::from(text.to_string()), window, cx);
+        e.set_value(SharedString::from(shown.to_string()), window, cx);
         if keep_place {
             e.set_selected_range(selection, cx);
             e.set_scroll_offset(scroll, cx);
         }
     });
-    tab.recipes = recipes_of(&tab.uri, text);
+    tab.recipes = recipes_of(&tab.uri, shown);
     tab.shown_revision = revision;
+    tab.loaded = text.cloned();
+}
+
+/// The spaces and tabs at the end of the lines of `editor` that differ from `loaded`. The cursor's
+/// line keeps them while `editing_goes_on`.
+fn spaces_to_trim_in(
+    editor: &EditorState,
+    loaded: &str,
+    editing_goes_on: bool,
+    language: &str,
+) -> Vec<Range<usize>> {
+    if *editor.text() == *loaded {
+        return Vec::new();
+    }
+    let keep = editing_goes_on.then(|| editor.cursor());
+    document::spaces_to_trim(loaded, &editor.value(), keep, language)
+}
+
+/// Removes `cuts` from the text of `editor` as one undo step. The selection and the scroll
+/// position stay.
+fn trim_editor(
+    editor: &mut EditorState,
+    cuts: &[Range<usize>],
+    window: &mut Window,
+    cx: &mut Context<EditorState>,
+) {
+    let selection = editor.selected_range();
+    let scroll = editor.scroll_offset();
+    editor.replace_all(document::cut_ranges(&editor.value(), cuts), window, cx);
+    let after = |offset| document::offset_after_cuts(offset, cuts);
+    editor.set_selected_range(after(selection.start)..after(selection.end), cx);
+    editor.set_scroll_offset(scroll, cx);
 }
 
 /// The tab whose editor is `editor`.
@@ -2262,7 +2333,7 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
             // Unsaved text lasts only while the editor has focus. It loses focus also when another
             // tab, view or app comes to the front.
             InputEvent::Blur => {
-                this.save_tab(editor, window, cx);
+                this.save_tab(editor, true, window, cx);
             }
             _ => {}
         }
@@ -2279,6 +2350,7 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
         source: !matches!(uri, DocUri::File(path) if document::is_svg(path)),
         editing: false,
         dirty: false,
+        loaded: None,
         preview,
         zoom: Zoom::Fit,
         recipes: Vec::new(),

@@ -1,11 +1,13 @@
 //! Document identities and content snapshots.
 
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::ImageFormat;
+use similar::{Algorithm, DiffTag};
 
 use crate::review::status::GitPath;
 
@@ -489,6 +491,93 @@ pub fn save_file(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
+/// Whether the file at `path` holds exactly `text`: no other program changed it since RAD read or
+/// wrote it.
+pub fn file_holds(path: &Path, text: &str) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| bytes == text.as_bytes())
+}
+
+/// How long the line diff of [`spaces_to_trim`] may take; a slower diff cuts nothing.
+const DIFF_TIME: Duration = Duration::from_millis(100);
+
+/// The byte ranges of `text` to cut when it is saved: the spaces and tabs at the end of each line
+/// that is new or changed since `loaded`. The line of byte `keep` is not cut. In Markdown, two or
+/// more spaces after text stay (a line break); diff files are not cut. Ascending and disjoint.
+pub fn spaces_to_trim(
+    loaded: &str,
+    text: &str,
+    keep: Option<usize>,
+    language: &str,
+) -> Vec<Range<usize>> {
+    if language == "diff" || loaded == text {
+        return Vec::new();
+    }
+    let old: Vec<&str> = lines(loaded).map(|(_, line)| line).collect();
+    let new: Vec<(usize, &str)> = lines(text).collect();
+    let contents: Vec<&str> = new.iter().map(|(_, line)| *line).collect();
+    let start = Instant::now();
+    let ops = similar::capture_diff_slices_deadline(
+        Algorithm::Myers,
+        &old,
+        &contents,
+        Some(start + DIFF_TIME),
+    );
+    if start.elapsed() >= DIFF_TIME {
+        return Vec::new();
+    }
+    let kept = keep.map(|at| {
+        let before = &text.as_bytes()[..at.min(text.len())];
+        before.iter().filter(|&&b| b == b'\n').count()
+    });
+    ops.iter()
+        .filter(|op| matches!(op.tag(), DiffTag::Insert | DiffTag::Replace))
+        .flat_map(|op| op.new_range())
+        .filter(|&ix| Some(ix) != kept)
+        .filter_map(|ix| {
+            let (at, line) = new[ix];
+            let body = line.trim_end_matches([' ', '\t']);
+            let end = &line[body.len()..];
+            let line_break =
+                language == "markdown" && !body.is_empty() && end.len() >= 2 && !end.contains('\t');
+            (!end.is_empty() && !line_break).then_some(at + body.len()..at + line.len())
+        })
+        .collect()
+}
+
+/// The lines of `text`, each with the byte where it starts, without `\n` and a `\r` before it.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    text.split_inclusive('\n').scan(0, |at, line| {
+        let start = *at;
+        *at += line.len();
+        let line = line
+            .strip_suffix('\n')
+            .map_or(line, |l| l.strip_suffix('\r').unwrap_or(l));
+        Some((start, line))
+    })
+}
+
+/// `text` without the byte ranges `cuts` (ascending and disjoint).
+pub fn cut_ranges(text: &str, cuts: &[Range<usize>]) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for cut in cuts {
+        out.push_str(&text[at..cut.start]);
+        at = cut.end;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
+/// Where byte `offset` of a text is once `cuts` are removed from it. An offset inside a cut goes to
+/// the cut's start.
+pub fn offset_after_cuts(offset: usize, cuts: &[Range<usize>]) -> usize {
+    offset
+        - cuts
+            .iter()
+            .map(|cut| offset.clamp(cut.start, cut.end) - cut.start)
+            .sum::<usize>()
+}
+
 /// Reads a Git blob of `worktree` on a background thread.
 pub fn read_blob(worktree: &Path, blob: &str) -> Content {
     match crate::review::git::show_blob(worktree, blob.as_bytes(), MAX_TEXT_BYTES) {
@@ -945,5 +1034,71 @@ mod tests {
         assert_eq!(edit_button_label(false, &file, None, false), None);
         let library = DocUri::Virtual("jdt://contents/a.class".into());
         assert_eq!(edit_button_label(false, &library, Some(&text), false), None);
+    }
+
+    #[test]
+    fn only_new_and_changed_lines_lose_their_end_spaces() {
+        let (loaded, text) = ("a  \nb\nc\n", "a  \nb x \n\t\nc\n");
+        assert_eq!(
+            cut_ranges(text, &spaces_to_trim(loaded, text, None, "rust")),
+            "a  \nb x\n\nc\n"
+        );
+        assert!(spaces_to_trim(text, text, None, "rust").is_empty());
+    }
+
+    #[test]
+    fn the_line_of_keep_is_not_cut() {
+        let text = "x \ny \n";
+        assert_eq!(
+            cut_ranges(text, &spaces_to_trim("", text, Some(4), "rust")),
+            "x\ny \n"
+        );
+        assert_eq!(
+            cut_ranges(text, &spaces_to_trim("", text, Some(2), "rust")),
+            "x \ny\n"
+        );
+    }
+
+    #[test]
+    fn crlf_line_ends_and_text_before_the_spaces_stay() {
+        let text = "a\r\nž \t\r\nlast  ";
+        assert_eq!(
+            cut_ranges(text, &spaces_to_trim("a\r\n", text, None, "rust")),
+            "a\r\nž\r\nlast"
+        );
+    }
+
+    #[test]
+    fn markdown_keeps_two_or_more_spaces_after_text() {
+        let text = "one  \ntwo   \nthree \nfour \t\n   \n";
+        assert_eq!(
+            cut_ranges(text, &spaces_to_trim("", text, None, "markdown")),
+            "one  \ntwo   \nthree\nfour\n\n"
+        );
+    }
+
+    #[test]
+    fn diff_files_are_not_cut() {
+        assert!(spaces_to_trim("", "+a \n \n", None, "diff").is_empty());
+    }
+
+    #[test]
+    fn the_file_holds_the_text_until_another_program_changes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.rs");
+        std::fs::write(&path, "fn a() {}  \r\n").unwrap();
+        assert!(file_holds(&path, "fn a() {}  \r\n"));
+        std::fs::write(&path, "fn b() {}  \r\n").unwrap();
+        assert!(!file_holds(&path, "fn a() {}  \r\n"));
+        assert!(!file_holds(&dir.path().join("gone.rs"), ""));
+    }
+
+    #[test]
+    fn offsets_move_back_by_the_cut_bytes_before_them() {
+        let cuts = [2..4, 7..8];
+        assert_eq!(offset_after_cuts(1, &cuts), 1);
+        assert_eq!(offset_after_cuts(3, &cuts), 2);
+        assert_eq!(offset_after_cuts(4, &cuts), 2);
+        assert_eq!(offset_after_cuts(9, &cuts), 6);
     }
 }
