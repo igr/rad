@@ -216,6 +216,7 @@ impl RadWindow {
                 |this, _, ev: &SessionEvent, window, cx| {
                     if let SessionEvent::SelectionChanged = ev {
                         this.update_title(window, cx);
+                        this.show_language_server(window, cx);
                         // Also when another window or a closed project changed the selection,
                         // typing goes to the tab that the project shows.
                         if this.session.read(cx).ui(cx).active_view == ViewKind::Terminal
@@ -236,6 +237,7 @@ impl RadWindow {
                     this.session
                         .update(cx, |s, cx| s.request_refresh(false, cx));
                     this.reload_config(window, cx);
+                    this.show_language_server(window, cx);
                 }
             }),
             // GPUI keeps a tooltip while the pointer is in the bounds its element had when the
@@ -712,6 +714,52 @@ impl RadWindow {
         language.update(cx, |l, cx| l.reconfigure_project(project, cx));
     }
 
+    /// Turns the language server of `project` on or off: stops its servers, or starts servers
+    /// for its open files.
+    pub(super) fn set_language_server(
+        &mut self,
+        project: ProjectId,
+        on: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.session
+            .update(cx, |s, cx| s.set_language_server(project, on, cx));
+        let language = self.browse.read(cx).language.clone();
+        language.update(cx, |l, cx| l.reconfigure_project(project, cx));
+        self.show_language_server(window, cx);
+    }
+
+    fn toggle_language_server(
+        &mut self,
+        _: &ToggleLanguageServer,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((project, on)) = self.selected_language_server(cx) {
+            self.set_language_server(project, !on, window, cx);
+        }
+    }
+
+    /// The selected project and its language server switch.
+    fn selected_language_server(&self, cx: &App) -> Option<(ProjectId, bool)> {
+        let session = self.session.read(cx);
+        let project = session.selected_project(cx)?;
+        let on = session
+            .store(cx)
+            .project(project)
+            .is_none_or(|p| p.language_server);
+        Some((project, on))
+    }
+
+    /// While this window is in front, the Language menu shows its selected project's switch.
+    fn show_language_server(&self, window: &Window, cx: &mut App) {
+        if window.is_window_active() {
+            let on = self.selected_language_server(cx).map(|(_, on)| on);
+            crate::app::show_language_server(on, cx);
+        }
+    }
+
     fn open_language_settings(
         &mut self,
         _: &OpenLanguageSettings,
@@ -959,6 +1007,7 @@ impl Render for RadWindow {
             .on_action(cx.listener(Self::open_agent_settings))
             .on_action(cx.listener(Self::set_build_root))
             .on_action(cx.listener(Self::clear_build_root))
+            .on_action(cx.listener(Self::toggle_language_server))
             .on_action(cx.listener(|this, a: &ToggleProjects, _, cx| this.toggle_projects(a, cx)))
             .on_action(
                 cx.listener(|this, _: &SelectProject, window, cx| {

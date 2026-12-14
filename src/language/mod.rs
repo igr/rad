@@ -134,10 +134,15 @@ pub struct ServerKey {
     pub build: BuildRoot,
 }
 
+/// Why a project's files get no language server: its switch is off.
+pub const SERVER_OFF: &str =
+    "The language server is off for this project. Language → Language Server turns it on.";
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum LanguageStatus {
     NotApplicable,
     NotStarted,
+    Off,
     Starting(String),
     Ready(String),
     Failed(String),
@@ -354,6 +359,8 @@ struct DocInfo {
     text: Arc<str>,
     revision: u64,
     key: Option<ServerKey>,
+    /// The project's language server switch is off.
+    off: bool,
 }
 
 pub struct LanguageManager {
@@ -445,9 +452,12 @@ impl LanguageManager {
 
     /// Finds and remembers the server of a known document, then starts it and syncs the document.
     fn attach_doc(&mut self, uri: &DocUri, cx: &mut Context<Self>) {
-        let key = self.key_for(None, uri, cx).ok();
+        let key = self.key_for(None, uri, cx);
+        let off = matches!(&key, Err(e) if e == SERVER_OFF);
+        let key = key.ok();
         if let Some(doc) = self.docs.get_mut(uri) {
             doc.key = key.clone();
+            doc.off = off;
         }
         if let Some(key) = key {
             self.ensure_server(&key, cx);
@@ -531,10 +541,13 @@ impl LanguageManager {
             .path()
             .ok_or("Git snapshots are not indexed by language services")?;
         let ws = self.projects.read(cx);
-        let project = project
-            .and_then(|id| ws.store.project(id))
-            .or_else(|| ws.store.all_open().find(|p| path.starts_with(&p.root)))
+        let project = ws
+            .store
+            .serving_project(project, path)
             .ok_or("The file is outside every project")?;
+        if !project.language_server {
+            return Err(SERVER_OFF.into());
+        }
         let limit = ws
             .worktree(project.id)
             .map(|w| w.root.clone())
@@ -563,7 +576,9 @@ impl LanguageManager {
             DocUri::Virtual(_) => self.target_owner.get(uri),
             DocUri::Git { .. } => None,
         };
+        let off = matches!(uri, DocUri::File(_)) && self.docs.get(uri).is_some_and(|d| d.off);
         match key.and_then(|k| self.servers.get(k)) {
+            None if off => LanguageStatus::Off,
             None if self.env_pending => {
                 LanguageStatus::Starting("waiting for the shell environment…".into())
             }
@@ -606,6 +621,7 @@ impl LanguageManager {
                 text,
                 revision,
                 key: None,
+                off: false,
             },
         );
         // Start the service lazily when a Java/Kotlin file is first shown.
@@ -1124,6 +1140,7 @@ impl LanguageManager {
                     text: text.clone(),
                     revision,
                     key: Some(key.clone()),
+                    off: false,
                 },
             );
         }
@@ -1558,6 +1575,7 @@ mod tests {
                 text: Arc::from(text),
                 revision,
                 key: None,
+                off: false,
             },
         );
         revision

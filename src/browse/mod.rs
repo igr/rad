@@ -3537,6 +3537,7 @@ fn language_label(status: &LanguageStatus, server: &str) -> Option<(String, Stri
     let (state, message) = match status {
         LanguageStatus::NotApplicable => return None,
         LanguageStatus::NotStarted => ("idle".to_string(), "Language service: idle".to_string()),
+        LanguageStatus::Off => ("off".to_string(), crate::language::SERVER_OFF.to_string()),
         LanguageStatus::Starting(m) => (
             m.strip_prefix(server)
                 .map_or(m.as_str(), str::trim_start)
@@ -4290,6 +4291,17 @@ mod tests {
         assert_eq!(
             tip(LanguageStatus::Failed("exit 1".into())).as_deref(),
             Some("exit 1")
+        );
+    }
+
+    #[test]
+    fn the_bar_says_when_the_language_server_is_off() {
+        assert_eq!(
+            language_label(&LanguageStatus::Off, "rust-analyzer"),
+            Some((
+                "rust-analyzer off".to_string(),
+                crate::language::SERVER_OFF.to_string()
+            ))
         );
     }
 

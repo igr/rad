@@ -774,6 +774,14 @@ impl Projects {
         }
     }
 
+    pub fn set_language_server(&mut self, id: ProjectId, on: bool, cx: &mut Context<Self>) {
+        if let Some(p) = self.store.project_mut(id) {
+            p.language_server = on;
+            self.mark_dirty(cx);
+            cx.notify();
+        }
+    }
+
     /// Re-reads Git state of the window's open projects and asks its views to refresh.
     pub fn request_refresh(&mut self, key: WindowKey, manual: bool, cx: &mut Context<Self>) {
         for id in self.open(key).to_vec() {

@@ -400,6 +400,7 @@ impl RadWindow {
         let here = ws.is_open(id, cx);
         let elsewhere = ws.window_of(id, cx).filter(|key| *key != ws.key);
         let current = ws.store(cx).project(id).and_then(|p| p.group);
+        let server = ws.store(cx).project(id).is_none_or(|p| p.language_server);
         let root = ws.store(cx).project(id).map(|p| p.root.clone());
         let groups: Vec<(GroupId, SharedString)> = ws
             .store(cx)
@@ -440,6 +441,16 @@ impl RadWindow {
                     let _ = weak.update(cx, |this, cx| this.request_remove_project(id, window, cx));
                 })
             };
+            let language_server = {
+                let weak = weak.clone();
+                PopupMenuItem::new("Language Server")
+                    .checked(server)
+                    .on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| {
+                            this.set_language_server(id, !server, window, cx)
+                        });
+                    })
+            };
             // Not for a project open in another window: Show Window brings that one forward.
             let new_shell = elsewhere.is_none().then(|| {
                 let weak = weak.clone();
@@ -475,6 +486,7 @@ impl RadWindow {
                     });
                     sub.item(move_to(None, "No Group".into()))
                 })
+                .item(language_server)
                 .separator()
                 .item(remove)
         }

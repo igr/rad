@@ -99,6 +99,7 @@ actions!(
         NewBranch,
         CreatePullRequest,
         RestartLanguageServer,
+        ToggleLanguageServer,
         ReimportProject,
         ShowLanguageLog,
         OpenLanguageSettings,
@@ -347,6 +348,19 @@ pub fn use_tree_options(options: crate::config::TreeOptions, cx: &mut App) {
     set_menus(cx);
 }
 
+/// The language server switch of the front window's selected project; `None` without one.
+pub struct LanguageServerMark(pub Option<bool>);
+
+impl Global for LanguageServerMark {}
+
+/// Shows `on` as the check mark of Language → Language Server.
+pub fn show_language_server(on: Option<bool>, cx: &mut App) {
+    if cx.try_global::<LanguageServerMark>().map(|m| m.0) != Some(on) {
+        cx.set_global(LanguageServerMark(on));
+        set_menus(cx);
+    }
+}
+
 /// Turns the trim of edited lines on save on or off in every window and in the check mark of
 /// Edit → Trim Trailing Spaces on Save.
 pub fn use_trim_edited_lines(on: bool, cx: &mut App) {
@@ -421,15 +435,7 @@ fn menus(cx: &App) -> Vec<Menu> {
         navigate_menu(),
         review_menu(),
         terminal_menu(),
-        Menu::new("Language").items([
-            MenuItem::action("Language Settings…", OpenLanguageSettings),
-            MenuItem::separator(),
-            MenuItem::action("Restart Language Server", RestartLanguageServer),
-            MenuItem::action("Reimport Project", ReimportProject),
-            MenuItem::action("Set Build Root…", SetBuildRoot),
-            MenuItem::action("Clear Build Root", ClearBuildRoot),
-            MenuItem::action("Show Language Server Log", ShowLanguageLog),
-        ]),
+        language_menu(cx.try_global::<LanguageServerMark>().and_then(|m| m.0)),
         // macOS lists the open windows in the menu named "Window".
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
@@ -438,6 +444,21 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Next Window", NextWindow),
         ]),
     ]
+}
+
+/// The Language menu. Language Server has a check mark while the selected project's `server`
+/// switch is on.
+fn language_menu(server: Option<bool>) -> Menu {
+    Menu::new("Language").items([
+        MenuItem::action("Language Settings…", OpenLanguageSettings),
+        MenuItem::separator(),
+        MenuItem::action("Language Server", ToggleLanguageServer).checked(server == Some(true)),
+        MenuItem::action("Restart Language Server", RestartLanguageServer),
+        MenuItem::action("Reimport Project", ReimportProject),
+        MenuItem::action("Set Build Root…", SetBuildRoot),
+        MenuItem::action("Clear Build Root", ClearBuildRoot),
+        MenuItem::action("Show Language Server Log", ShowLanguageLog),
+    ])
 }
 
 /// The Edit menu. Trim Trailing Spaces on Save has a check mark while `trim` is on.
@@ -869,6 +890,37 @@ mod tests {
             "Trim Trailing Spaces on Save (rad::ToggleTrimEditedLines)"
         );
         assert!(!items.iter().any(|t| t.starts_with("✓ ")));
+    }
+
+    #[test]
+    fn the_language_menu_has_the_switch_before_restart() {
+        let items: Vec<String> = language_menu(Some(true))
+            .items
+            .iter()
+            .map(menu_text)
+            .collect();
+        assert_eq!(
+            items,
+            [
+                "Language Settings… (rad::OpenLanguageSettings)",
+                "-",
+                "✓ Language Server (rad::ToggleLanguageServer)",
+                "Restart Language Server (rad::RestartLanguageServer)",
+                "Reimport Project (rad::ReimportProject)",
+                "Set Build Root… (rad::SetBuildRoot)",
+                "Clear Build Root (rad::ClearBuildRoot)",
+                "Show Language Server Log (rad::ShowLanguageLog)",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_language_server_item_is_checked_only_while_the_server_is_on() {
+        for server in [Some(false), None] {
+            let items: Vec<String> = language_menu(server).items.iter().map(menu_text).collect();
+            assert!(items.contains(&"Language Server (rad::ToggleLanguageServer)".to_string()));
+            assert!(!items.iter().any(|t| t.starts_with("✓ ")), "{server:?}");
+        }
     }
 
     #[test]

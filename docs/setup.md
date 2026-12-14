@@ -116,6 +116,16 @@ rustup component add rust-analyzer
 
 rustup installs it per toolchain. A project with `rust-toolchain.toml` uses the rust-analyzer of that toolchain, so run the command in the project folder; for projects on stable, add `--toolchain stable`. Without the component, rustup's `rust-analyzer` stops at once; the bar under the editor then says "rust-analyzer failed", and its tooltip says how to install it. One server runs for the Cargo workspace, as Cargo finds it: the nearest `Cargo.toml` with a `[workspace]` table, else the nearest `Cargo.toml`. Language → Set Build Root… is for Java and Kotlin only.
 
+### Turning a project's language server off
+
+A language server can keep the CPU busy, for example while it indexes a large project. To stop the servers of one project, right-click the project in the Projects bar and click Language Server, or click Language → Language Server for the selected project. The check mark shows that the switch is on.
+
+- Off: RAD stops the project's running servers at once and starts none for its files. The bar under the editor says "<server> off", for example "rust-analyzer off". Go to Definition and Find References say that the server is off.
+- On again: RAD starts the servers for the project's open files.
+- A project inside another open project: the inner project's switch decides for its files, also when you open them in the outer project.
+
+RAD keeps the switch in the project's entry in `projects.json` as `"language_server": false`, only while it is off. So it stays after a restart, and it belongs to this Mac only: Git does not carry it to other computers.
+
 ### What the servers write
 
 - JDT LS state, Kotlin LSP state and its index go to RAD's cache directory, not into your projects.
@@ -129,7 +139,7 @@ rustup installs it per toolchain. A project with `rust-toolchain.toml` uses the 
 | --- | --- |
 | App config (language servers, theme, code font) | `~/.config/rad/config.json` |
 | Your own themes | `~/.config/rad/themes/*.json` |
-| Projects, groups, windows (open projects, layout, place) | `~/.config/rad/projects.json` |
+| Projects (with their build root and language server switch), groups, windows (open projects, layout, place) | `~/.config/rad/projects.json` |
 | Language server state and indexes | `~/Library/Application Support/RAD/cache/` (safe to delete; rebuilt) |
 | Logs | `~/Library/Application Support/RAD/logs/` (`rad.log`, one file per language server) |
 

@@ -247,6 +247,11 @@ impl Session {
         self.projects
             .update(cx, |p, cx| p.set_build_root_override(id, root, cx));
     }
+
+    pub fn set_language_server(&mut self, id: ProjectId, on: bool, cx: &mut Context<Self>) {
+        self.projects
+            .update(cx, |p, cx| p.set_language_server(id, on, cx));
+    }
 }
 
 #[cfg(test)]

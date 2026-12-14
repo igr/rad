@@ -69,6 +69,9 @@ pub struct Project {
     /// Optional Maven/Gradle import root chosen by the user.
     #[serde(default)]
     pub build_root_override: Option<PathBuf>,
+    /// Whether RAD starts language servers for the project's files.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub language_server: bool,
     /// The group that holds the project; `None` means no group.
     #[serde(default)]
     pub group: Option<GroupId>,
@@ -81,6 +84,7 @@ impl Project {
             name: name.into(),
             root,
             build_root_override: None,
+            language_server: true,
             group: None,
         }
     }
@@ -132,6 +136,9 @@ fn default_sidebar_width() -> f32 {
 }
 fn default_true() -> bool {
     true
+}
+fn is_true(on: &bool) -> bool {
+    *on
 }
 fn default_outline_width() -> f32 {
     UiState::DEFAULT.outline_width
@@ -349,6 +356,15 @@ impl ProjectStore {
             .iter()
             .flat_map(|w| w.open.iter())
             .filter_map(|id| self.project(*id))
+    }
+
+    /// The project whose settings serve `path` in the view of `view`: the innermost open project
+    /// that holds the path, else `view`.
+    pub fn serving_project(&self, view: Option<ProjectId>, path: &Path) -> Option<&Project> {
+        self.all_open()
+            .filter(|p| path.starts_with(&p.root))
+            .max_by_key(|p| p.root.components().count())
+            .or_else(|| view.and_then(|id| self.project(id)))
     }
 
     pub fn sorted_groups(&self) -> Vec<&Group> {
@@ -1149,5 +1165,81 @@ mod tests {
     fn an_old_saved_tab_reads_as_kept() {
         let doc: SavedDocument = serde_json::from_str(r#"{"uri":"file:///p/a.rs"}"#).unwrap();
         assert!(!doc.preview);
+    }
+
+    #[test]
+    fn a_project_with_the_language_server_off_keeps_it() {
+        let mut project = Project::new("gart", PathBuf::from("/p/gart"));
+        project.language_server = false;
+        let json = serde_json::to_string(&project).unwrap();
+        assert!(json.contains("\"language_server\":false"), "{json}");
+        assert_eq!(serde_json::from_str::<Project>(&json).unwrap(), project);
+    }
+
+    #[test]
+    fn a_file_belongs_to_the_innermost_open_project_that_holds_it() {
+        for outer_first in [true, false] {
+            let mut s = with_windows(1);
+            let outer = s.add_project("/w".into(), None);
+            let inner = s.add_project("/w/gart".into(), None);
+            let order = if outer_first {
+                [outer, inner]
+            } else {
+                [inner, outer]
+            };
+            for id in order {
+                assert_eq!(s.open_project(0, id), Opened::Here);
+            }
+            let holder = |s: &ProjectStore, path: &str| {
+                s.serving_project(None, Path::new(path)).map(|p| p.id)
+            };
+            assert_eq!(
+                holder(&s, "/w/gart/src/main.rs"),
+                Some(inner),
+                "outer first: {outer_first}"
+            );
+            assert_eq!(holder(&s, "/w/gart2/src/main.rs"), Some(outer));
+            assert_eq!(holder(&s, "/w/src/lib.rs"), Some(outer));
+            assert_eq!(holder(&s, "/other/src/lib.rs"), None);
+            assert!(s.close_project(0, inner));
+            assert_eq!(
+                holder(&s, "/w/gart/src/main.rs"),
+                Some(outer),
+                "closed projects hold nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn the_innermost_open_project_serves_a_file_in_every_view() {
+        let mut s = with_windows(1);
+        let outer = s.add_project("/w".into(), None);
+        let inner = s.add_project("/w/gart".into(), None);
+        for id in [outer, inner] {
+            assert_eq!(s.open_project(0, id), Opened::Here);
+        }
+        let serving = |view: Option<ProjectId>, path: &str| {
+            s.serving_project(view, Path::new(path)).map(|p| p.id)
+        };
+        assert_eq!(serving(Some(outer), "/w/gart/src/main.rs"), Some(inner));
+        assert_eq!(serving(Some(inner), "/w/src/lib.rs"), Some(outer));
+        assert_eq!(
+            serving(Some(inner), "/rust/alloc/src/string.rs"),
+            Some(inner)
+        );
+        assert_eq!(serving(None, "/rust/alloc/src/string.rs"), None);
+    }
+
+    #[test]
+    fn a_project_with_the_language_server_on_is_saved_without_the_switch() {
+        let project = Project::new("gart", PathBuf::from("/p/gart"));
+        assert!(project.language_server);
+        let json = serde_json::to_string(&project).unwrap();
+        assert!(!json.contains("language_server"), "{json}");
+        assert!(
+            serde_json::from_str::<Project>(&json)
+                .unwrap()
+                .language_server
+        );
     }
 }
