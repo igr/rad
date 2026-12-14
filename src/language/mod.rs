@@ -20,7 +20,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::browse::document::{DocUri, file_uri};
-use crate::projects::model::ProjectId;
+use crate::projects::model::{Project, ProjectId, ProjectStore};
 use crate::projects::shared::{FsChange, Projects, ProjectsEvent};
 use build_root::{BuildRoot, build_root_for, cargo_root, is_build_file, node_root};
 use position::{LineIndex, PositionEncoding};
@@ -1077,10 +1077,16 @@ impl LanguageManager {
         self.restart(keys, false, cx);
     }
 
-    /// Applies a changed build root: stops the project's servers and starts servers for the
-    /// new import boundaries of the open documents.
+    /// Applies a changed build root or language server switch: stops the project's servers that
+    /// no other open project uses and attaches the open documents again.
     pub fn reconfigure_project(&mut self, project: ProjectId, cx: &mut Context<Self>) {
-        for key in self.keys_for_project(project, cx) {
+        let ws = self.projects.read(cx);
+        let keys = ws
+            .store
+            .project(project)
+            .map(|p| servers_to_stop(p, &ws.store, self.servers.keys(), &self.docs))
+            .unwrap_or_default();
+        for key in keys {
             self.stop(&key);
         }
         // A dependency source of a stopped server must not start that server again.
@@ -1289,13 +1295,9 @@ impl LanguageManager {
                     return NavResult::Unavailable(format!("No definition found.{hint}"));
                 }
             }
-            for t in &targets {
-                if stays_with_server(&t.uri, &key.build.root) {
-                    let _ = this.update(cx, |this, _| {
-                        this.target_owner.insert(t.uri.clone(), key.clone());
-                    });
-                }
-            }
+            let _ = this.update(cx, |this, _| {
+                remember_owners(&mut this.target_owner, &this.servers, &key, &targets);
+            });
             targets = cx
                 .background_spawn(async move {
                     add_snippets(&mut targets, &open_texts);
@@ -1549,6 +1551,50 @@ fn watched_file_events(change: &FsChange) -> Vec<(&Path, Value)> {
 }
 
 /// Servers whose backend runs with a different command under `new`.
+/// Remembers the server of `key` as the owner of the targets that stay with it, while it runs: a
+/// reply that comes after the server stopped must not start it again.
+fn remember_owners(
+    owners: &mut HashMap<DocUri, ServerKey>,
+    servers: &HashMap<ServerKey, Server>,
+    key: &ServerKey,
+    targets: &[NavTarget],
+) {
+    if !servers.contains_key(key) {
+        return;
+    }
+    for t in targets {
+        if stays_with_server(&t.uri, &key.build.root) {
+            owners.insert(t.uri.clone(), key.clone());
+        }
+    }
+}
+
+/// The servers to stop when the build root or the switch of `project` changes: those inside or
+/// around its folder, except the ones another open project uses, because the build root is in
+/// that project's folder or a file of that project uses the server.
+fn servers_to_stop<'a>(
+    project: &Project,
+    store: &ProjectStore,
+    keys: impl IntoIterator<Item = &'a ServerKey>,
+    docs: &HashMap<DocUri, DocInfo>,
+) -> Vec<ServerKey> {
+    let other = |path: &Path| {
+        store
+            .serving_project(None, path)
+            .is_some_and(|p| p.id != project.id)
+    };
+    let used_elsewhere = |k: &ServerKey| {
+        other(&k.build.root)
+            || docs
+                .iter()
+                .any(|(uri, d)| d.key.as_ref() == Some(k) && uri.path().is_some_and(other))
+    };
+    keys.into_iter()
+        .filter(|k| serves_project(&k.build.root, &project.root) && !used_elsewhere(k))
+        .cloned()
+        .collect()
+}
+
 fn servers_to_restart<'a>(
     old: &LanguageSettings,
     new: &LanguageSettings,
@@ -1743,6 +1789,66 @@ mod tests {
                 kind: build_root::BuildKind::Gradle,
             },
         }
+    }
+
+    fn cargo_key(root: &str) -> ServerKey {
+        ServerKey {
+            backend: Backend::Rust,
+            build: BuildRoot {
+                root: PathBuf::from(root),
+                kind: build_root::BuildKind::Cargo,
+            },
+        }
+    }
+
+    #[test]
+    fn a_reply_that_comes_after_its_server_stopped_remembers_no_owner() {
+        let key = cargo_key("/p");
+        let target = NavTarget {
+            uri: DocUri::file("/rust/alloc/src/string.rs"),
+            range: Default::default(),
+            encoding: PositionEncoding::Utf16,
+            snippet: None,
+            scope: None,
+        };
+        let targets = std::slice::from_ref(&target);
+        let mut owners = HashMap::new();
+        remember_owners(&mut owners, &HashMap::new(), &key, targets);
+        assert!(owners.is_empty(), "{owners:?}");
+        let servers = HashMap::from([(key.clone(), Server::new(key.clone()))]);
+        remember_owners(&mut owners, &servers, &key, targets);
+        assert_eq!(owners.get(&target.uri), Some(&key));
+    }
+
+    #[test]
+    fn a_project_change_stops_only_the_servers_no_other_open_project_uses() {
+        use crate::projects::model::WindowState;
+        let mut s = ProjectStore {
+            windows: vec![WindowState::default()],
+            ..ProjectStore::default()
+        };
+        let ids = ["/w", "/w/gart", "/x/a", "/x/b"].map(|r| s.add_project(r.into(), None));
+        for id in ids {
+            s.open_project(0, id);
+        }
+        let [outer, inner, a, b] = ids;
+        let (w, gart, x) = (cargo_key("/w"), cargo_key("/w/gart"), cargo_key("/x"));
+        let keys = [w.clone(), gart.clone(), x.clone()];
+        let mut docs = HashMap::new();
+        docs.insert(
+            DocUri::file("/x/b/src/main.rs"),
+            DocInfo {
+                text: "".into(),
+                revision: 1,
+                key: Some(x.clone()),
+                off: false,
+            },
+        );
+        let stop = |id| servers_to_stop(s.project(id).unwrap(), &s, &keys, &docs);
+        assert_eq!(stop(outer), vec![w], "the inner project's server stays");
+        assert_eq!(stop(inner), vec![gart], "the outer project's server stays");
+        assert!(stop(a).is_empty(), "a file of b uses the shared build root");
+        assert_eq!(stop(b), vec![x], "no file of another project uses it");
     }
 
     #[test]

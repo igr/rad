@@ -120,7 +120,7 @@ rustup installs it per toolchain. A project with `rust-toolchain.toml` uses the 
 
 A language server can keep the CPU busy, for example while it indexes a large project. To stop the servers of one project, right-click the project in the Projects bar and click Language Server, or click Language → Language Server for the selected project. The check mark shows that the switch is on.
 
-- Off: RAD stops the project's running servers at once and starts none for its files. The bar under the editor says "<server> off", for example "rust-analyzer off". Go to Definition and Find References say that the server is off.
+- Off: RAD stops the project's running servers at once and starts none for its files. A server that another open project also uses keeps running. The bar under the editor says "<server> off", for example "rust-analyzer off". Go to Definition and Find References say that the server is off.
 - On again: RAD starts the servers for the project's open files.
 - A project inside another open project: the inner project's switch decides for its files, also when you open them in the outer project.
 
