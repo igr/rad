@@ -1821,5 +1821,5 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, ⌥⇧⌘[ ⌥⇧⌘] on a half-hidden tab and a double click on the preview tab when reordering tabs (#245), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the hover, the click and the session count on the row of a project without Git (#262), and the row of the group Branch and the line above the diff in Review (#263).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), the `shell_commands` parts of #240, ⌥⇧⌘[ ⌥⇧⌘] on a half-hidden tab and a double click on the preview tab when reordering tabs (#245), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the hover, the click and the session count on the row of a project without Git (#262), and the row of the group Branch and the line above the diff in Review (#263).
 2. Optional: IME support in the terminal component (upstream).
