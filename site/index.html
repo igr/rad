@@ -81,20 +81,12 @@ section { padding: 48px 0; }
 h2 { font-size: 34px; letter-spacing: -0.01em; margin: 0 0 10px; text-align: center; }
 .sub { text-align: center; color: var(--muted); margin: 0 0 30px; }
 
-.tabs { display: flex; justify-content: center; gap: 8px; margin-bottom: 22px; flex-wrap: wrap; }
-.tab {
-  font: inherit; font-size: 15px; font-weight: 600; cursor: pointer;
-  padding: 8px 18px; border-radius: 999px; border: 1px solid var(--line);
-  background: var(--panel); color: var(--muted);
-}
-.tab[aria-selected="true"] { color: #fff; border-color: transparent; background: var(--accent); }
-figure { margin: 0 0 34px; }
+figure { margin: 0 0 22px; }
 figure img {
   display: block; width: 100%; height: auto;
   border-radius: 12px; box-shadow: var(--shadow); border: 1px solid var(--line);
 }
 figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-size: 15px; }
-.js figure[hidden] { display: none; }
 
 .install {
   max-width: 720px; margin: 0 auto; background: var(--panel);
@@ -118,16 +110,21 @@ figcaption { text-align: center; color: var(--muted); margin-top: 14px; font-siz
 .install p { text-align: center; margin: 14px 0 0; color: var(--muted); font-size: 15px; }
 .install p code { font: 14px ui-monospace, "SF Mono", Menlo, monospace; }
 
-.features { display: grid; gap: 20px; max-width: 820px; margin: 0 auto; }
+.view { margin: 0 0 56px; }
+.view .head { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 2px 14px; margin: 0 0 18px; }
+.view h3 { margin: 0; font-size: 26px; }
+.view .what { color: var(--accent); font-weight: 600; margin: 0; font-size: 16px; }
 .card {
+  max-width: 820px; margin: 0 auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 16px;
   padding: 22px 28px 16px; border-top: 4px solid var(--accent);
 }
-.card .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin: 0 0 12px; }
-.card h3 { margin: 0; font-size: 22px; }
-.card .what { color: var(--accent); font-weight: 600; margin: 0; font-size: 15px; }
 .card ul { margin: 0; padding-left: 18px; }
 .card li { margin: 0 0 8px; }
+.card details { margin: 6px 0 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.card summary { cursor: pointer; color: var(--muted); font-size: 15px; font-weight: 600; }
+.card summary:hover { color: var(--text); }
+.card details ul { margin-top: 12px; }
 .more { margin: 30px 0 0; text-align: center; color: var(--muted); }
 kbd {
   font: 13px ui-monospace, "SF Mono", Menlo, monospace;
@@ -148,7 +145,6 @@ footer a { color: var(--text); }
   .command .prompt { display: none; }
   /* The whole command stays visible: it wraps instead of scrolling. */
   .command code { white-space: normal; overflow-x: visible; }
-  nav .links a[href="#previews"] { display: none; }
 }
 </style>
 </head>
@@ -157,9 +153,8 @@ footer a { color: var(--text); }
   <nav>
     <a class="brand" href="#"><img src="favicon.png" alt="">RAD</a>
     <div class="links">
-      <a href="#previews">Previews</a>
-      <a href="#install">Install</a>
       <a href="#features">Features</a>
+      <a href="#install">Install</a>
       <a href="https://github.com/igr/rad">GitHub</a>
     </div>
   </nav>
@@ -175,35 +170,126 @@ footer a { color: var(--text); }
     <p class="warning"><span class="sign" aria-hidden="true">⚠︎</span> Built for myself only. No plugins, minimal configuration, fast.</p>
   </header>
 
-  <section id="previews">
+  <section id="features">
     <h2>Three views in every window</h2>
-    <p class="sub">Switch with <kbd>⌘1</kbd> <kbd>⌘2</kbd> <kbd>⌘3</kbd>. Light and dark themes.</p>
-    <div class="tabs" role="tablist" hidden>
-      <button class="tab" role="tab" data-view="browse" aria-selected="true">Browse</button>
-      <button class="tab" role="tab" data-view="review" aria-selected="false">Review</button>
-      <button class="tab" role="tab" data-view="terminal" aria-selected="false">Terminal</button>
-    </div>
-    <figure data-view="browse">
-      <picture>
-        <source srcset="images/browse-dark.png" media="(prefers-color-scheme: dark)">
-        <img src="images/browse-light.png" alt="RAD Browse view: file tree, editor and outline" loading="lazy">
-      </picture>
-      <figcaption>Browse: the file tree, the editor with Go to Definition and References, and the outline.</figcaption>
-    </figure>
-    <figure data-view="review">
-      <picture>
-        <source srcset="images/review-dark.png" media="(prefers-color-scheme: dark)">
-        <img src="images/review-light.png" alt="RAD Review view: changed files, a diff and the commit tree" loading="lazy">
-      </picture>
-      <figcaption>Review: the changes of the branch, a diff, and the commit tree.</figcaption>
-    </figure>
-    <figure data-view="terminal">
-      <picture>
-        <source srcset="images/terminal-dark.png" media="(prefers-color-scheme: dark)">
-        <img src="images/terminal-light.png" alt="RAD Terminal view: one terminal tab split in two halves" loading="lazy">
-      </picture>
-      <figcaption>Terminal: real terminal sessions for each project, for your shell or an AI coding agent, here with one tab split in two.</figcaption>
-    </figure>
+    <p class="sub">Switch with <kbd>⌘1</kbd> <kbd>⌘2</kbd> <kbd>⌘3</kbd>. Light and dark themes. Everything stays on your Mac, in your own Git repositories.</p>
+    <article class="view" id="browse">
+      <div class="head">
+        <h3>Browse</h3>
+        <p class="what">Read the code</p>
+      </div>
+      <figure>
+        <picture>
+          <source srcset="images/browse-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="images/browse-light.png" alt="RAD Browse view: file tree, editor and outline" width="2560" height="1640" loading="lazy">
+        </picture>
+        <figcaption>The file tree, the editor with Go to Definition and References, and the outline.</figcaption>
+      </figure>
+      <div class="card">
+        <ul>
+          <li>Go to File <kbd>⌘K</kbd> and Find in Project <kbd>⌘⇧F</kbd></li>
+          <li>Go to Definition <kbd>⌘B</kbd> and Find References <kbd>⌘U</kbd> for Java, Kotlin, TypeScript, JavaScript and Rust</li>
+          <li>Highlighting for many languages, an outline, and previews of pictures and Markdown</li>
+          <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
+        </ul>
+        <details>
+          <summary>All <span class="count"></span> features</summary>
+          <ul>
+            <li>File tree with Git colors, and compact folders such as <code>src/main/java</code> on one row; the Show button hides build folders and hidden files</li>
+            <li>Go to File <kbd>⌘K</kbd>: type a name, pick a recent file, or paste a <code>file:line</code>; files whose name matches come first, and files that Git ignores come last</li>
+            <li>Locate shows the open file in the project tree</li>
+            <li>Go to Line <kbd>⌘L</kbd>, Find in Project <kbd>⌘⇧F</kbd>, Find in File <kbd>⌘F</kbd>, Replace in File <kbd>⌥⌘F</kbd></li>
+            <li>Highlighting for Java, Kotlin, Rust, TypeScript, JavaScript, Python, Go, Swift, C, C++ and more, and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
+            <li>One click shows a file in a preview tab with an italic name, and the next click reuses that tab; a double click or an edit keeps it</li>
+            <li>Step through the files of the tree with <kbd>⌃⌘↓</kbd> <kbd>⌃⌘↑</kbd>, each in the preview tab</li>
+            <li>Files open read-only: <kbd>⌘E</kbd> or the Edit button under the editor makes one editable, with its name in bold, and <kbd>⌘S</kbd> saves it, as do View and leaving the editor; a save trims the spaces at the end of the lines you changed, unless you turn that off in the Edit menu</li>
+            <li>Pictures show as pictures, with − Fit + to zoom: PNG, JPEG, GIF, WebP, SVG and more; Markdown has a formatted Preview</li>
+            <li>Go to Definition <kbd>⌘B</kbd> or <kbd>⌘</kbd>-click (on a declaration it lists the references), and Find References <kbd>⌘U</kbd> for Java, Kotlin, TypeScript, JavaScript and Rust; both are also buttons next to Outline</li>
+            <li>When a language server fails, Details… tells why, with Settings… and Restart at hand</li>
+            <li>Turn the language server of one project off when it keeps the CPU busy: right-click the project, or use Language → Language Server</li>
+            <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
+            <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
+            <li>Right-click a file in the tree to reveal it in Finder or open it in its default app; a binary or very large file has an Open with Default App button</li>
+            <li>A ▶︎ beside each <code>justfile</code> recipe runs it in a terminal</li>
+          </ul>
+        </details>
+      </div>
+    </article>
+    <article class="view" id="terminal">
+      <div class="head">
+        <h3>Terminal</h3>
+        <p class="what">Ask the agents</p>
+      </div>
+      <figure>
+        <picture>
+          <source srcset="images/terminal-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="images/terminal-light.png" alt="RAD Terminal view: one terminal tab split in two halves" width="2560" height="1640" loading="lazy">
+        </picture>
+        <figcaption>Real terminal sessions for each project, for your shell or an AI coding agent, here with one tab split in two.</figcaption>
+      </figure>
+      <div class="card">
+        <ul>
+          <li>Start Claude, Codex, OpenCode or Antigravity with one click, or resume a past Claude or Codex session</li>
+          <li>Real terminal sessions (Ghostty) for each project, in your login shell; they keep running while you browse and review</li>
+          <li>Split a tab in two with Split Right <kbd>⌘D</kbd> or Split Down <kbd>⇧⌘D</kbd></li>
+          <li><kbd>⌘</kbd>-click a path in the output to open it in Browse at its line</li>
+        </ul>
+        <details>
+          <summary>All <span class="count"></span> features</summary>
+          <ul>
+            <li>Real terminal sessions (Ghostty) for each project, in your login shell, each in its own tab</li>
+            <li>Start Claude, Codex, OpenCode or Antigravity with one click in the top row or on the New Session tab <kbd>⌘T</kbd>, or resume a past Claude or Codex session; add your own commands</li>
+            <li>Agent Settings: turn each agent on or off and choose the command that starts it, such as <code>clauded</code>; a resume uses it too</li>
+            <li>Agents and your own commands start after your shell's prompt hooks, so direnv loads the project's <code>.envrc</code> first</li>
+            <li>The top row also has Terminal for a new shell, Rename, and Split Right <kbd>⌘D</kbd> and Split Down <kbd>⇧⌘D</kbd> to split a tab in two; move between the halves with <kbd>⌘[</kbd> <kbd>⌘]</kbd></li>
+            <li>The line above each terminal shows the command the session started with and its folder, and Start Again once it has ended; the tab's dot is green while it runs</li>
+            <li>Sessions keep running while you browse and review</li>
+            <li>Switch sessions with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
+            <li><kbd>⌘</kbd>-click a path to open it in Browse at its line, also in the output of <code>grep -n</code> or <code>git diff</code>, or a link to open it in your browser</li>
+            <li>Right-click a project for New Shell, even a closed one</li>
+          </ul>
+        </details>
+      </div>
+    </article>
+    <article class="view" id="review">
+      <div class="head">
+        <h3>Review</h3>
+        <p class="what">Decide what goes in</p>
+      </div>
+      <figure>
+        <picture>
+          <source srcset="images/review-dark.png" media="(prefers-color-scheme: dark)">
+          <img src="images/review-light.png" alt="RAD Review view: changed files, a diff and the commit tree" width="2560" height="1640" loading="lazy">
+        </picture>
+        <figcaption>The changes of the branch, a diff, and the commit tree.</figcaption>
+      </figure>
+      <div class="card">
+        <ul>
+          <li>Uncommitted changes, or the commits of the branch against a base you choose</li>
+          <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source</li>
+          <li>Check files, Stage and Commit <kbd>⌘Enter</kbd>; Discard a change, with Undo</li>
+          <li>Pull, Push and a Pull Request button; the commit tree and the branch list</li>
+        </ul>
+        <details>
+          <summary>All <span class="count"></span> features</summary>
+          <ul>
+            <li>Uncommitted changes, or the commits of the branch against a base you choose, in a tree of folders with line counts such as +12 −3; click a group such as Staged to collapse it</li>
+            <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source; a changed picture shows the old and the new picture</li>
+            <li>A file of HEAD, the index, the base, the parent or a commit opens in Browse read-only, with the side's icon on its tab</li>
+            <li>Check files, Stage and Commit <kbd>⌘Enter</kbd>; generate the message with a command you choose, or reuse the last commit's; a failed commit shows Git's whole output, hooks included</li>
+            <li>Right-click a file, folder or group to Unstage or Discard it, or a new file to add it to <code>.gitignore</code>; nothing asks first, and the note after a discard has Undo</li>
+            <li>The commit tree with HEAD, branch, origin, tag and base badges, and each commit's details; right-click a commit to copy its id or message, or open it on GitHub</li>
+            <li>Pick the branch the tree shows, local or on origin, newest first; check out a branch or a tag from the tree, or start a new branch</li>
+            <li>A picked branch also lists the files it changed since the base, with their diffs and with nothing checked out</li>
+            <li>Right-click a branch in the list to check it out, use it as the base, copy its name, open it on GitHub, or delete a local branch: RAD first says how many commits the delete loses</li>
+            <li>Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
+            <li>A Pull Request button opens GitHub's page that creates the pull request for your branch</li>
+            <li>The modes, Commit and the Git commands are also in the Review menu and the command palette</li>
+          </ul>
+        </details>
+      </div>
+    </article>
+    <p class="more">And there's more, but it's shy. Tap <kbd>⇧</kbd> twice: the command palette gives it all away.</p>
   </section>
 
   <section id="install">
@@ -224,97 +310,15 @@ footer a { color: var(--text); }
     </div>
   </section>
 
-  <section id="features">
-    <h2>Features</h2>
-    <p class="sub">Everything stays on your Mac, in your own Git repositories.</p>
-    <div class="features">
-      <div class="card browse">
-        <div class="head">
-          <h3>Browse</h3>
-          <p class="what">Read the code</p>
-        </div>
-        <ul>
-          <li>File tree with Git colors, and compact folders such as <code>src/main/java</code> on one row; the Show button hides build folders and hidden files</li>
-          <li>Go to File <kbd>⌘K</kbd>: type a name, pick a recent file, or paste a <code>file:line</code>; files whose name matches come first, and files that Git ignores come last</li>
-          <li>Locate shows the open file in the project tree</li>
-          <li>Go to Line <kbd>⌘L</kbd>, Find in Project <kbd>⌘⇧F</kbd>, Find in File <kbd>⌘F</kbd>, Replace in File <kbd>⌥⌘F</kbd></li>
-          <li>Highlighting for Java, Kotlin, Rust, TypeScript, JavaScript, Python, Go, Swift, C, C++ and more, and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
-          <li>One click shows a file in a preview tab with an italic name, and the next click reuses that tab; a double click or an edit keeps it</li>
-          <li>Step through the files of the tree with <kbd>⌃⌘↓</kbd> <kbd>⌃⌘↑</kbd>, each in the preview tab</li>
-          <li>Files open read-only: <kbd>⌘E</kbd> or the Edit button under the editor makes one editable, with its name in bold, and <kbd>⌘S</kbd> saves it, as do View and leaving the editor; a save trims the spaces at the end of the lines you changed, unless you turn that off in the Edit menu</li>
-          <li>Pictures show as pictures, with − Fit + to zoom: PNG, JPEG, GIF, WebP, SVG and more; Markdown has a formatted Preview</li>
-          <li>Go to Definition <kbd>⌘B</kbd> or <kbd>⌘</kbd>-click (on a declaration it lists the references), and Find References <kbd>⌘U</kbd> for Java, Kotlin, TypeScript, JavaScript and Rust; both are also buttons next to Outline</li>
-          <li>When a language server fails, Details… tells why, with Settings… and Restart at hand</li>
-          <li>Turn the language server of one project off when it keeps the CPU busy: right-click the project, or use Language → Language Server</li>
-          <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
-          <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
-          <li>Right-click a file in the tree to reveal it in Finder or open it in its default app; a binary or very large file has an Open with Default App button</li>
-          <li>A ▶︎ beside each <code>justfile</code> recipe runs it in a terminal</li>
-        </ul>
-      </div>
-      <div class="card terminal">
-        <div class="head">
-          <h3>Terminal</h3>
-          <p class="what">Ask the agents</p>
-        </div>
-        <ul>
-          <li>Real terminal sessions (Ghostty) for each project, in your login shell, each in its own tab</li>
-          <li>Start Claude, Codex, OpenCode or Antigravity with one click in the top row or on the New Session tab <kbd>⌘T</kbd>, or resume a past Claude or Codex session; add your own commands</li>
-          <li>Agent Settings: turn each agent on or off and choose the command that starts it, such as <code>clauded</code>; a resume uses it too</li>
-          <li>Agents and your own commands start after your shell's prompt hooks, so direnv loads the project's <code>.envrc</code> first</li>
-          <li>The top row also has Terminal for a new shell, Rename, and Split Right <kbd>⌘D</kbd> and Split Down <kbd>⇧⌘D</kbd> to split a tab in two; move between the halves with <kbd>⌘[</kbd> <kbd>⌘]</kbd></li>
-          <li>The line above each terminal shows the command the session started with and its folder, and Start Again once it has ended; the tab's dot is green while it runs</li>
-          <li>Sessions keep running while you browse and review</li>
-          <li>Switch sessions with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
-          <li><kbd>⌘</kbd>-click a path to open it in Browse at its line, also in the output of <code>grep -n</code> or <code>git diff</code>, or a link to open it in your browser</li>
-          <li>Right-click a project for New Shell, even a closed one</li>
-        </ul>
-      </div>
-      <div class="card review">
-        <div class="head">
-          <h3>Review</h3>
-          <p class="what">Decide what goes in</p>
-        </div>
-        <ul>
-          <li>Uncommitted changes, or the commits of the branch against a base you choose, in a tree of folders with line counts such as +12 −3; click a group such as Staged to collapse it</li>
-          <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source; a changed picture shows the old and the new picture</li>
-          <li>A file of HEAD, the index, the base, the parent or a commit opens in Browse read-only, with the side's icon on its tab</li>
-          <li>Check files, Stage and Commit <kbd>⌘Enter</kbd>; generate the message with a command you choose, or reuse the last commit's; a failed commit shows Git's whole output, hooks included</li>
-          <li>Right-click a file, folder or group to Unstage or Discard it, or a new file to add it to <code>.gitignore</code>; nothing asks first, and the note after a discard has Undo</li>
-          <li>The commit tree with HEAD, branch, origin, tag and base badges, and each commit's details; right-click a commit to copy its id or message, or open it on GitHub</li>
-          <li>Pick the branch the tree shows, local or on origin, newest first; check out a branch or a tag from the tree, or start a new branch</li>
-          <li>A picked branch also lists the files it changed since the base, with their diffs and with nothing checked out</li>
-          <li>Right-click a branch in the list to check it out, use it as the base, copy its name, open it on GitHub, or delete a local branch: RAD first says how many commits the delete loses</li>
-          <li>Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
-          <li>A Pull Request button opens GitHub's page that creates the pull request for your branch</li>
-          <li>The modes, Commit and the Git commands are also in the Review menu and the command palette</li>
-        </ul>
-      </div>
-    </div>
-    <p class="more">And there's more, but it's shy. Tap <kbd>⇧</kbd> twice: the command palette gives it all away.</p>
-  </section>
-
   <footer>
     Built with Rust, <a href="https://github.com/zed-industries/zed">GPUI</a> and an embedded <a href="https://ghostty.org">Ghostty</a> terminal.
     <a href="https://github.com/igr/rad">Source, issues and releases on GitHub</a>.
   </footer>
 </div>
 <script>
-document.documentElement.classList.add("js");
-const tabs = document.querySelector(".tabs");
-const figures = document.querySelectorAll("#previews figure");
-tabs.hidden = false;
-function show(view) {
-  for (const tab of tabs.querySelectorAll(".tab")) {
-    tab.setAttribute("aria-selected", String(tab.dataset.view === view));
-  }
-  for (const figure of figures) figure.hidden = figure.dataset.view !== view;
+for (const details of document.querySelectorAll("details")) {
+  details.querySelector(".count").textContent = details.querySelectorAll("li").length;
 }
-tabs.addEventListener("click", (event) => {
-  const tab = event.target.closest(".tab");
-  if (tab) show(tab.dataset.view);
-});
-show("browse");
 for (const button of document.querySelectorAll(".copy")) {
   button.addEventListener("click", async () => {
     const text = document.getElementById(button.dataset.copy).textContent;
