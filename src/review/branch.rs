@@ -1,4 +1,4 @@
-//! Branch comparisons: the merge base with a base branch against HEAD.
+//! Branch comparisons: the merge base with a base branch against HEAD, or against a branch.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -18,7 +18,7 @@ pub struct BranchDiff {
     pub base: String,
     pub merge_base: String,
     pub head: String,
-    /// Commits on HEAD since the merge base.
+    /// Commits on `head` since the merge base.
     pub commits: usize,
     pub changes: Arc<[Change]>,
 }
@@ -61,7 +61,7 @@ pub(crate) fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
     Ok((out.code == Some(0) && bare).then_some(id))
 }
 
-/// The merge base of a base and HEAD.
+/// The merge base of a base and a tip: HEAD, or a branch.
 #[derive(Debug)]
 pub struct MergeBase {
     /// The base as typed, or the default that was found.
@@ -72,14 +72,35 @@ pub struct MergeBase {
 
 /// Compares the merge base of `base` (default `main`, then `master`) and HEAD with HEAD.
 pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome> {
+    match find_merge_base(worktree, base)? {
+        Ok(found) => compare(worktree, found, Category::BranchCommits),
+        Err(text) => Ok(BranchOutcome::Note(text)),
+    }
+}
+
+/// Compares the merge base of `base` and the branch `name`, a full ref name, with that branch.
+/// Nothing is checked out. In the result, `head` is the branch's commit.
+pub fn branch_changes(worktree: &Path, base: Option<&str>, name: &str) -> Result<BranchOutcome> {
+    let Some(tip) = resolve(worktree, name)? else {
+        return Ok(BranchOutcome::Note("The branch is gone.".into()));
+    };
+    let title = name
+        .strip_prefix("refs/heads/")
+        .or_else(|| name.strip_prefix("refs/remotes/"))
+        .unwrap_or(name);
+    match merge_base_with(worktree, base, tip, title)? {
+        Ok(found) => compare(worktree, found, Category::Branch),
+        Err(text) => Ok(BranchOutcome::Note(text)),
+    }
+}
+
+/// The commits and the changed files from the merge base to the tip, as rows of `category`.
+fn compare(worktree: &Path, found: MergeBase, category: Category) -> Result<BranchOutcome> {
     let MergeBase {
         base,
         merge_base,
         head,
-    } = match find_merge_base(worktree, base)? {
-        Ok(found) => found,
-        Err(text) => return Ok(BranchOutcome::Note(text)),
-    };
+    } = found;
     let range = format!("{merge_base}..{head}");
     let commits = git::run(
         worktree,
@@ -108,7 +129,10 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
     if out.truncated {
         bail!("git diff output exceeded 64 MB");
     }
-    let changes = parse_raw(&out.stdout)?;
+    let mut changes = parse_raw(&out.stdout)?;
+    for change in &mut changes {
+        change.category = category;
+    }
     Ok(BranchOutcome::Ready(BranchDiff {
         base,
         merge_base,
@@ -121,10 +145,20 @@ pub fn branch_diff(worktree: &Path, base: Option<&str>) -> Result<BranchOutcome>
 /// Finds the merge base of `base` (default `main`, then `master`) and HEAD. The inner error is
 /// the note to show instead of a comparison.
 pub fn find_merge_base(worktree: &Path, base: Option<&str>) -> Result<Result<MergeBase, String>> {
-    let note = |text: String| Ok(Err(text));
     let Some(head) = resolve(worktree, "HEAD")? else {
-        return note("No commits yet.".into());
+        return Ok(Err("No commits yet.".into()));
     };
+    merge_base_with(worktree, base, head, "HEAD")
+}
+
+/// The merge base of `base` and the commit `head`, which the notes call `title`.
+fn merge_base_with(
+    worktree: &Path,
+    base: Option<&str>,
+    head: String,
+    title: &str,
+) -> Result<Result<MergeBase, String>> {
+    let note = |text: String| Ok(Err(text));
     let (base, base_id) = match base.map(str::trim).filter(|b| !b.is_empty()) {
         Some(name) => {
             if let Err(text) = check_base(name) {
@@ -164,7 +198,7 @@ pub fn find_merge_base(worktree: &Path, base: Option<&str>) -> Result<Result<Mer
         4096,
     )?;
     if out.code == Some(1) {
-        return note(format!("HEAD and \"{base}\" have no common commit."));
+        return note(format!("{title} and \"{base}\" have no common commit."));
     }
     let merge_base = out.ok().context("git merge-base failed")?.text();
     Ok(Ok(MergeBase {
@@ -422,6 +456,51 @@ mod tests {
         assert!(text.contains("+two committed"), "{text}");
         assert!(text.contains("+four committed"), "{text}");
         assert!(!text.contains("five unstaged"), "{text}");
+    }
+
+    #[test]
+    fn a_branch_is_compared_with_the_base_without_a_checkout() {
+        let (_dir, fx) = make_fixture();
+        let root = fx.join("branch");
+        let head = ready(branch_diff(&root, None).unwrap());
+        let d = ready(branch_changes(&root, None, "refs/heads/feature").unwrap());
+        assert_eq!((d.base.as_str(), d.commits), ("main", 2));
+        assert_eq!((&d.merge_base, &d.head), (&head.merge_base, &head.head));
+        assert_eq!(rows(&d), rows(&head));
+        assert!(d.changes.iter().all(|c| c.category == Category::Branch));
+        assert!(patch_text(&root, &d, "change.txt").contains("+four committed"));
+        // The base's own branch has nothing since the base.
+        let main = ready(branch_changes(&root, None, "refs/heads/main").unwrap());
+        assert_eq!(main.commits, 0);
+        assert!(main.changes.is_empty());
+        // Another branch than HEAD's: what main has since the two split.
+        let other = ready(branch_changes(&root, Some("feature"), "refs/heads/main").unwrap());
+        assert_eq!((other.base.as_str(), other.commits), ("feature", 1));
+        assert_eq!(other.merge_base, head.merge_base);
+        assert_eq!(
+            rows(&other),
+            [("keep.txt".to_string(), ChangeKind::Modified)]
+        );
+    }
+
+    #[test]
+    fn a_branch_that_is_gone_or_unrelated_gives_a_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git_isolated(&root, &["-c", "init.defaultBranch=master", "init", "-q"]);
+        std::fs::write(root.join("a.txt"), "a\n").unwrap();
+        git_isolated(&root, &["add", "a.txt"]);
+        git_isolated(&root, &["commit", "-qm", "a"]);
+        git_isolated(&root, &["checkout", "-q", "--orphan", "other"]);
+        git_isolated(&root, &["commit", "-qm", "other"]);
+        git_isolated(&root, &["checkout", "-q", "master"]);
+        let note_of = |name: &str| note(branch_changes(&root, None, name).unwrap());
+        assert_eq!(note_of("refs/heads/gone"), "The branch is gone.");
+        assert_eq!(note_of("refs/remotes/origin/x"), "The branch is gone.");
+        assert_eq!(
+            note_of("refs/heads/other"),
+            "other and \"master\" have no common commit."
+        );
     }
 
     /// Porcelain `git diff` against working files rewrites the index when a tracked file was

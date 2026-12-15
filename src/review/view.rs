@@ -77,6 +77,25 @@ impl<T> Load<T> {
     }
 }
 
+impl Load<BranchOutcome> {
+    /// The merge base and the tip of a loaded comparison, for a row's patch.
+    fn range(&self) -> Option<(String, String)> {
+        match self {
+            Load::Ready(BranchOutcome::Ready(d)) => Some((d.merge_base.clone(), d.head.clone())),
+            _ => None,
+        }
+    }
+
+    /// The rows of the comparison; none when it gave a note or failed. `None` while it loads.
+    fn rows(&self) -> Option<&[Change]> {
+        match self {
+            Load::Loading => None,
+            Load::Ready(BranchOutcome::Ready(d)) => Some(&d.changes[..]),
+            Load::Ready(BranchOutcome::Note(_)) | Load::Failed(_) => Some(&[]),
+        }
+    }
+}
+
 /// Review's Tree: the history of the shown worktree, or of its picked branch.
 struct TreeState {
     worktree: PathBuf,
@@ -112,6 +131,19 @@ impl ShownCommit {
     }
 }
 
+/// The branch the list shows after a click in the branch list: what it changed since the base.
+struct ShownBranch {
+    worktree: PathBuf,
+    /// The full ref name, such as `refs/heads/main`.
+    name: String,
+    diff: Load<BranchOutcome>,
+    /// A read is running; `again` asks for one more after it (the base or the Git folders changed
+    /// meanwhile).
+    reading: bool,
+    again: bool,
+    _task: Option<Task<()>>,
+}
+
 /// Tree menu: Branch commits compares against this commit from now on.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -120,11 +152,26 @@ struct UseAsBase {
     id: String,
 }
 
-/// Tree menu: copies the full commit id.
+/// Tree menu and branch list menu: copies a commit id or a branch name.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
-struct CopyCommitId {
-    id: String,
+struct CopyText {
+    text: String,
+}
+
+/// Branch list menu: the Tree shows the graph of this branch, a full ref name.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct ShowInTree {
+    name: String,
+}
+
+/// Branch list menu: deletes the local branch `name` of `worktree`, after a dialog.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct DeleteBranch {
+    worktree: PathBuf,
+    name: String,
 }
 
 /// Tree menu: copies the commit's whole message.
@@ -305,15 +352,18 @@ struct BranchRows {
     /// What shows in place of the rows while the branches are read, or why that failed. The search
     /// field stays on screen, so it keeps the focus that Branches gives it.
     note: Option<SharedString>,
+    /// Review, which shows the right-click menu of a row.
+    view: WeakEntity<ReviewView>,
 }
 
 impl BranchRows {
-    fn new(groups: Vec<SelectGroup<PickRow>>) -> Self {
+    fn new(groups: Vec<SelectGroup<PickRow>>, view: WeakEntity<ReviewView>) -> Self {
         Self {
             rows: SearchableVec::new(groups),
             query: String::new(),
             pick: TreePick::HeadAndLocal,
             note: None,
+            view,
         }
     }
 
@@ -361,10 +411,17 @@ impl kit_list::ListDelegate for BranchRows {
         cx: &mut Context<kit_list::ListState<Self>>,
     ) -> Option<kit_list::ListItem> {
         let row = self.rows.item(ix)?;
+        let (view, pick) = (self.view.clone(), row.pick.clone());
         let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
             .check_icon(Icon::new(IconName::Check))
             .confirmed(row.pick == self.pick)
-            .child(row.render(window, cx));
+            .child(row.render(window, cx))
+            .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
+                cx.stop_propagation();
+                let _ = view.update(cx, |this, cx| {
+                    this.show_branch_menu(&pick, ev.position, window, cx)
+                });
+            });
         Some(item)
     }
 
@@ -500,6 +557,85 @@ fn listed(pick: &TreePick, lists: &BranchLists) -> bool {
             .any(|t| TreePick::origin(&t.name) == *pick)
 }
 
+/// The branch of a row of the branch list, for its right-click menu.
+#[derive(Clone, Debug, PartialEq)]
+struct BranchTarget {
+    /// The full ref name, as the Tree's pick has it.
+    full: String,
+    /// As the list names it: `main`, or `origin/main`.
+    title: String,
+    /// Without `origin/`: what Checkout and Delete Branch take.
+    name: String,
+    /// A local branch, not one of origin's.
+    local: bool,
+}
+
+/// The branch of the row `pick`; `None` for the first row, HEAD and the local branches.
+fn branch_target(pick: &TreePick) -> Option<BranchTarget> {
+    let TreePick::Branch(full) = pick else {
+        return None;
+    };
+    let (name, local) = match full.strip_prefix("refs/heads/") {
+        Some(name) => (name, true),
+        None => (full.strip_prefix("refs/remotes/origin/")?, false),
+    };
+    Some(BranchTarget {
+        full: full.clone(),
+        title: pick_title(pick),
+        name: name.to_string(),
+        local,
+    })
+}
+
+/// An item of the right-click menu of a branch row.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BranchItem {
+    Checkout { off: bool },
+    ShowInTree,
+    UseAsBase,
+    CopyName,
+    OpenOnGitHub,
+    Separator,
+    Delete { off: bool },
+}
+
+/// The right-click menu of a branch row, in its order. `current`: the checked-out branch; `busy`:
+/// a Git action runs; `github`: origin is on GitHub. Checkout and Delete Branch are off for the
+/// checked-out branch and while a Git action runs. Only origin's branches have a page on GitHub,
+/// and only local branches can be deleted: deleting origin's would delete it for everyone.
+fn branch_items(
+    target: &BranchTarget,
+    current: Option<&str>,
+    busy: bool,
+    github: bool,
+) -> Vec<BranchItem> {
+    let off = busy || current == Some(target.name.as_str());
+    let mut items = vec![
+        BranchItem::Checkout { off },
+        BranchItem::ShowInTree,
+        BranchItem::UseAsBase,
+        BranchItem::CopyName,
+    ];
+    if target.local {
+        items.extend([BranchItem::Separator, BranchItem::Delete { off }]);
+    } else if github {
+        items.push(BranchItem::OpenOnGitHub);
+    }
+    items
+}
+
+/// What the Delete Branch dialog says: how many commits only the branch `name` has (`own`), which
+/// go with it.
+fn delete_note(name: &str, own: usize) -> String {
+    match own {
+        0 => format!(
+            "No commit is lost: all commits of {name} are also on another branch or under a tag."
+        ),
+        1 => format!("1 commit is only on {name}. Deleting the branch loses it."),
+        n => format!("{n} commits are only on {name}. Deleting the branch loses them."),
+    }
+}
+
 /// The Tree's menu and the commit details: check out a branch or a tag.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -535,19 +671,7 @@ impl WorktreeReview {
                 _ => None,
             };
         }
-        match &self.branch {
-            Load::Loading => None,
-            Load::Ready(BranchOutcome::Ready(d)) => Some(&d.changes[..]),
-            Load::Ready(BranchOutcome::Note(_)) | Load::Failed(_) => Some(&[]),
-        }
-    }
-
-    /// Merge base and HEAD of the loaded branch comparison.
-    fn branch_range(&self) -> Option<(String, String)> {
-        match &self.branch {
-            Load::Ready(BranchOutcome::Ready(d)) => Some((d.merge_base.clone(), d.head.clone())),
-            _ => None,
-        }
+        self.branch.rows()
     }
 }
 
@@ -613,10 +737,13 @@ fn is_branch(category: Category) -> bool {
     category == Category::BranchCommits
 }
 
-/// Rows of a comparison between two commits (Branch commits, a commit of the Tree): their patch
-/// needs the two ids.
+/// Rows of a comparison between two commits (Branch commits, a commit of the Tree, a branch of the
+/// branch list): their patch needs the two ids.
 fn two_commits(category: Category) -> bool {
-    matches!(category, Category::BranchCommits | Category::Commit)
+    matches!(
+        category,
+        Category::BranchCommits | Category::Commit | Category::Branch
+    )
 }
 
 /// The lines of a commit message that the commit details show while it is collapsed.
@@ -783,6 +910,40 @@ fn commits_since(n: usize, base: &str) -> String {
     format!("{n} commit{s} since {}", base_name(base))
 }
 
+/// What the list shows in place of the rows of a comparison with the base, and in which tone:
+/// that it is read, why there is none, or that nothing changed. `None`: it has rows.
+fn comparison_note(branch: &Load<BranchOutcome>) -> Option<(String, Tone)> {
+    match branch {
+        Load::Loading => Some(("Reading branch…".into(), Tone::Muted)),
+        Load::Failed(e) => Some((format!("Branch comparison failed: {e}"), Tone::Danger)),
+        Load::Ready(BranchOutcome::Note(text)) => Some((text.clone(), Tone::Warning)),
+        Load::Ready(BranchOutcome::Ready(d)) if d.changes.is_empty() => {
+            let what = if d.commits == 0 { "commits" } else { "changes" };
+            let text = format!("No {what} since {}.", base_name(&d.base));
+            Some((text, Tone::Muted))
+        }
+        Load::Ready(BranchOutcome::Ready(_)) => None,
+    }
+}
+
+/// What a finished read of the shown branch does: (its result shows, one more read runs). The
+/// result of a read that compared with an old base does not show. One more read runs when the Git
+/// folders changed meanwhile (`again`), and for a new base.
+fn after_read(same_base: bool, again: bool) -> (bool, bool) {
+    (same_base, again || !same_base)
+}
+
+/// The badge of the branch that the list shows: its name as the branch list has it, in the
+/// colors of a local branch or of a remote's.
+fn branch_badge(name: &str) -> (String, RefKind) {
+    let kind = if name.starts_with("refs/heads/") {
+        RefKind::Branch
+    } else {
+        RefKind::Remote
+    };
+    (pick_title(&TreePick::Branch(name.to_string())), kind)
+}
+
 /// The base button of Review's top row.
 #[derive(Debug, PartialEq)]
 struct BaseButton {
@@ -941,7 +1102,7 @@ fn change_tree(
     out
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Tone {
     Muted,
     Danger,
@@ -1020,7 +1181,9 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
         DiffSide::Modified => match change.category {
             Category::Staged => snapshot(GitRev::Index, &change.path, &change.new_blob),
             Category::BranchCommits => snapshot(GitRev::Head, &change.path, &change.new_blob),
-            Category::Commit => snapshot(GitRev::Commit, &change.path, &change.new_blob),
+            Category::Commit | Category::Branch => {
+                snapshot(GitRev::Commit, &change.path, &change.new_blob)
+            }
             Category::Unstaged | Category::Untracked | Category::Conflicted => {
                 Some(DocUri::File(worktree.join(change.path.as_path())))
             }
@@ -1028,7 +1191,7 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
         DiffSide::Original => {
             let rev = match change.category {
                 Category::Staged => GitRev::Head,
-                Category::BranchCommits => GitRev::Base,
+                Category::BranchCommits | Category::Branch => GitRev::Base,
                 Category::Commit => GitRev::Parent,
                 Category::Unstaged | Category::Untracked | Category::Conflicted => GitRev::Index,
             };
@@ -1155,8 +1318,8 @@ struct PictureSide {
     picture: Result<Arc<Image>, String>,
 }
 
-/// Review's actions on the remote: the bottom row's, and Checkout of the Tree and the commit
-/// details. One runs at a time.
+/// Review's actions on the remote and on branches: the bottom row's, Checkout of the Tree, the
+/// commit details and the branch list, and Delete Branch of the branch list. One runs at a time.
 #[derive(Clone, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
@@ -1168,6 +1331,12 @@ enum RemoteAction {
     Checkout(CheckoutTarget),
     /// Creates a branch of this name at the checked-out commit and switches to it.
     NewBranch(String),
+    /// Deletes the local branch `name`, merged or not. `own` commits are only on it and go with
+    /// it.
+    DeleteBranch {
+        name: String,
+        own: usize,
+    },
 }
 
 impl RemoteAction {
@@ -1179,7 +1348,14 @@ impl RemoteAction {
             Self::ForcePush => "Force Push",
             Self::Checkout(_) => "Checkout",
             Self::NewBranch(_) => "New Branch",
+            Self::DeleteBranch { .. } => "Delete Branch",
         }
+    }
+
+    /// The popup of this action stays until it is closed. A delete that loses commits names the
+    /// commit the branch was at, and that id is the way back to them.
+    fn keeps_popup(&self) -> bool {
+        matches!(self, Self::DeleteBranch { own, .. } if *own > 0)
     }
 
     /// The button's label (Checkout: the branch's age) while the action runs.
@@ -1191,6 +1367,7 @@ impl RemoteAction {
             Self::ForcePush => "Force Pushing…",
             Self::Checkout(_) => "Checking out…",
             Self::NewBranch(_) => "Creating…",
+            Self::DeleteBranch { .. } => "Deleting…",
         }
     }
 
@@ -1305,6 +1482,8 @@ pub struct ReviewView {
     tree_list: ListState,
     /// The commit the list shows instead of the mode's rows.
     shown_commit: Option<ShownCommit>,
+    /// The branch the list shows instead of the mode's rows; never together with a commit.
+    shown_branch: Option<ShownBranch>,
     /// The branches of the Tree's branch list, while the Tree is open.
     branches: Option<BranchesState>,
     /// What the Tree shows per worktree, until RAD quits; a worktree without one shows HEAD and
@@ -1340,8 +1519,9 @@ impl ReviewView {
                 DiffMode::Unified
             })
         });
+        let view = cx.weak_entity();
         let branch_list = cx.new(|cx| {
-            kit_list::ListState::new(BranchRows::new(Vec::new()), window, cx).searchable(true)
+            kit_list::ListState::new(BranchRows::new(Vec::new(), view), window, cx).searchable(true)
         });
         let subs = vec![
             cx.subscribe_in(&session, window, |this, _, ev: &SessionEvent, _, cx| {
@@ -1351,11 +1531,11 @@ impl ReviewView {
                 &branch_list,
                 window,
                 |this, list, ev: &kit_list::ListEvent, window, cx| match ev {
+                    // The list stays: Tree or Esc shows the pick's graph.
                     kit_list::ListEvent::Confirm(ix) => {
                         if let Some(pick) = list.read(cx).delegate().pick_at(*ix) {
-                            this.pick_tree(pick, cx);
+                            this.pick_branch(pick, cx);
                         }
-                        this.show_branches(false, window, cx);
                     }
                     kit_list::ListEvent::Cancel => this.show_branches(false, window, cx),
                     kit_list::ListEvent::Select(_) => {}
@@ -1405,6 +1585,7 @@ impl ReviewView {
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
             shown_commit: None,
+            shown_branch: None,
             branches: None,
             picks: HashMap::new(),
             branch_list,
@@ -1455,6 +1636,10 @@ impl ReviewView {
                     .branches
                     .as_ref()
                     .is_some_and(|b| git_changed(&b.worktree));
+                let shown_changed = self
+                    .shown_branch
+                    .as_ref()
+                    .is_some_and(|b| git_changed(&b.worktree));
                 for root in touched {
                     self.refresh(&root, cx);
                 }
@@ -1463,6 +1648,9 @@ impl ReviewView {
                 }
                 if branches_changed {
                     self.load_branches(cx);
+                }
+                if shown_changed {
+                    self.reload_shown_branch(cx);
                 }
             }
             SessionEvent::RefreshRequested { manual } => {
@@ -1555,6 +1743,7 @@ impl ReviewView {
         if self.branches.is_some() {
             self.load_branches(cx);
         }
+        self.reload_shown_branch(cx);
     }
 
     fn refresh(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
@@ -1610,7 +1799,10 @@ impl ReviewView {
                         Err(e) => w.status = Load::Failed(format!("{e:#}")),
                     }
                     let again = std::mem::take(&mut w.pending);
-                    if this.selection.as_ref().is_some_and(|s| s.worktree == root) {
+                    // The rows of a shown branch are read apart from the status.
+                    let status_row =
+                        |s: &ReviewSelection| s.worktree == root && s.category != Category::Branch;
+                    if this.selection.as_ref().is_some_and(status_row) {
                         this.revalidate_selection(cx);
                     }
                     if again {
@@ -1623,7 +1815,8 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// After a status refresh: keep the selection when it still exists, reload its patch.
+    /// After the rows were read again (the status, or a shown branch): keep the selection when it
+    /// still exists, reload its patch.
     fn revalidate_selection(&mut self, cx: &mut Context<Self>) {
         let Some(sel) = self
             .selection
@@ -1632,10 +1825,18 @@ impl ReviewView {
         else {
             return;
         };
-        let Some(w) = self.worktrees.iter().find(|w| w.info.root == sel.worktree) else {
-            return;
+        let list = if sel.category == Category::Branch {
+            self.shown_branch
+                .as_ref()
+                .filter(|b| b.worktree == sel.worktree)
+                .and_then(|b| b.diff.rows())
+        } else {
+            self.worktrees
+                .iter()
+                .find(|w| w.info.root == sel.worktree)
+                .and_then(|w| w.list_for(sel.category))
         };
-        let Some(list) = w.list_for(sel.category) else {
+        let Some(list) = list else {
             return;
         };
         match list
@@ -1758,13 +1959,14 @@ impl ReviewView {
             self.preview = Preview::Loading;
         }
         let worktree = sel.worktree.clone();
-        let range = if change.category == Category::Commit {
-            self.shown_commit.as_ref().and_then(ShownCommit::range)
-        } else {
-            self.worktrees
+        let range = match change.category {
+            Category::Commit => self.shown_commit.as_ref().and_then(ShownCommit::range),
+            Category::Branch => self.shown_branch.as_ref().and_then(|b| b.diff.range()),
+            _ => self
+                .worktrees
                 .iter()
                 .find(|w| w.info.root == sel.worktree)
-                .and_then(WorktreeReview::branch_range)
+                .and_then(|w| w.branch.range()),
         };
         let pictures = shows_as_pictures(change.path.as_path())
             .then(|| picture_targets(&worktree, &change))
@@ -1947,16 +2149,25 @@ impl ReviewView {
 
     /// The base of `worktree` changed (in this or another window): compare again.
     fn base_changed(&mut self, worktree: &std::path::Path, cx: &mut Context<Self>) {
+        let with_base = |c| matches!(c, Category::BranchCommits | Category::Branch);
         if self
             .selection
             .as_ref()
-            .is_some_and(|s| s.worktree == worktree && is_branch(s.category))
+            .is_some_and(|s| s.worktree == worktree && with_base(s.category))
         {
             self.clear_selection(cx);
         }
         if let Some(w) = self.worktrees.iter_mut().find(|w| w.info.root == worktree) {
             w.branch = Load::Loading;
             self.refresh(worktree, cx);
+        }
+        if let Some(b) = self
+            .shown_branch
+            .as_mut()
+            .filter(|b| b.worktree == worktree)
+        {
+            b.diff = Load::Loading;
+            self.reload_shown_branch(cx);
         }
         // The base mark of the tree follows the base.
         if self.tree.as_ref().is_some_and(|t| t.worktree == worktree) {
@@ -1994,7 +2205,7 @@ impl ReviewView {
             self.session
                 .update(cx, |s, cx| s.update_ui(cx, |ui| ui.toggle_review_tree()));
             if after.is_none() {
-                self.leave_commit(cx);
+                self.leave_shown(cx);
             }
             self.load_tree(cx);
             self.load_branches(cx);
@@ -2029,7 +2240,8 @@ impl ReviewView {
 
     /// Reads the local and origin's branches of the shown worktree, as the last fetch saw them,
     /// while the Tree is open. The old lists of the same worktree stay meanwhile. A pick that the
-    /// new lists no longer have goes, and the Tree shows HEAD and the local branches again.
+    /// new lists no longer have goes, and the Tree shows HEAD and the local branches again; a
+    /// shown branch that they no longer have goes too, and the mode's list comes back.
     fn load_branches(&mut self, cx: &mut Context<Self>) {
         let open = self.session.read(cx).ui(cx).review_tree;
         let Some(root) = self.shown_worktree(cx).filter(|_| open) else {
@@ -2062,9 +2274,18 @@ impl ReviewView {
                         (Load::Ready(lists), Some(pick)) => !listed(pick, lists),
                         _ => false,
                     };
+                    let shown_gone = match (&b.lists, &this.shown_branch) {
+                        (Load::Ready(lists), Some(shown)) if shown.worktree == root => {
+                            !listed(&TreePick::Branch(shown.name.clone()), lists)
+                        }
+                        _ => false,
+                    };
                     if gone {
                         this.picks.remove(&root);
                         this.load_tree(cx);
+                    }
+                    if shown_gone {
+                        this.leave_shown(cx);
                     }
                     cx.notify();
                 });
@@ -2208,6 +2429,19 @@ impl ReviewView {
         self.load_tree(cx);
     }
 
+    /// A click or Enter in the branch list: the Tree gets the pick, and the list on the left shows
+    /// what the branch changed, or the mode's rows again for HEAD and the local branches.
+    fn pick_branch(&mut self, pick: TreePick, cx: &mut Context<Self>) {
+        let Some(root) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+            return;
+        };
+        self.pick_tree(pick.clone(), cx);
+        match pick {
+            TreePick::HeadAndLocal => self.leave_shown(cx),
+            TreePick::Branch(name) => self.show_branch(root, name, cx),
+        }
+    }
+
     /// Turns the Branches button on or off. On, the Tree shows the branch list in place of the
     /// graph, with an empty search field to type in and the cursor on the pick.
     fn show_branches(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2233,15 +2467,21 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The tree follows the shown worktree; a shown commit of another worktree goes away.
+    /// The tree follows the shown worktree; a shown commit or branch of another worktree goes
+    /// away.
     fn sync_tree(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_worktree(cx);
+        let other = |worktree: &PathBuf| Some(worktree) != shown.as_ref();
         if self
             .shown_commit
             .as_ref()
-            .is_some_and(|c| Some(&c.worktree) != shown.as_ref())
+            .is_some_and(|c| other(&c.worktree))
+            || self
+                .shown_branch
+                .as_ref()
+                .is_some_and(|b| other(&b.worktree))
         {
-            self.leave_commit(cx);
+            self.leave_shown(cx);
         }
         let open = self.session.read(cx).ui(cx).review_tree;
         let current = self.tree.as_ref().map(|t| &t.worktree);
@@ -2257,6 +2497,7 @@ impl ReviewView {
             cx.notify();
             return;
         }
+        self.shown_branch = None;
         self.clear_selection(cx);
         let (root, id) = (worktree.clone(), commit.id.clone());
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -2289,14 +2530,94 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Goes back from a shown commit to the mode's list.
-    fn leave_commit(&mut self, cx: &mut Context<Self>) {
-        if self.shown_commit.take().is_some() {
-            if self
-                .selection
-                .as_ref()
-                .is_some_and(|s| s.category == Category::Commit)
-            {
+    /// Shows in the list what the branch `name`, a full ref name, changed since the base (a click
+    /// in the branch list). Nothing is checked out. A branch that shows already is read again: its
+    /// rows and the selection stay meanwhile.
+    fn show_branch(&mut self, worktree: PathBuf, name: String, cx: &mut Context<Self>) {
+        let diff = match self.shown_branch.take() {
+            Some(mut b) if b.worktree == worktree && b.name == name => {
+                if b.reading {
+                    b.again = true;
+                    self.shown_branch = Some(b);
+                    return;
+                }
+                b.diff
+            }
+            _ => {
+                self.shown_commit = None;
+                self.clear_selection(cx);
+                Load::Loading
+            }
+        };
+        let base = self
+            .session
+            .read(cx)
+            .store(cx)
+            .review_base
+            .get(&worktree)
+            .cloned();
+        let (root, full, used) = (worktree.clone(), name.clone(), base.clone());
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let (r, n) = (root.clone(), full.clone());
+            let read = cx
+                .background_spawn(async move { branch::branch_changes(&r, base.as_deref(), &n) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(b) = this
+                    .shown_branch
+                    .as_mut()
+                    .filter(|b| b.worktree == root && b.name == full)
+                else {
+                    return;
+                };
+                b.reading = false;
+                let again = std::mem::take(&mut b.again);
+                let base = this.session.read(cx).store(cx).review_base.get(&root);
+                let (show, more) = after_read(base == used.as_ref(), again);
+                if show {
+                    b.diff = Load::from_result(read);
+                    let branch_row = |s: &ReviewSelection| s.category == Category::Branch;
+                    if this.selection.as_ref().is_some_and(branch_row) {
+                        this.revalidate_selection(cx);
+                    }
+                }
+                if more {
+                    this.show_branch(root, full, cx);
+                }
+                cx.notify();
+            });
+        });
+        self.shown_branch = Some(ShownBranch {
+            worktree,
+            name,
+            diff,
+            reading: true,
+            again: false,
+            _task: Some(task),
+        });
+        cx.notify();
+    }
+
+    /// Reads the shown branch again: the Git folders or the base changed.
+    fn reload_shown_branch(&mut self, cx: &mut Context<Self>) {
+        if let Some(b) = &self.shown_branch {
+            self.show_branch(b.worktree.clone(), b.name.clone(), cx);
+        }
+    }
+
+    /// The list shows a commit of the Tree or a branch of the branch list, not the mode's rows.
+    fn shows_snapshot(&self) -> bool {
+        self.shown_commit.is_some() || self.shown_branch.is_some()
+    }
+
+    /// Goes back from a shown commit or branch to the mode's list.
+    fn leave_shown(&mut self, cx: &mut Context<Self>) {
+        let commit = self.shown_commit.take().is_some();
+        let branch = self.shown_branch.take().is_some();
+        if commit || branch {
+            let snapshot_row =
+                |s: &ReviewSelection| matches!(s.category, Category::Commit | Category::Branch);
+            if self.selection.as_ref().is_some_and(snapshot_row) {
                 self.clear_selection(cx);
             }
             cx.notify();
@@ -2305,7 +2626,7 @@ impl ReviewView {
 
     /// Tree menu: Branch commits compares against `id` from now on.
     fn use_as_base(&mut self, worktree: PathBuf, id: String, cx: &mut Context<Self>) {
-        self.leave_commit(cx);
+        self.leave_shown(cx);
         self.set_base(worktree, id, cx);
         self.set_mode(ReviewMode::BranchCommits, cx);
     }
@@ -2320,12 +2641,22 @@ impl ReviewView {
             .unwrap_or_default()
     }
 
-    /// Runs `action` on the selected project's worktree in the background, then reads Git again.
-    /// Success shows a popup with a green check; an error opens the failure dialog.
+    /// Runs `action` on the selected project's worktree.
     fn run_remote(&mut self, action: RemoteAction, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(root) = self.shown_worktree(cx) else {
-            return;
-        };
+        if let Some(root) = self.shown_worktree(cx) {
+            self.run_remote_in(root, action, window, cx);
+        }
+    }
+
+    /// Runs `action` on the worktree `root` in the background, then reads Git again. Success
+    /// shows a popup with a green check; an error opens the failure dialog.
+    fn run_remote_in(
+        &mut self,
+        root: PathBuf,
+        action: RemoteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.remote_action.is_some() {
             return;
         }
@@ -2357,18 +2688,149 @@ impl ReviewView {
                                 push::checkout_tag(&root, &name)
                             }
                             RemoteAction::NewBranch(name) => push::new_branch(&root, &name),
+                            RemoteAction::DeleteBranch { name, .. } => {
+                                push::delete_branch(&root, &name)
+                            }
                         }
                     })
                     .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.remote_action = None;
-                    report(action.label(), &name, result, window, cx);
+                    match result {
+                        Ok(text) if action.keeps_popup() => window.push_notification(
+                            Notification::success(done_note(&name, &text)).autohide(false),
+                            cx,
+                        ),
+                        result => report(action.label(), &name, result, window, cx),
+                    }
                     this.refresh_all(cx);
                     cx.notify();
                 });
             },
         ));
         cx.notify();
+    }
+
+    /// The right-click menu of the row `pick` of the branch list. The first row has none.
+    fn show_branch_menu(
+        &mut self,
+        pick: &TreePick,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = branch_target(pick) else {
+            return;
+        };
+        let Some(worktree) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
+            return;
+        };
+        let current = self.checked_out_branch(&worktree);
+        let github = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == worktree)
+            .and_then(|w| w.github.clone());
+        let busy = self.remote_action.is_some();
+        let mut menu = NativeMenu::new();
+        for item in branch_items(&target, current.as_deref(), busy, github.is_some()) {
+            menu = match item {
+                BranchItem::Checkout { off } => {
+                    let target = CheckoutTarget::Branch(target.name.clone());
+                    let label = checkout_label(&target);
+                    menu.menu_with_disabled(label, off, Box::new(CheckoutRef { target }))
+                }
+                BranchItem::ShowInTree => {
+                    let name = target.full.clone();
+                    menu.menu("Show in Tree", Box::new(ShowInTree { name }))
+                }
+                BranchItem::UseAsBase => menu.menu(
+                    "Use as Base",
+                    Box::new(UseAsBase {
+                        worktree: worktree.clone(),
+                        id: target.title.clone(),
+                    }),
+                ),
+                BranchItem::CopyName => {
+                    let text = target.title.clone();
+                    menu.menu("Copy Branch Name", Box::new(CopyText { text }))
+                }
+                BranchItem::OpenOnGitHub => {
+                    let url = push::branch_url(github.as_deref().unwrap_or_default(), &target.name);
+                    menu.menu("Open on GitHub", Box::new(OpenOnGitHub { url }))
+                }
+                BranchItem::Separator => menu.separator(),
+                BranchItem::Delete { off } => menu.menu_with_disabled(
+                    "Delete Branch…",
+                    off,
+                    Box::new(DeleteBranch {
+                        worktree: worktree.clone(),
+                        name: target.name.clone(),
+                    }),
+                ),
+            };
+        }
+        // The items' actions go to the focused element. The branch list is inside Review, so
+        // they reach Review, and the list keeps the keys.
+        self.branch_list
+            .update(cx, |list, cx| list.focus(window, cx));
+        menu.show(position, window, cx);
+    }
+
+    /// Delete Branch…: counts the commits that only the local branch `name` of `worktree` has,
+    /// says in a dialog what is lost, then deletes the branch in that worktree, also when another
+    /// project is selected meanwhile.
+    fn ask_delete_branch(
+        &mut self,
+        worktree: PathBuf,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.remote_action.is_some() {
+            return;
+        }
+        let project = self.worktree_name(&worktree);
+        cx.spawn_in(
+            window,
+            async move |this: WeakEntity<Self>, cx: &mut AsyncWindowContext| {
+                let (r, n) = (worktree.clone(), name.clone());
+                let own = cx
+                    .background_spawn(async move { push::own_commits(&r, &n) })
+                    .await;
+                let _ = this.update_in(cx, |_, window, cx| {
+                    let own = match own {
+                        Ok(own) => own,
+                        Err(e) => {
+                            let title = failure_title("Delete Branch", &project);
+                            return show_failure(title, format!("{e:#}"), window, cx);
+                        }
+                    };
+                    let weak = cx.entity().downgrade();
+                    let title = SharedString::from(format!("Delete Branch {name}?"));
+                    let note = SharedString::from(delete_note(&name, own));
+                    window.open_alert_dialog(cx, move |alert, _, _| {
+                        let (weak, worktree, name) = (weak.clone(), worktree.clone(), name.clone());
+                        alert
+                            .title(title.clone())
+                            .description(note.clone())
+                            .confirm()
+                            .ok_text("Delete Branch")
+                            .cancel_text("Cancel")
+                            .on_ok(move |_, window, cx| {
+                                let name = name.clone();
+                                let action = RemoteAction::DeleteBranch { name, own };
+                                let worktree = worktree.clone();
+                                let _ = weak.update(cx, |this, cx| {
+                                    this.run_remote_in(worktree, action, window, cx)
+                                });
+                                true
+                            })
+                    });
+                });
+            },
+        )
+        .detach();
     }
 
     /// Force Push replaces the remote branch: ask first.
@@ -2764,37 +3226,24 @@ impl ReviewView {
         }
     }
 
-    /// The rows of Branch commits. The base and its button are in the top row; the list says only
-    /// why there is nothing to compare.
-    fn push_branch(&self, rows: &mut Vec<Row>, w: &WorktreeReview, compact: bool) {
-        let note = |text: String, tone| Row::Note {
-            text,
-            tone,
-            retry: None,
-        };
-        match &w.branch {
-            Load::Loading => rows.push(note("Reading branch…".into(), Tone::Muted)),
-            Load::Failed(e) => {
-                rows.push(note(format!("Branch comparison failed: {e}"), Tone::Danger))
-            }
-            Load::Ready(BranchOutcome::Note(text)) => rows.push(note(text.clone(), Tone::Warning)),
-            Load::Ready(BranchOutcome::Ready(d)) => {
-                if d.changes.is_empty() {
-                    let what = if d.commits == 0 { "commits" } else { "changes" };
-                    rows.push(note(
-                        format!("No {what} since {}.", base_name(&d.base)),
-                        Tone::Muted,
-                    ));
-                } else {
-                    self.push_category(
-                        rows,
-                        &w.info.root,
-                        Category::BranchCommits,
-                        &d.changes,
-                        compact,
-                    );
-                }
-            }
+    /// The rows of a comparison with the base: Branch commits, or a branch of the branch list. The
+    /// base and its button are in the top row; the list says only why there is nothing to compare.
+    fn push_branch(
+        &self,
+        rows: &mut Vec<Row>,
+        root: &Path,
+        branch: &Load<BranchOutcome>,
+        category: Category,
+        compact: bool,
+    ) {
+        if let Some((text, tone)) = comparison_note(branch) {
+            rows.push(Row::Note {
+                text,
+                tone,
+                retry: None,
+            });
+        } else if let Load::Ready(BranchOutcome::Ready(d)) = branch {
+            self.push_category(rows, root, category, &d.changes, compact);
         }
     }
 
@@ -2857,6 +3306,14 @@ impl ReviewView {
                 }
                 continue;
             }
+            if let Some(b) = self
+                .shown_branch
+                .as_ref()
+                .filter(|b| b.worktree == w.info.root)
+            {
+                self.push_branch(&mut rows, &w.info.root, &b.diff, Category::Branch, compact);
+                continue;
+            }
             match (&w.status, branch_mode) {
                 (Load::Loading, _) => rows.push(Row::Note {
                     text: "Reading Git status…".into(),
@@ -2868,7 +3325,13 @@ impl ReviewView {
                     tone: Tone::Danger,
                     retry: Some(w.info.root.clone()),
                 }),
-                (Load::Ready(_), true) => self.push_branch(&mut rows, w, compact),
+                (Load::Ready(_), true) => self.push_branch(
+                    &mut rows,
+                    &w.info.root,
+                    &w.branch,
+                    Category::BranchCommits,
+                    compact,
+                ),
                 (Load::Ready((_, list)), false) if list.is_empty() => rows.push(Row::Note {
                     text: "No local changes.".into(),
                     tone: Tone::Muted,
@@ -2910,7 +3373,7 @@ impl ReviewView {
     /// not blank and no write runs.
     fn can_commit_now(&self, cx: &App) -> bool {
         if self.session.read(cx).ui(cx).review_mode == ReviewMode::BranchCommits
-            || self.shown_commit.is_some()
+            || self.shows_snapshot()
         {
             return false;
         }
@@ -2952,7 +3415,7 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.session.read(cx).ui(cx).review_mode == ReviewMode::BranchCommits
-            || self.shown_commit.is_some()
+            || self.shows_snapshot()
         {
             return None;
         }
@@ -3944,6 +4407,40 @@ impl ReviewView {
         )
     }
 
+    /// The block above the files of a shown branch: the branch as a badge, and how many commits it
+    /// has since the base once they are counted. It has the tint and the line of the commit
+    /// details.
+    fn render_branch_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let b = self.shown_branch.as_ref()?;
+        let theme = cx.theme().clone();
+        let colors = crate::config::colors(cx);
+        let (name, kind) = branch_badge(&b.name);
+        let commits = match &b.diff {
+            Load::Ready(BranchOutcome::Ready(d)) => Some(commits_since(d.commits, &d.base)),
+            _ => None,
+        };
+        let commits = commits.map(|text| {
+            Label::new(text)
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .flex_none()
+        });
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .p_2()
+                .gap_2()
+                .bg(colors
+                    .panel_background
+                    .blend(theme.foreground.opacity(0.04)))
+                .border_b_2()
+                .border_color(theme.border)
+                .child(ref_badge(name, kind, &theme, &colors).min_w_0())
+                .children(commits)
+                .into_any_element(),
+        )
+    }
+
     /// The Tree: its line, then the graph of what it shows, or the branch list while the
     /// Branches button is on: a search field, HEAD and the local branches, then the Local and
     /// Origin groups.
@@ -4253,7 +4750,7 @@ impl ReviewView {
                             id: id.clone(),
                         }),
                     )
-                    .menu("Copy Commit Id", Box::new(CopyCommitId { id: id.clone() }))
+                    .menu("Copy Commit Id", Box::new(CopyText { text: id.clone() }))
                     .menu(
                         "Copy Message",
                         Box::new(CopyCommitMessage {
@@ -4497,8 +4994,8 @@ impl Render for ReviewView {
         let bar_width = available - list_fit.width;
         let state = self.panels.state(&fits[..1], cx);
         let tree_state = self.tree_panels.state(&fits[1..], cx);
-        // While a commit of the Tree is shown, no mode is.
-        let current = (self.shown_commit.is_none()).then_some(mode);
+        // While a commit of the Tree or a branch of the branch list is shown, no mode is.
+        let current = (!self.shows_snapshot()).then_some(mode);
         let modes = [
             (ReviewMode::Uncommitted, "Uncommitted"),
             (ReviewMode::BranchCommits, "Branch commits"),
@@ -4507,20 +5004,26 @@ impl Render for ReviewView {
             ui::toggle_button(label, current == Some(m))
                 .label(label)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.leave_commit(cx);
+                    this.leave_shown(cx);
                     this.set_mode(m, cx)
                 }))
         });
-        // Branch commits' base, after its mode button, yellow as the Tree's base badge. A click
-        // opens Change base.
+        // The base of Branch commits, or of a shown branch in either mode, after the mode buttons,
+        // yellow as the Tree's base badge. A click opens Change base.
         let selected = self.session.read(cx).selected_project(cx);
         let base_chip = self
             .worktrees
             .iter()
             .find(|w| w.shown_for(selected))
-            .filter(|_| mode == ReviewMode::BranchCommits)
-            .map(|w| {
-                let text = base_button(&w.branch);
+            .and_then(|w| {
+                let shown = self.shown_branch.as_ref();
+                match shown.filter(|b| b.worktree == w.info.root) {
+                    Some(b) => Some((w, &b.diff)),
+                    None => (mode == ReviewMode::BranchCommits).then_some((w, &w.branch)),
+                }
+            })
+            .map(|(w, comparison)| {
+                let text = base_button(comparison);
                 let root = w.info.root.clone();
                 let colors = crate::config::colors(cx);
                 let theme = cx.theme();
@@ -4653,6 +5156,7 @@ impl Render for ReviewView {
                         ui::side_panel(cx)
                             // No right border: the divider next to it draws that line.
                             .children(self.render_commit_details(cx))
+                            .children(self.render_branch_block(cx))
                             .child(div().flex_1().min_h_0().child(self.render_list(cx)))
                             .children(commit_box),
                     ),
@@ -4705,11 +5209,11 @@ impl Render for ReviewView {
                 }))
             })
             .on_action(cx.listener(|this, _: &ShowUncommitted, _, cx| {
-                this.leave_commit(cx);
+                this.leave_shown(cx);
                 this.set_mode(ReviewMode::Uncommitted, cx)
             }))
             .on_action(cx.listener(|this, _: &ShowBranchCommits, _, cx| {
-                this.leave_commit(cx);
+                this.leave_shown(cx);
                 this.set_mode(ReviewMode::BranchCommits, cx)
             }))
             .when(can_commit, |d| {
@@ -4740,8 +5244,16 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, a: &UseAsBase, _, cx| {
                 this.use_as_base(a.worktree.clone(), a.id.clone(), cx)
             }))
-            .on_action(cx.listener(|_, a: &CopyCommitId, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(a.id.clone()))
+            .on_action(cx.listener(|_, a: &CopyText, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(a.text.clone()))
+            }))
+            .on_action(cx.listener(|this, a: &ShowInTree, window, cx| {
+                this.pick_tree(TreePick::Branch(a.name.clone()), cx);
+                this.show_branches(false, window, cx);
+                this.focus.focus(window, cx);
+            }))
+            .on_action(cx.listener(|this, a: &DeleteBranch, window, cx| {
+                this.ask_delete_branch(a.worktree.clone(), a.name.clone(), window, cx)
             }))
             .on_action(cx.listener(|_, a: &CopyCommitMessage, _, cx| copy_message(a, cx)))
             .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
@@ -4762,7 +5274,7 @@ impl Render for ReviewView {
                         ui::toggle_button("review-branches", branches_on)
                             .icon(Icon::new(gpui_kit::assets::IconName::GitBranch))
                             .label("Branches")
-                            .tooltip("Pick the branch the Tree shows")
+                            .tooltip("Show the branches and what each changed")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.toggle_panel(true, window, cx)
                             })),
@@ -4804,6 +5316,139 @@ mod tests {
         assert_eq!(
             push.button_label(Some(&RemoteAction::ForcePush), None),
             "Push"
+        );
+        let delete = delete_action(0);
+        assert_eq!(
+            (delete.label(), delete.running()),
+            ("Delete Branch", "Deleting…")
+        );
+    }
+
+    fn delete_action(own: usize) -> RemoteAction {
+        RemoteAction::DeleteBranch {
+            name: "x".into(),
+            own,
+        }
+    }
+
+    #[test]
+    fn the_popup_of_a_delete_stays_when_commits_are_lost() {
+        assert!(delete_action(1).keeps_popup());
+        assert!(delete_action(2).keeps_popup());
+        assert!(!delete_action(0).keeps_popup());
+        assert!(!RemoteAction::Pull.keeps_popup());
+        assert!(!RemoteAction::NewBranch("x".into()).keeps_popup());
+    }
+
+    fn target(pick: TreePick) -> BranchTarget {
+        branch_target(&pick).unwrap()
+    }
+
+    #[test]
+    fn a_branch_row_names_its_branch_for_the_menu() {
+        assert_eq!(branch_target(&TreePick::HeadAndLocal), None);
+        assert_eq!(
+            target(TreePick::local("feature/x")),
+            BranchTarget {
+                full: "refs/heads/feature/x".into(),
+                title: "feature/x".into(),
+                name: "feature/x".into(),
+                local: true,
+            }
+        );
+        assert_eq!(
+            target(TreePick::origin("pr-1")),
+            BranchTarget {
+                full: "refs/remotes/origin/pr-1".into(),
+                title: "origin/pr-1".into(),
+                name: "pr-1".into(),
+                local: false,
+            }
+        );
+        assert_eq!(
+            branch_target(&TreePick::Branch("refs/tags/v1".into())),
+            None
+        );
+    }
+
+    #[test]
+    fn a_local_branch_can_be_deleted_unless_it_is_checked_out() {
+        use BranchItem::*;
+        let local = target(TreePick::local("feature"));
+        assert_eq!(
+            branch_items(&local, Some("main"), false, true),
+            [
+                Checkout { off: false },
+                ShowInTree,
+                UseAsBase,
+                CopyName,
+                Separator,
+                Delete { off: false }
+            ]
+        );
+        assert_eq!(
+            branch_items(&local, Some("feature"), false, false),
+            [
+                Checkout { off: true },
+                ShowInTree,
+                UseAsBase,
+                CopyName,
+                Separator,
+                Delete { off: true }
+            ]
+        );
+        // A Git action runs: nothing that changes the repository.
+        assert_eq!(
+            branch_items(&local, None, true, false),
+            [
+                Checkout { off: true },
+                ShowInTree,
+                UseAsBase,
+                CopyName,
+                Separator,
+                Delete { off: true }
+            ]
+        );
+    }
+
+    #[test]
+    fn origins_branch_has_its_github_page_and_no_delete() {
+        use BranchItem::*;
+        let origin = target(TreePick::origin("feature"));
+        assert_eq!(
+            branch_items(&origin, Some("main"), false, true),
+            [
+                Checkout { off: false },
+                ShowInTree,
+                UseAsBase,
+                CopyName,
+                OpenOnGitHub
+            ]
+        );
+        assert_eq!(
+            branch_items(&origin, Some("main"), false, false),
+            [Checkout { off: false }, ShowInTree, UseAsBase, CopyName]
+        );
+        // Its local branch is checked out already.
+        assert_eq!(
+            branch_items(&origin, Some("feature"), false, false)[0],
+            Checkout { off: true }
+        );
+    }
+
+    #[test]
+    fn the_delete_dialog_says_how_many_commits_are_lost() {
+        assert_eq!(
+            delete_note("fix", 0),
+            "No commit is lost: all commits of fix are also on another branch or under a tag."
+        );
+        assert_eq!(
+            delete_note("fix", 1),
+            "1 commit is only on fix. Deleting the branch loses it."
+        );
+        assert_eq!(
+            delete_note("fix", 3),
+            "3 commits are only on fix. Deleting the branch loses them."
         );
     }
 
@@ -4914,7 +5559,8 @@ mod tests {
 
     #[test]
     fn the_branch_rows_find_a_pick_in_its_group() {
-        let rows = BranchRows::new(picker_groups(&[tip("main")], &[tip("pr-1")], None));
+        let groups = picker_groups(&[tip("main")], &[tip("pr-1")], None);
+        let rows = BranchRows::new(groups, WeakEntity::new_invalid());
         let ix = IndexPath::default().section(1);
         assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(ix));
         assert_eq!(rows.pick_at(ix), Some(TreePick::origin("pr-1")));
@@ -5230,6 +5876,16 @@ mod tests {
                 old,
                 git(GitRev::Parent, b"src/A.java", "old"),
             ),
+            (
+                Category::Branch,
+                new,
+                git(GitRev::Commit, b"src/A.java", "new"),
+            ),
+            (
+                Category::Branch,
+                old,
+                git(GitRev::Base, b"src/A.java", "old"),
+            ),
         ];
         for (category, side, want) in cases {
             assert_eq!(
@@ -5335,6 +5991,85 @@ mod tests {
             new_blob: Some("new".into()),
             lines: None,
         }
+    }
+
+    fn diff_of(changes: Vec<Change>, commits: usize) -> Load<BranchOutcome> {
+        Load::Ready(BranchOutcome::Ready(branch::BranchDiff {
+            base: "main".into(),
+            merge_base: "a".repeat(40),
+            head: "b".repeat(40),
+            commits,
+            changes: changes.into(),
+        }))
+    }
+
+    #[test]
+    fn a_comparison_says_why_it_has_no_rows() {
+        let note = |b: &Load<BranchOutcome>| comparison_note(b);
+        assert_eq!(
+            note(&Load::Loading),
+            Some(("Reading branch…".into(), Tone::Muted))
+        );
+        assert_eq!(
+            note(&Load::Failed("boom".into())),
+            Some(("Branch comparison failed: boom".into(), Tone::Danger))
+        );
+        assert_eq!(
+            note(&Load::Ready(BranchOutcome::Note(
+                "The branch is gone.".into()
+            ))),
+            Some(("The branch is gone.".into(), Tone::Warning))
+        );
+        assert_eq!(
+            note(&diff_of(Vec::new(), 0)),
+            Some(("No commits since main.".into(), Tone::Muted))
+        );
+        assert_eq!(
+            note(&diff_of(Vec::new(), 2)),
+            Some(("No changes since main.".into(), Tone::Muted))
+        );
+        let change = picture_change(Category::Branch, ChangeKind::Modified);
+        assert_eq!(note(&diff_of(vec![change], 1)), None);
+    }
+
+    #[test]
+    fn a_loaded_comparison_gives_its_rows_and_its_two_commits() {
+        let change = picture_change(Category::Branch, ChangeKind::Modified);
+        let ready = diff_of(vec![change], 1);
+        assert_eq!(ready.rows().map(<[Change]>::len), Some(1));
+        assert_eq!(ready.range(), Some(("a".repeat(40), "b".repeat(40))));
+        let loading: Load<BranchOutcome> = Load::Loading;
+        assert_eq!(loading.rows().map(<[Change]>::len), None);
+        assert_eq!(loading.range(), None);
+        let gone = Load::Ready(BranchOutcome::Note("The branch is gone.".into()));
+        assert_eq!(gone.rows().map(<[Change]>::len), Some(0));
+        assert_eq!(gone.range(), None);
+        let failed: Load<BranchOutcome> = Load::Failed("boom".into());
+        assert_eq!(failed.rows().map(<[Change]>::len), Some(0));
+    }
+
+    #[test]
+    fn a_finished_read_of_a_branch_shows_unless_the_base_changed() {
+        // (the base is the one the read used, one more read was asked for) gives
+        // (the result shows, one more read runs).
+        assert_eq!(after_read(true, false), (true, false));
+        // The Git folders changed meanwhile: the rows show, and one more read follows.
+        assert_eq!(after_read(true, true), (true, true));
+        // A new base: the result is old, and a read with the new base follows.
+        assert_eq!(after_read(false, true), (false, true));
+        assert_eq!(after_read(false, false), (false, true));
+    }
+
+    #[test]
+    fn a_shown_branch_has_the_badge_of_its_kind() {
+        assert_eq!(
+            branch_badge("refs/heads/feature/x"),
+            ("feature/x".to_string(), RefKind::Branch)
+        );
+        assert_eq!(
+            branch_badge("refs/remotes/origin/pr-1"),
+            ("origin/pr-1".to_string(), RefKind::Remote)
+        );
     }
 
     #[test]

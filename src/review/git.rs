@@ -418,6 +418,8 @@ pub enum Category {
     BranchCommits,
     /// One commit against its first parent (Review's Tree).
     Commit,
+    /// One branch against its merge base with the base branch (Review's branch list).
+    Branch,
 }
 
 impl Category {
@@ -429,6 +431,7 @@ impl Category {
             Category::Untracked => "Untracked",
             Category::BranchCommits => "Branch commits",
             Category::Commit => "Commit",
+            Category::Branch => "Branch",
         }
     }
 
@@ -441,6 +444,7 @@ impl Category {
             Category::Untracked => ("Empty", "Working file"),
             Category::BranchCommits => ("Base", "HEAD"),
             Category::Commit => ("Parent", "Commit"),
+            Category::Branch => ("Base", "Branch"),
         }
     }
 }
@@ -462,7 +466,7 @@ pub fn patch(
     let common = PATCH_FLAGS.map(os);
     let mut args: Vec<&OsStr> = Vec::new();
     match category {
-        Category::BranchCommits | Category::Commit => {
+        Category::BranchCommits | Category::Commit | Category::Branch => {
             bail!("branch and commit rows need their two commits")
         }
         Category::Staged => {

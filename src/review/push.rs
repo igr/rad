@@ -124,6 +124,11 @@ pub fn commit_url(web: &str, id: &str) -> String {
     format!("{web}/commit/{id}")
 }
 
+/// GitHub's page of origin's branch `name`.
+pub fn branch_url(web: &str, name: &str) -> String {
+    format!("{web}/tree/{}", percent_encode(name.as_bytes()))
+}
+
 /// A branch and its last commit.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BranchTip {
@@ -276,6 +281,50 @@ pub fn new_branch(worktree: &Path, name: &str) -> Result<String> {
     ];
     git::run(worktree, &switch, 1024 * 1024)?.ok()?;
     Ok(format!("Created {name} and switched to it."))
+}
+
+/// How many commits only the local branch `name` has: on no other local branch, on no remote's
+/// branch and under no tag. Delete Branch says this number before it deletes.
+pub fn own_commits(worktree: &Path, name: &str) -> Result<usize> {
+    let tip = format!("refs/heads/{name}");
+    let exclude = format!("--exclude={name}");
+    let args = [
+        os("rev-list"),
+        os("--count"),
+        OsStr::new(&tip),
+        os("--not"),
+        OsStr::new(&exclude),
+        os("--branches"),
+        os("--remotes"),
+        os("--tags"),
+        os("--"),
+    ];
+    git::run(worktree, &args, 4096)?
+        .ok()?
+        .text()
+        .parse()
+        .map_err(|_| anyhow!("git rev-list --count printed no number"))
+}
+
+/// Deletes the local branch `name`, merged or not (`git branch -D`). Git refuses a branch that a
+/// worktree has checked out. Returns the text to show: it names the commit the branch was at, so
+/// the branch can be made again.
+pub fn delete_branch(worktree: &Path, name: &str) -> Result<String> {
+    let tip = format!("refs/heads/{name}");
+    let short = [
+        os("rev-parse"),
+        os("--verify"),
+        os("--quiet"),
+        os("--short"),
+        OsStr::new(&tip),
+    ];
+    let was = git::run(worktree, &short, 4096)?;
+    if was.code != Some(0) {
+        bail!("There is no local branch named {name}.");
+    }
+    let delete = [os("branch"), os("-D"), os("--"), OsStr::new(name)];
+    git::run(worktree, &delete, 64 * 1024)?.ok()?;
+    Ok(format!("Deleted {name} (was {}).", was.text()))
 }
 
 /// Rebases the checked-out branch onto its upstream (`git pull --rebase`). Refuses a detached
@@ -1219,5 +1268,96 @@ mod tests {
             commit_url(web, "abc123"),
             "https://github.com/igr/rad/commit/abc123"
         );
+    }
+
+    #[test]
+    fn a_branch_has_its_page_on_github() {
+        assert_eq!(
+            branch_url("https://github.com/o/r", "feature/x y"),
+            "https://github.com/o/r/tree/feature/x%20y"
+        );
+    }
+
+    /// A new branch `name` at HEAD with `n` commits of its own; HEAD goes back to its branch.
+    fn branch_with_commits(root: &Path, name: &str, n: usize) {
+        let back = branch(root);
+        git_ok(root, &["switch", "-qc", name]);
+        for i in 0..n {
+            let file = format!("{}-{i}.txt", name.replace('/', "-"));
+            std::fs::write(root.join(&file), "x\n").unwrap();
+            git_ok(root, &["add", &file]);
+            git_ok(root, &["commit", "-qm", &format!("{name} {i}")]);
+        }
+        git_ok(root, &["switch", "-q", &back]);
+    }
+
+    #[test]
+    fn own_commits_are_the_ones_no_other_branch_or_tag_has() {
+        let (_dir, root) = repo();
+        branch_with_commits(&root, "feature/x", 2);
+        assert_eq!(own_commits(&root, "feature/x").unwrap(), 2);
+        git_ok(&root, &["branch", "keep", "feature/x~1"]);
+        assert_eq!(own_commits(&root, "feature/x").unwrap(), 1);
+        git_ok(&root, &["tag", "v1", "feature/x"]);
+        assert_eq!(own_commits(&root, "feature/x").unwrap(), 0);
+    }
+
+    #[test]
+    fn commits_that_origin_has_are_not_a_branchs_own() {
+        let (_dir, root) = repo();
+        add_origin(&root);
+        branch_with_commits(&root, "pushed", 1);
+        assert_eq!(own_commits(&root, "pushed").unwrap(), 1);
+        git_ok(&root, &["push", "-q", "origin", "pushed"]);
+        assert_eq!(own_commits(&root, "pushed").unwrap(), 0);
+    }
+
+    #[test]
+    fn delete_branch_deletes_an_unmerged_branch_and_says_where_it_was() {
+        let (_dir, root) = repo();
+        branch_with_commits(&root, "feature/x", 1);
+        let short = git_ok(&root, &["rev-parse", "--short", "feature/x"]);
+        let text = delete_branch(&root, "feature/x").unwrap();
+        assert_eq!(text, format!("Deleted feature/x (was {}).", short.trim()));
+        assert!(git_fails(
+            &root,
+            &["rev-parse", "--verify", "-q", "refs/heads/feature/x"]
+        ));
+    }
+
+    #[test]
+    fn a_file_with_the_path_of_the_ref_does_not_stop_the_count_or_the_delete() {
+        let (_dir, root) = repo();
+        branch_with_commits(&root, "feature/x", 1);
+        std::fs::create_dir_all(root.join("refs/heads/feature")).unwrap();
+        std::fs::write(root.join("refs/heads/feature/x"), "x\n").unwrap();
+        assert_eq!(own_commits(&root, "feature/x").unwrap(), 1);
+        let text = delete_branch(&root, "feature/x").unwrap();
+        assert!(text.starts_with("Deleted feature/x (was "), "{text}");
+    }
+
+    #[test]
+    fn git_refuses_to_delete_a_branch_that_another_worktree_has_checked_out() {
+        let (_dir, root) = repo();
+        let other = tempfile::tempdir().unwrap();
+        let path = other.path().join("wt");
+        git_ok(
+            &root,
+            &["worktree", "add", "-q", "-b", "wt", path.to_str().unwrap()],
+        );
+        let err = format!("{:#}", delete_branch(&root, "wt").unwrap_err());
+        assert!(err.contains("branch 'wt'"), "{err}");
+        git_ok(&root, &["rev-parse", "--verify", "-q", "refs/heads/wt"]);
+    }
+
+    #[test]
+    fn git_refuses_to_delete_the_checked_out_branch() {
+        let (_dir, root) = repo();
+        let b = branch(&root);
+        let err = format!("{:#}", delete_branch(&root, &b).unwrap_err());
+        assert!(err.contains(&b), "{err}");
+        assert_eq!(branch(&root), b);
+        let none = format!("{:#}", delete_branch(&root, "no-such").unwrap_err());
+        assert_eq!(none, "There is no local branch named no-such.");
     }
 }
