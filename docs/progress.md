@@ -1813,7 +1813,13 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The row of an open project gets its second line from the pure `status_line`. A folder without Git has none: the row keeps its height, and the name sits in the middle. "missing folder", a failed read of the Git state and "…" during the read stay as before, so a Git project is the one with a Git line.
 - Tests: `a_folder_without_git_has_no_status_line`, `a_missing_folder_is_an_error_also_without_git` and `the_other_states_keep_their_line` failed first (no `status_line`). Manual check #262 passed in part on 2026-12-15 in a look-only background run, in a light and in a dark theme: no second line, the name in the middle, rows of one height, and "missing folder" still in red. Not run: the hover, a click that selects, and the session count.
 
+## Review's list: no sides on a group's row (2026-12-15)
+
+- The owner found the sides after a group's name, such as "Empty → Working file" next to Untracked, not needed. Asked where to remove them, the owner chose the list only.
+- The row of a group in Review's list now ends after its name and count. The line above the diff still names the sides, and so does the label of a picked line, such as "HEAD line 5". `Category::sides` stays for these two and for the pictures.
+- No test covers how the row looks: RAD's tests have no GPUI window. `docs/setup.md` now says that the line above a diff names the sides of the group Branch. Manual check #263 passed in part on 2026-12-15 in a look-only background run, in a light and in a dark theme: the rows of Staged, Unstaged, Untracked and Branch commits show no sides. Not run: the group Branch and the line above the diff, which need clicks.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, ⌥⇧⌘[ ⌥⇧⌘] on a half-hidden tab and a double click on the preview tab when reordering tabs (#245), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the hover, the click and the session count on the row of a project without Git (#262).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#47, #55), the terminal and log parts of #39, the `shell_commands` parts of #240, ⌥⇧⌘[ ⌥⇧⌘] on a half-hidden tab and a double click on the preview tab when reordering tabs (#245), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the hover, the click and the session count on the row of a project without Git (#262), and the row of the group Branch and the line above the diff in Review (#263).
 2. Optional: IME support in the terminal component (upstream).

@@ -3983,7 +3983,6 @@ impl ReviewView {
                             collapsed,
                             check,
                         } => {
-                            let (left, right) = category.sides();
                             let toggle = (view.clone(), worktree.clone());
                             let menu = (view.clone(), worktree.clone());
                             clickable(false)
@@ -4017,12 +4016,6 @@ impl ReviewView {
                                     Label::new(format!("{} ({count})", category.label()))
                                         .text_xs()
                                         .font_semibold(),
-                                )
-                                .child(
-                                    Label::new(format!("{left} → {right}"))
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .truncate(),
                                 )
                                 .on_click(move |_, _, cx| {
                                     let (view, worktree) = toggle.clone();
