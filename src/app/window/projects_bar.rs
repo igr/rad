@@ -104,22 +104,9 @@ impl RadWindow {
     ) -> impl IntoElement {
         let rows = crate::config::projects_row_colors(&crate::config::colors(cx));
         let id = project.id;
-        let runtime = ws.runtime(id, cx);
-        let (status, color) = match runtime.map(|r| (&r.discovery, r.exists)) {
-            Some((_, false)) => ("missing folder".to_string(), cx.theme().danger),
-            Some((Discovery::Git(info), _)) => (
-                git_label(
-                    info,
-                    &project.root,
-                    runtime.and_then(|r| r.branch.as_deref()),
-                ),
-                cx.theme().muted_foreground,
-            ),
-            Some((Discovery::NotGit, _)) => {
-                ("not a Git folder".to_string(), cx.theme().muted_foreground)
-            }
-            Some((Discovery::Failed(e), _)) => (e.clone(), cx.theme().danger),
-            _ => ("…".to_string(), cx.theme().muted_foreground),
+        let status = match ws.runtime(id, cx) {
+            Some(r) => status_line(r.exists, &r.discovery, &project.root, r.branch.as_deref()),
+            None => status_line(true, &Discovery::Pending, &project.root, None),
         };
         let sessions = self.terminal.read(cx).running_for_project(id);
         let is_selected = ws.selected_project(cx) == Some(id);
@@ -165,7 +152,14 @@ impl RadWindow {
                             )
                         }),
                 )
-                .child(Label::new(status).text_xs().text_color(color).truncate()),
+                .children(status.map(|(text, error)| {
+                    let color = if error {
+                        cx.theme().danger
+                    } else {
+                        cx.theme().muted_foreground
+                    };
+                    Label::new(text).text_xs().text_color(color).truncate()
+                })),
         )
         .child(
             ui::close_button(SharedString::from(format!("close-{id}")))
@@ -524,6 +518,25 @@ impl Render for DraggedProject {
     }
 }
 
+/// The second line of an open project's row, and whether it is an error. A folder without Git has
+/// none: its name then sits in the middle of the row.
+fn status_line(
+    exists: bool,
+    discovery: &Discovery,
+    project_root: &std::path::Path,
+    branch: Option<&str>,
+) -> Option<(String, bool)> {
+    if !exists {
+        return Some(("missing folder".to_string(), true));
+    }
+    match discovery {
+        Discovery::Git(info) => Some((git_label(info, project_root, branch), false)),
+        Discovery::NotGit => None,
+        Discovery::Failed(e) => Some((e.clone(), true)),
+        Discovery::Pending => Some(("…".to_string(), false)),
+    }
+}
+
 /// The Git part of an open project's status line; the branch follows after a middle dot.
 fn git_label(
     info: &crate::review::git::WorktreeInfo,
@@ -547,7 +560,8 @@ fn git_label(
 mod tests {
     use std::path::Path;
 
-    use super::git_label;
+    use super::{git_label, status_line};
+    use crate::projects::session::Discovery;
     use crate::review::git::WorktreeInfo;
 
     fn info(root: &str, git_dir: &str, common_dir: &str) -> WorktreeInfo {
@@ -569,6 +583,41 @@ mod tests {
         assert_eq!(
             git_label(&linked, Path::new("/p/linked"), Some("feature")),
             "linked worktree · linked · feature"
+        );
+    }
+
+    #[test]
+    fn a_folder_without_git_has_no_status_line() {
+        let line = status_line(true, &Discovery::NotGit, Path::new("/p/plain"), None);
+        assert_eq!(line, None);
+    }
+
+    #[test]
+    fn a_missing_folder_is_an_error_also_without_git() {
+        let line = status_line(false, &Discovery::NotGit, Path::new("/p/plain"), None);
+        assert_eq!(line, Some(("missing folder".to_string(), true)));
+    }
+
+    #[test]
+    fn the_other_states_keep_their_line() {
+        let root = Path::new("/p/repo");
+        let git = Discovery::Git(info("/p/repo", "/p/repo/.git", "/p/repo/.git"));
+        assert_eq!(
+            status_line(true, &git, root, Some("main")),
+            Some(("git · main".to_string(), false))
+        );
+        assert_eq!(
+            status_line(true, &Discovery::Pending, root, None),
+            Some(("…".to_string(), false))
+        );
+        assert_eq!(
+            status_line(
+                true,
+                &Discovery::Failed("no access".to_string()),
+                root,
+                None
+            ),
+            Some(("no access".to_string(), true))
         );
     }
 }
