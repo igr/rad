@@ -265,7 +265,7 @@ struct BranchesState {
 }
 
 /// The branch list's first row, and the Tree's line while it shows HEAD and the local branches.
-const HEAD_AND_LOCAL: &str = "HEAD and local branches";
+const ALL_LOCAL: &str = "All local branches";
 
 /// A row of the Tree's branch list.
 #[derive(Clone)]
@@ -273,13 +273,12 @@ struct PickRow {
     pick: TreePick,
     /// The line's text and what the search matches: `main`, `origin/main`, or the first row's text.
     title: SharedString,
-    /// The name the row shows: without `origin/`; on the first row, the text after its HEAD pill.
+    /// The name the row shows: without `origin/`.
     name: SharedString,
     subject: SharedString,
     when: SharedString,
-    /// A pill: HEAD before the first row's name, or the checked-out branch's name in a branch's
-    /// colors.
-    pill: Option<RefKind>,
+    /// The row has a HEAD pill and the name in a branch's pill, as the Tree's badges.
+    checked_out: bool,
 }
 
 impl SelectItem for PickRow {
@@ -301,8 +300,8 @@ impl SelectItem for PickRow {
         let muted = theme.muted_foreground;
         let pill = |l: Label, bg, fg| l.px_1().rounded(theme.radius).bg(bg).text_color(fg);
         let name = Label::new(self.name.clone()).text_sm().min_w_0().truncate();
-        let name = match self.pill {
-            Some(RefKind::Head) => h_flex()
+        let name = if self.checked_out {
+            h_flex()
                 .gap_1()
                 .min_w_0()
                 .child(pill(
@@ -310,12 +309,14 @@ impl SelectItem for PickRow {
                     colors.head_badge,
                     colors.head_badge_foreground,
                 ))
-                .child(name)
-                .into_any_element(),
-            Some(_) => {
-                pill(name, colors.branch_badge, colors.branch_badge_foreground).into_any_element()
-            }
-            None => name.into_any_element(),
+                .child(pill(
+                    name,
+                    colors.branch_badge,
+                    colors.branch_badge_foreground,
+                ))
+                .into_any_element()
+        } else {
+            name.into_any_element()
         };
         v_flex()
             .flex_1()
@@ -412,10 +413,20 @@ impl kit_list::ListDelegate for BranchRows {
     ) -> Option<kit_list::ListItem> {
         let row = self.rows.item(ix)?;
         let (view, pick) = (self.view.clone(), row.pick.clone());
+        let (shown, double) = (self.view.clone(), row.pick.clone());
         let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
             .check_icon(Icon::new(IconName::Check))
             .confirmed(row.pick == self.pick)
             .child(row.render(window, cx))
+            // The first click picks the row. The second one stops here: the list would pick it
+            // again.
+            .on_click(move |ev, window, cx| {
+                if ev.click_count() == 2 {
+                    cx.stop_propagation();
+                    let _ =
+                        shown.update(cx, |this, cx| this.show_in_tree(double.clone(), window, cx));
+                }
+            })
             .on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                 cx.stop_propagation();
                 let _ = view.update(cx, |this, cx| {
@@ -487,10 +498,10 @@ fn branch_note(lists: Option<&Load<Arc<BranchLists>>>) -> Option<SharedString> {
     }
 }
 
-/// The pick as the Tree's line names it: `main`, `origin/main`, or HEAD and local branches.
+/// The pick as the Tree's line names it: `main`, `origin/main`, or All local branches.
 fn pick_title(pick: &TreePick) -> String {
     match pick {
-        TreePick::HeadAndLocal => HEAD_AND_LOCAL.to_string(),
+        TreePick::HeadAndLocal => ALL_LOCAL.to_string(),
         TreePick::Branch(r) => r
             .strip_prefix("refs/heads/")
             .or_else(|| r.strip_prefix("refs/remotes/"))
@@ -499,35 +510,33 @@ fn pick_title(pick: &TreePick) -> String {
     }
 }
 
-/// The picker's rows: the Local group starts with HEAD and the local branches, with the age and
-/// the subject of HEAD's commit when HEAD is on a branch, then come the local branches; origin's
-/// branches follow in their own group. The first row is in the Local group because the kit draws
-/// a header for every group, also for one without a title.
+/// The picker's rows: the Local group starts with the row of HEAD and the local branches, then come
+/// the local branches; origin's branches follow in their own group. The first row is in the Local
+/// group because the kit draws a header for every group, also for one without a title.
 fn picker_groups(
     local: &[BranchTip],
     origin: &[BranchTip],
     checked_out: Option<&str>,
 ) -> Vec<SelectGroup<PickRow>> {
-    let row = |pick, title: String, tip: &BranchTip, pill| PickRow {
+    let row = |pick, title: String, tip: &BranchTip, checked_out| PickRow {
         pick,
         title: title.into(),
         name: tip.name.clone().into(),
         subject: tip.subject.clone().into(),
         when: tip.when.clone().into(),
-        pill,
+        checked_out,
     };
-    let head = local.iter().find(|t| checked_out == Some(t.name.as_str()));
     let first = PickRow {
         pick: TreePick::HeadAndLocal,
-        title: HEAD_AND_LOCAL.into(),
-        name: "and local branches".into(),
-        subject: head.map(|t| t.subject.clone()).unwrap_or_default().into(),
-        when: head.map(|t| t.when.clone()).unwrap_or_default().into(),
-        pill: Some(RefKind::Head),
+        title: ALL_LOCAL.into(),
+        name: ALL_LOCAL.into(),
+        subject: "".into(),
+        when: "".into(),
+        checked_out: false,
     };
     let local = local.iter().map(|t| {
-        let pill = (checked_out == Some(t.name.as_str())).then_some(RefKind::Branch);
-        row(TreePick::local(&t.name), t.name.clone(), t, pill)
+        let head = checked_out == Some(t.name.as_str());
+        row(TreePick::local(&t.name), t.name.clone(), t, head)
     });
     let mut groups = vec![SelectGroup::new("Local").item(first).items(local)];
     if !origin.is_empty() {
@@ -536,7 +545,7 @@ fn picker_groups(
                 TreePick::origin(&t.name),
                 format!("origin/{}", t.name),
                 t,
-                None,
+                false,
             )
         });
         groups.push(SelectGroup::new("Origin").items(origin));
@@ -2440,6 +2449,13 @@ impl ReviewView {
             TreePick::HeadAndLocal => self.leave_shown(cx),
             TreePick::Branch(name) => self.show_branch(root, name, cx),
         }
+    }
+
+    /// Show in Tree, or a double click in the branch list: the pick's graph in place of the list.
+    fn show_in_tree(&mut self, pick: TreePick, window: &mut Window, cx: &mut Context<Self>) {
+        self.pick_tree(pick, cx);
+        self.show_branches(false, window, cx);
+        self.focus.focus(window, cx);
     }
 
     /// Turns the Branches button on or off. On, the Tree shows the branch list in place of the
@@ -4544,7 +4560,7 @@ impl ReviewView {
             .tree
             .as_ref()
             .map(|t| pick_title(&t.pick))
-            .unwrap_or_else(|| HEAD_AND_LOCAL.to_string());
+            .unwrap_or_else(|| ALL_LOCAL.to_string());
         ui::header_line(cx)
             .child(Label::new(pick).text_xs().min_w_0().flex_1().truncate())
             .children(status)
@@ -5241,9 +5257,7 @@ impl Render for ReviewView {
                 cx.write_to_clipboard(ClipboardItem::new_string(a.text.clone()))
             }))
             .on_action(cx.listener(|this, a: &ShowInTree, window, cx| {
-                this.pick_tree(TreePick::Branch(a.name.clone()), cx);
-                this.show_branches(false, window, cx);
-                this.focus.focus(window, cx);
+                this.show_in_tree(TreePick::Branch(a.name.clone()), window, cx)
             }))
             .on_action(cx.listener(|this, a: &DeleteBranch, window, cx| {
                 this.ask_delete_branch(a.worktree.clone(), a.name.clone(), window, cx)
@@ -5507,7 +5521,7 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_lists_head_and_the_local_branches_then_origins() {
+    fn the_picker_lists_all_local_branches_then_each_then_origins() {
         let groups = picker_groups(
             &[tip("main"), tip("feature")],
             &[tip("main"), tip("pr-1")],
@@ -5528,26 +5542,17 @@ mod tests {
         );
         assert_eq!(
             titles(&groups[0]),
-            ["HEAD and local branches", "main", "feature"]
+            ["All local branches", "main", "feature"]
         );
         assert_eq!(titles(&groups[1]), ["origin/main", "origin/pr-1"]);
         assert_eq!(groups[0].items[0].pick, TreePick::HeadAndLocal);
         assert_eq!(groups[0].items[2].pick, TreePick::local("feature"));
         assert_eq!(groups[1].items[1].pick, TreePick::origin("pr-1"));
         assert_eq!(groups[1].items[1].name.as_ref(), "pr-1");
-        let pills: Vec<Option<RefKind>> = groups
-            .iter()
-            .flat_map(|g| g.items.iter().map(|r| r.pill))
-            .collect();
-        assert_eq!(
-            pills,
-            [Some(RefKind::Head), None, Some(RefKind::Branch), None, None]
-        );
-        // Only HEAD is in the first row's pill; the rest of its text follows it.
-        assert_eq!(groups[0].items[0].name.as_ref(), "and local branches");
-        // The first row has the age and the subject of HEAD's commit, as the others have theirs.
-        assert_eq!(groups[0].items[0].when.as_ref(), "2 days ago");
-        assert_eq!(groups[0].items[0].subject.as_ref(), "feature subject");
+        // The first row is no branch: it has no commit of its own.
+        assert_eq!(groups[0].items[0].name.as_ref(), "All local branches");
+        assert_eq!(groups[0].items[0].when.as_ref(), "");
+        assert_eq!(groups[0].items[0].subject.as_ref(), "");
     }
 
     #[test]
@@ -5596,19 +5601,23 @@ mod tests {
 
     #[test]
     fn a_pick_is_named_as_the_line_shows_it() {
-        assert_eq!(
-            pick_title(&TreePick::HeadAndLocal),
-            "HEAD and local branches"
-        );
+        assert_eq!(pick_title(&TreePick::HeadAndLocal), "All local branches");
         assert_eq!(pick_title(&TreePick::local("main")), "main");
         assert_eq!(pick_title(&TreePick::origin("pr-1")), "origin/pr-1");
     }
 
     #[test]
-    fn with_head_detached_the_first_row_has_no_age_or_subject() {
-        let first = &picker_groups(&[tip("main")], &[], None)[0].items[0];
-        assert_eq!(first.when.as_ref(), "");
-        assert_eq!(first.subject.as_ref(), "");
+    fn the_head_pill_is_on_the_checked_out_branch() {
+        let with_pill = |checked_out| {
+            picker_groups(&[tip("main"), tip("feature")], &[tip("main")], checked_out)
+                .iter()
+                .flat_map(|g| &g.items)
+                .filter(|r| r.checked_out)
+                .map(|r| r.title.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(with_pill(Some("main")), ["main"], "not origin's main");
+        assert!(with_pill(None).is_empty(), "HEAD is detached");
     }
 
     #[test]

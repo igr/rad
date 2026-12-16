@@ -1819,7 +1819,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The row of a group in Review's list now ends after its name and count. The line above the diff still names the sides, and so does the label of a picked line, such as "HEAD line 5". `Category::sides` stays for these two and for the pictures.
 - No test covers how the row looks: RAD's tests have no GPUI window. `docs/setup.md` now says that the line above a diff names the sides of the group Branch. Manual check #263 passed on 2026-12-15, in a light and in a dark theme. A look-only background run showed the rows of Staged, Unstaged, Untracked and Branch commits with no sides. A second run, after the owner said they were away, showed the row of the group Branch with no sides, and the sides in the line above the diff for all five groups.
 
+## Branch list: HEAD on the checked-out branch and a double click (2026-12-16)
+
+- The owner asked for a double click on a row of the branch list that opens the branch in the Tree, as Show in Tree does. `show_in_tree` is what the menu item did; the double click calls it too. The first click of the two picks the row as before, so the left shows the branch's files. The second click stops at the row, because the list would pick it again.
+- The owner asked to drop the words "and local branches" from the first row, and whether HEAD belongs next to the branches. With HEAD alone as its name, the row looked like a copy of the checked-out branch. The owner chose to put the HEAD pill on the checked-out branch, before its name, as the Tree does on commits (`PickRow.checked_out` replaces `pill`).
+- The first row, and the Tree's line while it shows that graph, now say All local branches. The row has no age or subject, because it is no branch. The graph is the same: HEAD and the local branches. With a detached HEAD, no row has the pill.
+- `the_picker_lists_all_local_branches_then_each_then_origins`, `the_head_pill_is_on_the_checked_out_branch` and `a_pick_is_named_as_the_line_shows_it` failed first. No test covers the double click or the look of the pills: RAD's tests have no GPUI window. Manual check #264 passed in part, in a look-only run in both themes: the first row, the pills, the long name and the detached HEAD. The double clicks are not run yet.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), and Copy Branch Name and Open on GitHub in the branch list's menu (#259).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the double click, the one click and a narrower window in the branch list (#264).
 2. Optional: IME support in the terminal component (upstream).
