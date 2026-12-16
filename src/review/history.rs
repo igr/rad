@@ -391,7 +391,7 @@ pub fn commit_details(worktree: &Path, commit: &str) -> Result<CommitDetails> {
 /// What the Tree shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum TreePick {
-    /// HEAD and the local branches: the picker's first row.
+    /// HEAD and the local branches.
     #[default]
     HeadAndLocal,
     /// One branch, by its full ref name: `refs/heads/main`, `refs/remotes/origin/main`.

@@ -1826,6 +1826,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The first row, and the Tree's line while it shows that graph, now say All local branches. The row has no age or subject, because it is no branch. The graph is the same: HEAD and the local branches. With a detached HEAD, no row has the pill.
 - `the_picker_lists_all_local_branches_then_each_then_origins`, `the_head_pill_is_on_the_checked_out_branch` and `a_pick_is_named_as_the_line_shows_it` failed first. No test covers the double click or the look of the pills: RAD's tests have no GPUI window. Manual check #264 passed in both themes. At RAD's smallest window width (720 pt) a long name beside the HEAD pill has no room, and its pill is a narrow strip.
 
+## Branch list: collapsible groups, and × in place of the first row (2026-12-16)
+
+- The owner saw "Local" twice in the branch list: the group's header, and under it the row All local branches. The owner chose to remove the row and asked for collapsible groups.
+- The row was the only way back to the graph of HEAD and the local branches after a pick. The owner chose a × on the line at the top of the panel, just after the branch's name. It does what the row did, with the list or the Tree in the panel.
+- A click on Local or Origin collapses the group or opens it. The kit draws no header for a group without rows, so `branch_sections` gives the name of a collapsed group to the next open group, or puts it after the last one; with both collapsed, the names are the list's empty view. A search also finds rows of collapsed groups. The window keeps the state until it closes, for all its projects; RAD does not save it.
+- `BranchRows` filters its own groups now, in place of the kit's `SearchableVec`: a group whose rows do not match is left out, also when its name matches what was typed.
+- `the_picker_lists_the_local_branches_then_origins`, `a_collapsed_branch_group_keeps_only_its_name`, `a_branch_search_also_finds_rows_of_a_collapsed_group`, `a_branch_group_without_rows_has_no_name` and `the_branch_rows_find_a_pick_in_its_group` failed first. No test covers the look, the clicks or the ×: RAD's tests have no GPUI window. Manual check #265 passed. It first showed that the cursor stayed on the other project's row after a project switch, so `sync_branch_list` now moves the cursor whenever the pick changes, also for the ×.
+- A long branch name or commit subject pushed the check of the picked branch out of the row: the kit gives the row's text 100% of the width beside its own check, and the text shrinks only to its own width. `PickRow` now draws the check itself, on the second line at the right. So it takes no width from the names, and all ages end at the same place. Manual check #266 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), and Copy Branch Name and Open on GitHub in the branch list's menu (#259).

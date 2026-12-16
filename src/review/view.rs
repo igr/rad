@@ -25,7 +25,6 @@ use gpui_kit::component::{
     notification::Notification,
     resizable::{h_resizable, resizable_panel},
     scroll::ScrollableElement as _,
-    select::{SearchableVec, SelectDelegate, SelectGroup, SelectItem},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -264,14 +263,11 @@ struct BranchesState {
     _fetch: Option<Task<()>>,
 }
 
-/// The branch list's first row, and the Tree's line while it shows HEAD and the local branches.
-const ALL_LOCAL: &str = "All local branches";
-
 /// A row of the Tree's branch list.
 #[derive(Clone)]
 struct PickRow {
     pick: TreePick,
-    /// The line's text and what the search matches: `main`, `origin/main`, or the first row's text.
+    /// What the search matches: `main` or `origin/main`.
     title: SharedString,
     /// The name the row shows: without `origin/`.
     name: SharedString,
@@ -281,20 +277,32 @@ struct PickRow {
     checked_out: bool,
 }
 
-impl SelectItem for PickRow {
-    type Value = TreePick;
+/// A group of the branch list: Local or Origin.
+struct BranchGroup {
+    name: &'static str,
+    rows: Vec<PickRow>,
+}
 
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
+/// What the branch list shows of its groups.
+#[derive(Default)]
+struct BranchSections {
+    open: Vec<BranchSection>,
+    /// The collapsed groups after the last open one.
+    after: Vec<&'static str>,
+}
 
-    fn value(&self) -> &TreePick {
-        &self.pick
-    }
+/// An open group with rows.
+struct BranchSection {
+    /// The collapsed groups just before this one, then this one.
+    headers: Vec<&'static str>,
+    rows: Vec<PickRow>,
+}
 
-    /// Two lines: the name and the age, then the subject. Every row is two lines tall, also one
-    /// without a subject: the kit's list gives all rows the height of one.
-    fn render(&self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+impl PickRow {
+    /// Two lines: the name and the age, then the subject and, for what the Tree shows, a check. The
+    /// kit's own check would take its width from the names of all rows. All rows have one height,
+    /// as the kit's list needs.
+    fn render(&self, picked: bool, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = crate::config::colors(cx);
         let muted = theme.muted_foreground;
@@ -319,8 +327,6 @@ impl SelectItem for PickRow {
             name.into_any_element()
         };
         v_flex()
-            .flex_1()
-            .min_w_0()
             .h(rems(2.5))
             .justify_center()
             .child(
@@ -331,23 +337,34 @@ impl SelectItem for PickRow {
                         .flex_none(),
                 ),
             )
-            .when(!self.subject.is_empty(), |v| {
-                v.child(
-                    Label::new(self.subject.clone())
-                        .text_xs()
-                        .text_color(muted)
-                        .truncate(),
-                )
-            })
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Label::new(self.subject.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .when(picked, |h| {
+                        h.child(Icon::new(IconName::Check).small().text_color(muted))
+                    }),
+            )
     }
 }
 
-/// The rows of the Tree's branch list in their groups, as the search leaves them. A row goes
-/// across the list's width, the Tree's pick has a check, and a group's name is on a tint.
+/// The rows of the Tree's branch list in their groups, as the search and the collapsed groups
+/// leave them. A row goes across the list's width, the Tree's pick has a check, and a group's name
+/// is on a tint: a click on it collapses or opens the group.
 struct BranchRows {
-    rows: SearchableVec<SelectGroup<PickRow>>,
+    groups: Vec<BranchGroup>,
     /// What was typed: new rows come in matching it.
     query: String,
+    /// The names of the collapsed groups.
+    collapsed: HashSet<&'static str>,
+    shown: BranchSections,
     /// What the Tree shows.
     pick: TreePick,
     /// What shows in place of the rows while the branches are read, or why that failed. The search
@@ -358,29 +375,94 @@ struct BranchRows {
 }
 
 impl BranchRows {
-    fn new(groups: Vec<SelectGroup<PickRow>>, view: WeakEntity<ReviewView>) -> Self {
-        Self {
-            rows: SearchableVec::new(groups),
+    fn new(groups: Vec<BranchGroup>, view: WeakEntity<ReviewView>) -> Self {
+        let mut rows = Self {
+            groups: Vec::new(),
             query: String::new(),
+            collapsed: HashSet::new(),
+            shown: BranchSections::default(),
             pick: TreePick::HeadAndLocal,
             note: None,
             view,
-        }
+        };
+        rows.set_rows(groups);
+        rows
     }
 
     /// New rows, matching what was typed.
-    fn set_rows(&mut self, groups: Vec<SelectGroup<PickRow>>, window: &mut Window, cx: &mut App) {
-        let mut rows = SearchableVec::new(groups);
-        rows.perform_search(&self.query, window, cx).detach();
-        self.rows = rows;
+    fn set_rows(&mut self, groups: Vec<BranchGroup>) {
+        self.groups = groups;
+        self.sync_shown();
+    }
+
+    fn sync_shown(&mut self) {
+        self.shown = branch_sections(&self.groups, &self.query, &self.collapsed);
+    }
+
+    /// Collapses the group `name`, or opens it.
+    fn toggle(&mut self, name: &'static str) {
+        if !self.collapsed.remove(name) {
+            self.collapsed.insert(name);
+        }
+        self.sync_shown();
+    }
+
+    fn row(&self, ix: IndexPath) -> Option<&PickRow> {
+        self.shown.open.get(ix.section)?.rows.get(ix.row)
     }
 
     fn position(&self, pick: &TreePick) -> Option<IndexPath> {
-        self.rows.position(pick)
+        self.shown.open.iter().enumerate().find_map(|(section, s)| {
+            let row = s.rows.iter().position(|r| r.pick == *pick)?;
+            Some(IndexPath::default().section(section).row(row))
+        })
     }
 
     fn pick_at(&self, ix: IndexPath) -> Option<TreePick> {
-        self.rows.item(ix).map(|r| r.pick.clone())
+        self.row(ix).map(|r| r.pick.clone())
+    }
+
+    /// The lines with the names of `groups`. While something is typed, matches show in collapsed
+    /// groups too, so the lines have no arrow and take no click.
+    fn headers(
+        &self,
+        groups: &[&'static str],
+        cx: &mut Context<kit_list::ListState<Self>>,
+    ) -> Option<Div> {
+        if groups.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let searching = !self.query.is_empty();
+        let lines = groups.iter().map(|&name| {
+            let arrow = if self.collapsed.contains(name) {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            };
+            h_flex()
+                .id(name)
+                .w_full()
+                .px_3()
+                .py_0p5()
+                .gap_1()
+                .bg(theme.foreground.opacity(0.06))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(arrow).xsmall().when(searching, |i| i.invisible()))
+                .child(name)
+                .when(!searching, |h| {
+                    h.on_click(cx.listener(move |list, _, window, cx| {
+                        let cursor = list.selected_index();
+                        let cursor = cursor.and_then(|ix| list.delegate().pick_at(ix));
+                        list.delegate_mut().toggle(name);
+                        let ix = cursor.and_then(|pick| list.delegate().position(&pick));
+                        list.set_selected_index(ix, window, cx);
+                        cx.notify();
+                    }))
+                })
+        });
+        Some(v_flex().w_full().children(lines))
     }
 }
 
@@ -390,34 +472,35 @@ impl kit_list::ListDelegate for BranchRows {
     fn perform_search(
         &mut self,
         query: &str,
-        window: &mut Window,
-        cx: &mut Context<kit_list::ListState<Self>>,
+        _: &mut Window,
+        _: &mut Context<kit_list::ListState<Self>>,
     ) -> Task<()> {
         self.query = query.to_string();
-        self.rows.perform_search(query, window, cx)
+        self.sync_shown();
+        Task::ready(())
     }
 
-    fn sections_count(&self, cx: &App) -> usize {
-        self.rows.sections_count(cx)
+    fn sections_count(&self, _: &App) -> usize {
+        self.shown.open.len()
     }
 
     fn items_count(&self, section: usize, _: &App) -> usize {
-        self.rows.items_count(section)
+        self.shown.open.get(section).map_or(0, |s| s.rows.len())
     }
 
     fn render_item(
         &mut self,
         ix: IndexPath,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<kit_list::ListState<Self>>,
     ) -> Option<kit_list::ListItem> {
-        let row = self.rows.item(ix)?;
+        let row = self.row(ix)?;
         let (view, pick) = (self.view.clone(), row.pick.clone());
         let (shown, double) = (self.view.clone(), row.pick.clone());
+        let picked = row.pick == self.pick;
         let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
-            .check_icon(Icon::new(IconName::Check))
-            .confirmed(row.pick == self.pick)
-            .child(row.render(window, cx))
+            .confirmed(picked)
+            .child(row.render(picked, cx))
             // The first click picks the row. The second one stops here: the list would pick it
             // again.
             .on_click(move |ev, window, cx| {
@@ -442,18 +525,33 @@ impl kit_list::ListDelegate for BranchRows {
         _: &mut Window,
         cx: &mut Context<kit_list::ListState<Self>>,
     ) -> Option<impl IntoElement> {
-        #[allow(deprecated)]
-        let name = self.rows.section(section)?;
-        let theme = cx.theme();
-        let header = div()
-            .w_full()
-            .px_3()
-            .py_0p5()
-            .bg(theme.foreground.opacity(0.06))
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(name);
-        Some(header)
+        self.headers(&self.shown.open.get(section)?.headers, cx)
+    }
+
+    /// The collapsed groups after the last open one.
+    fn render_section_footer(
+        &mut self,
+        section: usize,
+        _: &mut Window,
+        cx: &mut Context<kit_list::ListState<Self>>,
+    ) -> Option<impl IntoElement> {
+        let last = section + 1 == self.shown.open.len();
+        self.headers(if last { &self.shown.after } else { &[] }, cx)
+    }
+
+    /// All groups are collapsed, or nothing matches what was typed.
+    fn render_empty(
+        &mut self,
+        _: &mut Window,
+        cx: &mut Context<kit_list::ListState<Self>>,
+    ) -> impl IntoElement {
+        self.headers(&self.shown.after, cx).unwrap_or_else(|| {
+            h_flex()
+                .size_full()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground.opacity(0.6))
+                .child(Icon::new(IconName::Inbox).size_12())
+        })
     }
 
     fn loading(&self, _: &App) -> bool {
@@ -481,6 +579,19 @@ impl kit_list::ListDelegate for BranchRows {
     }
 }
 
+/// Puts the branch list's cursor on the row of `pick`. Without such a row, the list has no cursor
+/// and is at its top.
+fn place_branch_cursor(
+    list: &mut kit_list::ListState<BranchRows>,
+    pick: &TreePick,
+    window: &mut Window,
+    cx: &mut Context<kit_list::ListState<BranchRows>>,
+) {
+    let ix = list.delegate().position(pick);
+    list.set_selected_index(ix, window, cx);
+    list.scroll_to_item(ix.unwrap_or_default(), ScrollStrategy::Top, window, cx);
+}
+
 /// What the right panel shows after a click on Tree (`branches` false) or Branches, from what it
 /// shows: `Some(false)` the graph, `Some(true)` the branch list, `None` nothing (closed). A button
 /// opens the panel on its own view, switches to it, or closes the panel when it shows it already.
@@ -501,7 +612,7 @@ fn branch_note(lists: Option<&Load<Arc<BranchLists>>>) -> Option<SharedString> {
 /// The pick as the Tree's line names it: `main`, `origin/main`, or All local branches.
 fn pick_title(pick: &TreePick) -> String {
     match pick {
-        TreePick::HeadAndLocal => ALL_LOCAL.to_string(),
+        TreePick::HeadAndLocal => "All local branches".to_string(),
         TreePick::Branch(r) => r
             .strip_prefix("refs/heads/")
             .or_else(|| r.strip_prefix("refs/remotes/"))
@@ -510,14 +621,12 @@ fn pick_title(pick: &TreePick) -> String {
     }
 }
 
-/// The picker's rows: the Local group starts with the row of HEAD and the local branches, then come
-/// the local branches; origin's branches follow in their own group. The first row is in the Local
-/// group because the kit draws a header for every group, also for one without a title.
+/// The branch list's groups: the local branches, then origin's.
 fn picker_groups(
     local: &[BranchTip],
     origin: &[BranchTip],
     checked_out: Option<&str>,
-) -> Vec<SelectGroup<PickRow>> {
+) -> Vec<BranchGroup> {
     let row = |pick, title: String, tip: &BranchTip, checked_out| PickRow {
         pick,
         title: title.into(),
@@ -526,19 +635,14 @@ fn picker_groups(
         when: tip.when.clone().into(),
         checked_out,
     };
-    let first = PickRow {
-        pick: TreePick::HeadAndLocal,
-        title: ALL_LOCAL.into(),
-        name: ALL_LOCAL.into(),
-        subject: "".into(),
-        when: "".into(),
-        checked_out: false,
-    };
     let local = local.iter().map(|t| {
         let head = checked_out == Some(t.name.as_str());
         row(TreePick::local(&t.name), t.name.clone(), t, head)
     });
-    let mut groups = vec![SelectGroup::new("Local").item(first).items(local)];
+    let mut groups = vec![BranchGroup {
+        name: "Local",
+        rows: local.collect(),
+    }];
     if !origin.is_empty() {
         let origin = origin.iter().map(|t| {
             row(
@@ -548,9 +652,37 @@ fn picker_groups(
                 false,
             )
         });
-        groups.push(SelectGroup::new("Origin").items(origin));
+        groups.push(BranchGroup {
+            name: "Origin",
+            rows: origin.collect(),
+        });
     }
     groups
+}
+
+/// What the branch list shows of `groups`: the rows that match `query`, without the groups in
+/// `collapsed` while nothing is typed. The kit draws no header for a group without rows, so the
+/// name of a collapsed group goes with the next open group, or after the last one.
+fn branch_sections(
+    groups: &[BranchGroup],
+    query: &str,
+    collapsed: &HashSet<&'static str>,
+) -> BranchSections {
+    let query = query.to_lowercase();
+    let mut shown = BranchSections::default();
+    for g in groups {
+        let matches = |r: &&PickRow| r.title.to_lowercase().contains(&query);
+        let rows: Vec<_> = g.rows.iter().filter(matches).cloned().collect();
+        if rows.is_empty() {
+            continue;
+        }
+        shown.after.push(g.name);
+        if !query.is_empty() || !collapsed.contains(g.name) {
+            let headers = std::mem::take(&mut shown.after);
+            shown.open.push(BranchSection { headers, rows });
+        }
+    }
+    shown
 }
 
 /// Whether the picker still lists `pick`: a branch that a fetch removed is no longer listed.
@@ -579,7 +711,7 @@ struct BranchTarget {
     local: bool,
 }
 
-/// The branch of the row `pick`; `None` for the first row, HEAD and the local branches.
+/// The branch of `pick`; `None` for HEAD and the local branches.
 fn branch_target(pick: &TreePick) -> Option<BranchTarget> {
     let TreePick::Branch(full) = pick else {
         return None;
@@ -2438,8 +2570,9 @@ impl ReviewView {
         self.load_tree(cx);
     }
 
-    /// A click or Enter in the branch list: the Tree gets the pick, and the list on the left shows
-    /// what the branch changed, or the mode's rows again for HEAD and the local branches.
+    /// A click or Enter in the branch list, or the × on the Tree's line: the Tree gets the pick,
+    /// and the list on the left shows what the branch changed, or the mode's rows again for HEAD
+    /// and the local branches.
     fn pick_branch(&mut self, pick: TreePick, cx: &mut Context<Self>) {
         let Some(root) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
             return;
@@ -2474,9 +2607,7 @@ impl ReviewView {
                 if !list.delegate().query.is_empty() {
                     list.set_query("", window, cx);
                 }
-                let ix = list.delegate().position(&pick);
-                list.set_selected_index(ix, window, cx);
-                list.scroll_to_selected_item(window, cx);
+                place_branch_cursor(list, &pick, window, cx);
                 list.focus(window, cx);
             });
         }
@@ -2727,7 +2858,7 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The right-click menu of the row `pick` of the branch list. The first row has none.
+    /// The right-click menu of the row `pick` of the branch list.
     fn show_branch_menu(
         &mut self,
         pick: &TreePick,
@@ -4451,8 +4582,7 @@ impl ReviewView {
     }
 
     /// The Tree: its line, then the graph of what it shows, or the branch list while the
-    /// Branches button is on: a search field, HEAD and the local branches, then the Local and
-    /// Origin groups.
+    /// Branches button is on: a search field, then the Local and Origin groups.
     fn render_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(worktree) = self.tree.as_ref().map(|t| t.worktree.clone()) else {
             return self.render_graph(cx);
@@ -4475,7 +4605,8 @@ impl ReviewView {
     /// Gives the branch list the rows of the shown worktree's branches and the Tree's pick, or the
     /// note in place of the rows until they are read. It runs here because the rows need the
     /// window. The rows are built again only when the lists or the checked-out branch changed;
-    /// they keep matching what was typed. A cursor that waits for the rows goes to the pick.
+    /// they keep matching what was typed. The cursor goes to a new pick, also when it waited for the
+    /// rows.
     fn sync_branch_list(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let branches = self.branches.as_ref().filter(|b| b.worktree == worktree);
         let note = branch_note(branches.map(|b| &b.lists));
@@ -4500,18 +4631,18 @@ impl ReviewView {
             (!built).then(|| picker_groups(&lists.local, &lists.origin, current.as_deref()));
         self.branch_list.update(cx, |list, cx| {
             let rows = list.delegate_mut();
-            if rows.pick != pick {
-                rows.pick = pick;
-                cx.notify();
-            }
+            let changed = rows.pick != pick;
+            rows.pick = pick.clone();
             if let Some(groups) = groups {
-                rows.set_rows(groups, window, cx);
+                rows.set_rows(groups);
                 cx.notify();
             }
             if place_cursor {
-                let ix = rows.position(&rows.pick);
+                place_branch_cursor(list, &pick, window, cx);
+            } else if changed {
+                let ix = list.delegate().position(&pick);
                 list.set_selected_index(ix, window, cx);
-                list.scroll_to_selected_item(window, cx);
+                cx.notify();
             }
         });
         if !built {
@@ -4528,8 +4659,8 @@ impl ReviewView {
         }
     }
 
-    /// The line at the top of the right panel: what the Tree shows, then "Fetching…" or why the
-    /// last fetch failed.
+    /// The line at the top of the right panel: what the Tree shows, for a branch a × that goes back
+    /// to HEAD and the local branches, then "Fetching…" or why the last fetch failed.
     fn render_tree_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let status = self.branches.as_ref().and_then(|b| {
@@ -4556,13 +4687,20 @@ impl ReviewView {
                     .into_any_element(),
             )
         });
-        let pick = self
-            .tree
-            .as_ref()
-            .map(|t| pick_title(&t.pick))
-            .unwrap_or_else(|| ALL_LOCAL.to_string());
+        let pick = self.tree.as_ref().map(|t| t.pick.clone());
+        let pick = pick.unwrap_or_default();
         ui::header_line(cx)
-            .child(Label::new(pick).text_xs().min_w_0().flex_1().truncate())
+            .child(Label::new(pick_title(&pick)).text_xs().min_w_0().truncate())
+            .when(pick != TreePick::HeadAndLocal, |line| {
+                line.child(
+                    ui::close_button("leave-branch")
+                        .tooltip("Show all local branches")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.pick_branch(TreePick::HeadAndLocal, cx);
+                        })),
+                )
+            })
+            .child(div().flex_1())
             .children(status)
     }
 
@@ -5521,51 +5659,106 @@ mod tests {
     }
 
     #[test]
-    fn the_picker_lists_all_local_branches_then_each_then_origins() {
+    fn the_picker_lists_the_local_branches_then_origins() {
         let groups = picker_groups(
             &[tip("main"), tip("feature")],
             &[tip("main"), tip("pr-1")],
             Some("feature"),
         );
-        let titles = |g: &SelectGroup<PickRow>| {
-            g.items
+        let titles = |g: &BranchGroup| {
+            g.rows
                 .iter()
                 .map(|r| r.title.to_string())
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            groups
-                .iter()
-                .map(|g| g.title.to_string())
-                .collect::<Vec<_>>(),
+            groups.iter().map(|g| g.name).collect::<Vec<_>>(),
             ["Local", "Origin"]
         );
-        assert_eq!(
-            titles(&groups[0]),
-            ["All local branches", "main", "feature"]
-        );
+        assert_eq!(titles(&groups[0]), ["main", "feature"]);
         assert_eq!(titles(&groups[1]), ["origin/main", "origin/pr-1"]);
-        assert_eq!(groups[0].items[0].pick, TreePick::HeadAndLocal);
-        assert_eq!(groups[0].items[2].pick, TreePick::local("feature"));
-        assert_eq!(groups[1].items[1].pick, TreePick::origin("pr-1"));
-        assert_eq!(groups[1].items[1].name.as_ref(), "pr-1");
-        // The first row is no branch: it has no commit of its own.
-        assert_eq!(groups[0].items[0].name.as_ref(), "All local branches");
-        assert_eq!(groups[0].items[0].when.as_ref(), "");
-        assert_eq!(groups[0].items[0].subject.as_ref(), "");
+        assert_eq!(groups[0].rows[1].pick, TreePick::local("feature"));
+        assert_eq!(groups[1].rows[1].pick, TreePick::origin("pr-1"));
+        assert_eq!(groups[1].rows[1].name.as_ref(), "pr-1");
+    }
+
+    /// The branch list as lines: `[Local]` is a group's name, `main` a row.
+    fn branch_lines(query: &str, collapsed: &[&'static str]) -> Vec<String> {
+        let local = [tip("main"), tip("feature")];
+        let groups = picker_groups(&local, &[tip("main"), tip("pr-1")], None);
+        let shown = branch_sections(&groups, query, &collapsed.iter().copied().collect());
+        let name = |n: &&str| format!("[{n}]");
+        let mut lines = Vec::new();
+        for s in &shown.open {
+            lines.extend(s.headers.iter().map(name));
+            lines.extend(s.rows.iter().map(|r| r.title.to_string()));
+        }
+        lines.extend(shown.after.iter().map(name));
+        lines
+    }
+
+    #[test]
+    fn a_collapsed_branch_group_keeps_only_its_name() {
+        assert_eq!(
+            branch_lines("", &[]),
+            [
+                "[Local]",
+                "main",
+                "feature",
+                "[Origin]",
+                "origin/main",
+                "origin/pr-1"
+            ]
+        );
+        assert_eq!(
+            branch_lines("", &["Local"]),
+            ["[Local]", "[Origin]", "origin/main", "origin/pr-1"]
+        );
+        assert_eq!(
+            branch_lines("", &["Origin"]),
+            ["[Local]", "main", "feature", "[Origin]"]
+        );
+        assert_eq!(
+            branch_lines("", &["Local", "Origin"]),
+            ["[Local]", "[Origin]"]
+        );
+    }
+
+    #[test]
+    fn a_branch_search_also_finds_rows_of_a_collapsed_group() {
+        assert_eq!(
+            branch_lines("MAIN", &["Local", "Origin"]),
+            ["[Local]", "main", "[Origin]", "origin/main"]
+        );
+        assert_eq!(
+            branch_lines("pr-1", &["Local"]),
+            ["[Origin]", "origin/pr-1"]
+        );
+        assert!(branch_lines("gone", &["Local"]).is_empty());
+    }
+
+    #[test]
+    fn a_branch_group_without_rows_has_no_name() {
+        let groups = picker_groups(&[], &[tip("main")], None);
+        let shown = branch_sections(&groups, "", &HashSet::new());
+        assert_eq!(shown.open.len(), 1);
+        assert_eq!(shown.open[0].headers, ["Origin"]);
     }
 
     #[test]
     fn the_branch_rows_find_a_pick_in_its_group() {
         let groups = picker_groups(&[tip("main")], &[tip("pr-1")], None);
-        let rows = BranchRows::new(groups, WeakEntity::new_invalid());
-        let ix = IndexPath::default().section(1);
-        assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(ix));
-        assert_eq!(rows.pick_at(ix), Some(TreePick::origin("pr-1")));
-        assert_eq!(
-            rows.pick_at(IndexPath::default()),
-            Some(TreePick::HeadAndLocal)
-        );
+        let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
+        let (first, second) = (IndexPath::default(), IndexPath::default().section(1));
+        assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(second));
+        assert_eq!(rows.pick_at(second), Some(TreePick::origin("pr-1")));
+        assert_eq!(rows.pick_at(first), Some(TreePick::local("main")));
+        assert_eq!(rows.position(&TreePick::HeadAndLocal), None);
+        rows.toggle("Local");
+        assert_eq!(rows.position(&TreePick::local("main")), None);
+        assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(first));
+        rows.toggle("Local");
+        assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(second));
     }
 
     #[test]
@@ -5611,7 +5804,7 @@ mod tests {
         let with_pill = |checked_out| {
             picker_groups(&[tip("main"), tip("feature")], &[tip("main")], checked_out)
                 .iter()
-                .flat_map(|g| &g.items)
+                .flat_map(|g| &g.rows)
                 .filter(|r| r.checked_out)
                 .map(|r| r.title.to_string())
                 .collect::<Vec<_>>()
