@@ -1866,6 +1866,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Claude can also report working, waiting and done in a protocol of its own (OSC 7501). RAD's Ghostty fork does not answer it, so that way is not small.
 - Test: `a_session_waits_once_claude_stops_working` failed first. Manual check #271 passed, its last step with the real Claude.
 
+## Branch commits: a base that is behind its upstream (2026-12-17)
+
+- The owner asked why the Tree showed two commits of others between a new branch and the base. The branch started from `origin/dev`, and the local `dev`, the base, was two commits behind it: a fetch moves only `origin/dev`. The Tree was right, but Branch commits counted the two commits and their files as the branch's own.
+- `merge_base_with` now also looks at the upstream of a local base. `git merge-base <tip> <base> <upstream>` gives the newest commit that the tip shares with either of them. When that is newer than the commit shared with the local base, the comparison starts there and takes the upstream's name. So the base button, the counts and the Tree's "base" badge agree. The saved base does not change, and Update uses it as before.
+- The upstream itself, picked in Branches, is still compared with the local base. This shows what a fetch brought.
+- The owner can also choose `origin/dev` as the base. That gives the same list, but only for one worktree, and Update then leaves the local `dev` where it is.
+- Of 13 common Git flows in test repositories, 3 are better: a branch that starts from `origin/dev`, is rebased onto it, or merges it. 9 are the same, such as commits of `dev` that are not pushed, and pull requests merged with a squash or a rebase. One is different: after a pull request is merged with a merge commit, Branch commits is empty at the next fetch, and not only when the local `dev` moves.
+- Tests: `commits_of_the_bases_upstream_are_not_the_branchs_own` failed first. `a_local_base_stays_for_its_upstream_and_for_its_own_commits` fails when one of the rule's two conditions is removed. Manual check #273 passed.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

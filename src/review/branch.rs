@@ -14,7 +14,7 @@ use super::status::GitPath;
 pub(crate) const DEFAULT_BASES: [&str; 2] = ["main", "master"];
 
 pub struct BranchDiff {
-    /// The base as typed, or the default that was found.
+    /// See [`MergeBase::base`].
     pub base: String,
     pub merge_base: String,
     pub head: String,
@@ -64,7 +64,8 @@ pub(crate) fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
 /// The merge base of a base and a tip: HEAD, or a branch.
 #[derive(Debug)]
 pub struct MergeBase {
-    /// The base as typed, or the default that was found.
+    /// The base as typed, or the default that was found. Its upstream, such as `origin/main`,
+    /// when the tip has newer commits from there.
     pub base: String,
     pub merge_base: String,
     pub head: String,
@@ -192,20 +193,44 @@ fn merge_base_with(
             }
         }
     };
-    let out = git::run(
-        worktree,
-        &[os("merge-base"), OsStr::new(&base_id), OsStr::new(&head)],
-        4096,
-    )?;
-    if out.code == Some(1) {
+    let Some(merge_base) = shared_commit(worktree, &head, &[&base_id])? else {
         return note(format!("{title} and \"{base}\" have no common commit."));
-    }
-    let merge_base = out.ok().context("git merge-base failed")?.text();
-    Ok(Ok(MergeBase {
+    };
+    let mut found = MergeBase {
         base,
         merge_base,
         head,
-    }))
+    };
+    // A fetch moves the upstream, but not the local base. Commits that the tip has from the
+    // upstream are not its own. The upstream itself is compared with the local base.
+    if let Some(upstream) = upstream(worktree, &found.base)?
+        && upstream != title
+        && let Some(newest) = shared_commit(worktree, &found.head, &[&base_id, &upstream])?
+        && newest != found.merge_base
+    {
+        (found.base, found.merge_base) = (upstream, newest);
+    }
+    Ok(Ok(found))
+}
+
+/// The newest commit that `head` shares with any of `bases`, or `None`.
+fn shared_commit(worktree: &Path, head: &str, bases: &[&str]) -> Result<Option<String>> {
+    let mut args = vec![os("merge-base"), OsStr::new(head)];
+    args.extend(bases.iter().map(OsStr::new));
+    let out = git::run(worktree, &args, 4096)?;
+    if out.code == Some(1) {
+        return Ok(None);
+    }
+    Ok(Some(out.ok().context("git merge-base failed")?.text()))
+}
+
+/// The upstream of the local branch `name`, such as `origin/main`, or `None`.
+fn upstream(worktree: &Path, name: &str) -> Result<Option<String>> {
+    let spec = format!("{name}@{{upstream}}");
+    let args = [os("rev-parse"), os("--abbrev-ref"), OsStr::new(&spec)];
+    let out = git::run(worktree, &args, 4096)?;
+    let name = out.text();
+    Ok((out.code == Some(0) && !name.is_empty()).then_some(name))
 }
 
 /// The patch for one row of [`branch_diff`].
@@ -573,6 +598,75 @@ mod tests {
         git_isolated(&root, &["branch", "-m", "master", "trunk"]);
         let n = note(branch_diff(&root, None).unwrap());
         assert!(n.starts_with("No base branch"), "{n}");
+    }
+
+    /// Adds `<name>.txt` in a commit.
+    fn commit(root: &Path, name: &str) {
+        std::fs::write(root.join(format!("{name}.txt")), name).unwrap();
+        git_isolated(root, &["add", "."]);
+        git_isolated(root, &["commit", "-qm", name]);
+    }
+
+    /// A repository on `main`, whose upstream `origin/main` has one more commit, "theirs".
+    fn behind_origin() -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        git_isolated(&root, &["init", "-q", "-b", "main"]);
+        git_isolated(&root, &["remote", "add", "origin", "."]);
+        commit(&root, "first");
+        git_isolated(&root, &["switch", "-q", "--detach"]);
+        commit(&root, "theirs");
+        git_isolated(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git_isolated(&root, &["switch", "-q", "main"]);
+        git_isolated(&root, &["branch", "-q", "-u", "origin/main"]);
+        (dir, root)
+    }
+
+    /// The base, the commits and the files of a comparison.
+    fn since(d: BranchDiff) -> (String, usize, Vec<String>) {
+        let files = d.changes.iter().map(|c| c.path.display()).collect();
+        (d.base, d.commits, files)
+    }
+
+    #[test]
+    fn commits_of_the_bases_upstream_are_not_the_branchs_own() {
+        let (_dir, root) = behind_origin();
+        let head = || since(ready(branch_diff(&root, None).unwrap()));
+        let own = |base: &str, commits, files: &[&str]| {
+            let files = files.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+            (base.to_string(), commits, files)
+        };
+        git_isolated(&root, &["switch", "-qc", "new", "origin/main"]);
+        assert_eq!(head(), own("origin/main", 0, &[]));
+        commit(&root, "mine");
+        assert_eq!(head(), own("origin/main", 1, &["mine.txt"]));
+        let picked = branch_changes(&root, Some("main"), "refs/heads/new").unwrap();
+        assert_eq!(since(ready(picked)), own("origin/main", 1, &["mine.txt"]));
+        // A branch from main has none of them until it merges origin/main.
+        git_isolated(&root, &["switch", "-qc", "old", "main"]);
+        commit(&root, "mine");
+        assert_eq!(head(), own("main", 1, &["mine.txt"]));
+        git_isolated(&root, &["merge", "-q", "--no-edit", "origin/main"]);
+        assert_eq!(head(), own("origin/main", 2, &["mine.txt"]));
+    }
+
+    #[test]
+    fn a_local_base_stays_for_its_upstream_and_for_its_own_commits() {
+        let (_dir, root) = behind_origin();
+        // The upstream against the base: what the last fetch brought.
+        let picked = branch_changes(&root, None, "refs/remotes/origin/main").unwrap();
+        assert_eq!(
+            since(ready(picked)),
+            ("main".into(), 1, vec!["theirs.txt".into()])
+        );
+        // A commit of main that is not on origin/main is not the branch's own.
+        commit(&root, "unpushed");
+        git_isolated(&root, &["switch", "-qc", "new"]);
+        commit(&root, "mine");
+        assert_eq!(
+            since(ready(branch_diff(&root, None).unwrap())),
+            ("main".into(), 1, vec!["mine.txt".into()])
+        );
     }
 
     #[test]
