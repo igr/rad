@@ -276,6 +276,7 @@ footer a { color: var(--text); }
           <summary>All <span class="count"></span> features</summary>
           <ul>
             <li>Uncommitted changes, or the commits of the branch against a base you choose, in a tree of folders with line counts such as +12 −3; click a group such as Untracked to collapse it</li>
+            <li>Pick the base from a list with a search, or type a tag or a commit; when your local base is out of date, the commits of others still do not show as yours</li>
             <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source; a changed picture shows the old and the new picture</li>
             <li>A file of HEAD, the base, the parent or a commit opens in Browse read-only, with the side's icon on its tab</li>
             <li>Check files and Commit <kbd>⌘Enter</kbd>, with no step to stage them; generate the message with a command you choose, or reuse the last commit's; a failed commit shows Git's whole output, hooks included</li>
@@ -285,7 +286,7 @@ footer a { color: var(--text); }
             <li>New/Checkout lists the branches with a search: pick one to check it out, or type a new name to create it</li>
             <li>A picked branch also lists the files it changed since the base, with their diffs and with nothing checked out</li>
             <li>Right-click a branch in the list to check it out, use it as the base, copy its name, open it on GitHub, or delete a local branch: RAD first says how many commits the delete loses</li>
-            <li>Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
+            <li>Refresh <kbd>⌘R</kbd> fetches from origin; Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
             <li>A Pull Request button opens GitHub's page that creates the pull request for your branch</li>
             <li>The modes, Commit and the Git commands are also in the Review menu and the command palette</li>
           </ul>
