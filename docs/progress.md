@@ -1844,7 +1844,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Claude's documentation gives the form of the title, but not what a session without a name shows; the program file does not show it either. `claudes_title_names_its_session` failed first. Manual check #267 passed with a script in place of Claude, and the owner did its last step with the real Claude.
 - A name on a tab is now at most 200 points wide (`TAB_NAME_WIDTH`) and ends with "…"; the number is a label of its own, so it is never cut. The check had shown that a very long name pushes the other tabs out of view. Manual check #268 passed. It showed that `drag_preview` had no text color, so its text was black in every theme; it now has the theme's `popover_foreground`. Manual check #269 passed.
 
+## Resize the halves of a split tab (2026-12-17)
+
+- The owner asked to resize split terminals. Before, the halves were always equal. Now a drag of the line between them resizes them.
+- The line is the kit's `resize_handle`, so it looks and acts as the dividers of Browse and Review. It lies over the edges of both terminals; GPUI draws over the native views and gets the mouse first.
+- `Split::share` keeps the first half's part of the tab, 0.5 at first. The halves take it as their flex basis, so they follow the window's size in proportion. It stays with the split in other tabs and views and after Start Again, and goes when a half closes. RAD does not save it, as it does not save the sessions.
+- The kit's resizable group, which the side panels use, was the other way. Its state is an entity with sizes in pixels: the unit tests of `Split` have no app to make one in, and it needs a second frame to fit a new window size.
+- A terminal takes its new size once its native view has it, one frame after the layout (`fills`). So in a fast drag the text reflows when the pointer slows down or stops, as when the window is resized.
+- Each half keeps at least 160 × 100 px (`HALF_MIN`). In a narrower half, Start Again would reach over the other half's line.
+- Test: `the_line_between_the_halves_stops_before_a_half_gets_too_small` failed first; `start_again_keeps_the_half_in_its_place_and_gives_it_the_focus` now also checks the share. The layout engine that GPUI uses (`taffy`) gave the right sizes for both directions at two window sizes, in a small program outside RAD. Manual check #270 passed, except the pointer's shape over the line, which the run could not show.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), and Copy Branch Name and Open on GitHub in the branch list's menu (#259).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
 2. Optional: IME support in the terminal component (upstream).

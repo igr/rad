@@ -8,7 +8,8 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex,
-    label::Label, menu::ContextMenuExt as _, notification::Notification, v_flex,
+    label::Label, menu::ContextMenuExt as _, notification::Notification, resizable::resize_handle,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -165,13 +166,16 @@ enum SplitDirection {
 }
 
 /// A tab in two halves: `first` is the tab's session, `second` the session next to it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Split {
     first: TerminalSessionId,
     second: TerminalSessionId,
     direction: SplitDirection,
     /// The second half has the focus, or had it last.
     second_focused: bool,
+    /// The part of the tab's width or height that the first half has: 0.5 until a drag of the line
+    /// between the halves changes it.
+    share: f32,
 }
 
 impl Split {
@@ -188,6 +192,19 @@ impl Split {
         self.first == id || self.second == id
     }
 }
+
+/// The least size of a half. A narrower half has no room for Start Again on its line.
+const HALF_MIN: Size<Pixels> = size(px(160.), px(100.));
+
+/// The first half's [`Split::share`] when the line between the halves is `at` px into a tab that is
+/// `length` px wide or high. Each half keeps `min` px.
+fn share_at(at: Pixels, length: Pixels, min: Pixels) -> f32 {
+    let min = (min / length).min(0.5);
+    (at / length).clamp(min, 1. - min)
+}
+
+/// The payload of a drag of the line between two halves.
+struct SplitLine;
 
 /// The session that Split Right and Split Down split: the shown tab's, when that tab has one
 /// session. `None` for the New Session tab and a split tab.
@@ -762,6 +779,7 @@ impl TerminalPanel {
                     second,
                     direction,
                     second_focused: true,
+                    share: 0.5,
                 });
                 self.tab_changed(window, cx);
             }
@@ -1567,7 +1585,8 @@ impl TerminalPanel {
             .child(div().flex_1().min_h_0().child(s.terminal.clone()))
     }
 
-    /// A split tab: its two halves, side by side or one above the other, each half of the tab.
+    /// A split tab: its two halves, side by side or one above the other. A drag of the line between
+    /// them resizes them.
     fn render_split(
         &self,
         first: &TerminalSession,
@@ -1576,12 +1595,12 @@ impl TerminalPanel {
         dark: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let half = |s: &TerminalSession| {
+        let half = |s: &TerminalSession, share: f32| {
             let id = s.id;
             div()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
+                .flex_basis(relative(share))
+                .min_w(HALF_MIN.width)
+                .min_h(HALF_MIN.height)
                 // A press on the half's line gives it the focus too, as the panel would
                 // give it back to the other half. A press in the terminal takes the focus itself.
                 .on_mouse_down(
@@ -1597,20 +1616,30 @@ impl TerminalPanel {
                 )
                 .child(self.render_session(s, dark, split.focused() == id, cx))
         };
-        let border = cx.theme().border;
-        match split.direction {
-            // Not `h_flex`, which would center the halves instead of giving them the full height.
-            SplitDirection::Right => div()
-                .flex()
-                .flex_row()
-                .size_full()
-                .child(half(first).border_r_1().border_color(border))
-                .child(half(second)),
-            SplitDirection::Down => v_flex()
-                .size_full()
-                .child(half(first).border_b_1().border_color(border))
-                .child(half(second)),
-        }
+        let axis = match split.direction {
+            SplitDirection::Right => Axis::Horizontal,
+            SplitDirection::Down => Axis::Vertical,
+        };
+        let line = resize_handle("split-line", axis)
+            .on_drag(SplitLine, |_, _, _, cx| cx.new(|_| EmptyView));
+        // Not `h_flex`, which would center the halves instead of giving them the full height.
+        div()
+            .flex()
+            .when(axis == Axis::Vertical, |d| d.flex_col())
+            .size_full()
+            .on_drag_move(
+                cx.listener(move |this, drag: &DragMoveEvent<SplitLine>, _, cx| {
+                    let at = (drag.event.position - drag.bounds.origin).along(axis);
+                    let length = drag.bounds.size.along(axis);
+                    if let Some(split) = this.splits.iter_mut().find(|s| s.first == split.first) {
+                        split.share = share_at(at, length, HALF_MIN.along(axis));
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(half(first, split.share))
+            // The line lies over the edges of both halves, so it comes last.
+            .child(half(second, 1. - split.share).relative().child(line))
     }
 }
 
@@ -1825,10 +1854,12 @@ fn under_folder(path: PathBuf, folder: &Path) -> PathBuf {
 mod tests {
     use std::path::Path;
 
+    use gpui_kit::px;
+
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
         drop_target, half_focused, is_second, move_target, moved_sessions, name_from_title,
-        neighbor_tab, not_found_note, rename_target, row, split_closed, split_restarted,
+        neighbor_tab, not_found_note, rename_target, row, share_at, split_closed, split_restarted,
         split_target, tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
@@ -2098,6 +2129,7 @@ mod tests {
             second: s(2),
             direction: SplitDirection::Right,
             second_focused: true,
+            share: 0.3,
         }
     }
 
@@ -2293,6 +2325,19 @@ mod tests {
                 new_open: true
             }
         );
+    }
+
+    #[test]
+    fn the_line_between_the_halves_stops_before_a_half_gets_too_small() {
+        let share = |at, length| share_at(px(at), px(length), px(100.));
+        assert_eq!(share(250., 1000.), 0.25);
+        assert_eq!(share(30., 1000.), 0.1);
+        assert_eq!(share(970., 1000.), 0.9);
+        // The drag goes out of the tab.
+        assert_eq!(share(-50., 1000.), 0.1);
+        assert_eq!(share(1200., 1000.), 0.9);
+        // Too small for two halves of the least size.
+        assert_eq!(share(20., 150.), 0.5);
     }
 
     #[test]
