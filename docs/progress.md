@@ -1889,6 +1889,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `copy_index` now copies the bytes, which is no change of the index. The copy keeps the time of the index, because Git compares it with the times of the files: with a later time, the diff misses an edit of the same size made in the second of the `git add`. The tests `private_copies_of_the_index_are_no_changes_of_it` and `an_edit_in_the_second_of_git_add_shows` failed first.
 - Manual check #274 then passed in a RAD Test copy in both themes while the owner was away.
 
+## Choose the base from a list of branches (2026-12-17)
+
+- The owner asked for branches to choose from in Base Branch, with the usual search. The dialog had only a text field.
+- The dialog now has the list of Branches: `BranchRows` with the same search, groups and rows. The base has the check and the cursor. A click or Enter takes a branch and closes the dialog, so Cancel and Use Base are gone.
+- A tag or a commit can still be the base. A typed text that is not the name of a listed branch has a last group, Tag or commit, with one row. Text with a space or with a `-` at its start has no row, because it cannot be a base.
+- `main` (or `master` without a `main`) goes back to the default: RAD then saves no base for the worktree, as the empty field did.
+- The kit's Command and Combobox were the other choices. Command measures every row that has a layout of its own again each time the dialog is drawn, which is much work with hundreds of branches. A Combobox in a dialog needs more clicks.
+- Tests: `the_base_dialog_has_a_row_for_a_typed_tag_or_commit`, `the_base_dialog_has_its_check_on_the_saved_base_or_on_the_default_one` and `a_row_of_the_base_dialog_gives_its_name_or_goes_back_to_the_default` failed first.
+- The run of manual check #275 found that the smallest window cut the list off at the bottom. The list is now at most 350 pt high, so the dialog fits. The check then passed in a RAD Test copy in both themes while the owner was away.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

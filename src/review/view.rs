@@ -328,9 +328,10 @@ impl PickRow {
     }
 }
 
-/// The rows of the Tree's branch list in their groups, as the search and the collapsed groups
-/// leave them. A row goes across the list's width, the Tree's pick has a check, and a group's name
-/// is on a tint: a click on it collapses or opens the group.
+/// The rows of the Tree's branch list, or of the Base Branch dialog, in their groups, as the
+/// search and the collapsed groups leave them. A row goes across the list's width, the Tree's pick
+/// or the base has a check, and a group's name is on a tint: a click on it collapses or opens the
+/// group.
 struct BranchRows {
     groups: Vec<BranchGroup>,
     /// What was typed: new rows come in matching it.
@@ -338,13 +339,16 @@ struct BranchRows {
     /// The names of the collapsed groups.
     collapsed: HashSet<&'static str>,
     shown: BranchSections,
-    /// What the Tree shows.
+    /// What the Tree shows, or the base.
     pick: TreePick,
     /// What shows in place of the rows while the branches are read, or why that failed. The search
     /// field stays on screen, so it keeps the focus that Branches gives it.
     note: Option<SharedString>,
     /// Review, which shows the right-click menu of a row.
     view: WeakEntity<ReviewView>,
+    /// The list is the one of the Base Branch dialog: its rows have no menu and no double click,
+    /// and a typed tag or commit has a row too.
+    for_base: bool,
 }
 
 impl BranchRows {
@@ -357,6 +361,7 @@ impl BranchRows {
             pick: TreePick::HeadAndLocal,
             note: None,
             view,
+            for_base: false,
         };
         rows.set_rows(groups);
         rows
@@ -370,6 +375,10 @@ impl BranchRows {
 
     fn sync_shown(&mut self) {
         self.shown = branch_sections(&self.groups, &self.query, &self.collapsed);
+        if self.for_base {
+            let typed = typed_section(&self.groups, &self.query);
+            self.shown.open.extend(typed);
+        }
     }
 
     /// Collapses the group `name`, or opens it.
@@ -393,6 +402,30 @@ impl BranchRows {
 
     fn pick_at(&self, ix: IndexPath) -> Option<TreePick> {
         self.row(ix).map(|r| r.pick.clone())
+    }
+
+    /// The branch that is the base: the saved one, else `main`, then `master`. A saved tag or
+    /// commit has no row.
+    fn base_pick(&self, saved: Option<&str>) -> Option<TreePick> {
+        let named = |name: &str| {
+            let mut rows = self.groups.iter().flat_map(|g| &g.rows);
+            Some(rows.find(|r| r.title == name)?.pick.clone())
+        };
+        match saved {
+            Some(base) => named(base),
+            None => DEFAULT_BASES.into_iter().find_map(named),
+        }
+    }
+
+    /// The base to save for a row; empty for the default one.
+    fn base_at(&self, ix: IndexPath) -> Option<String> {
+        let row = self.row(ix)?;
+        let default = self.base_pick(None).as_ref() == Some(&row.pick);
+        Some(if default {
+            String::new()
+        } else {
+            row.title.to_string()
+        })
     }
 
     /// The lines with the names of `groups`. While something is typed, matches show in collapsed
@@ -473,7 +506,11 @@ impl kit_list::ListDelegate for BranchRows {
         let picked = row.pick == self.pick;
         let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
             .confirmed(picked)
-            .child(row.render(picked, cx))
+            .child(row.render(picked, cx));
+        if self.for_base {
+            return Some(item);
+        }
+        let item = item
             // The first click picks the row. The second one stops here: the list would pick it
             // again.
             .on_click(move |ev, window, cx| {
@@ -656,6 +693,30 @@ fn branch_sections(
         }
     }
     shown
+}
+
+/// The last group of the Base Branch dialog: what was typed, which may be a tag or a commit.
+/// `None` for a listed branch and for text that cannot be a base.
+fn typed_section(groups: &[BranchGroup], query: &str) -> Option<BranchSection> {
+    let listed = groups
+        .iter()
+        .flat_map(|g| &g.rows)
+        .any(|r| r.title == query);
+    if listed || branch::check_base(query).is_err() {
+        return None;
+    }
+    let typed = SharedString::from(query.to_string());
+    Some(BranchSection {
+        headers: vec!["Tag or commit"],
+        rows: vec![PickRow {
+            pick: TreePick::Branch(query.to_string()),
+            title: typed.clone(),
+            name: typed,
+            subject: "Use as the base".into(),
+            when: "".into(),
+            checked_out: false,
+        }],
+    })
 }
 
 /// Whether the picker still lists `pick`: a branch that a fetch removed is no longer listed.
@@ -2212,42 +2273,70 @@ impl ReviewView {
         cx.notify();
     }
 
+    /// The Base Branch dialog: the branches as Branches lists them, with the cursor and the check
+    /// on the base. A click or Enter takes a branch, or the tag or commit that was typed.
     fn change_base(&mut self, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.session.read(cx).store(cx).review_base.get(&worktree);
-        let saved = saved.cloned().unwrap_or_default();
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(saved));
-        let field = input.clone();
-        let weak = cx.entity().downgrade();
+        let saved = saved.cloned();
+        let current = self.checked_out_branch(&worktree);
+        let mut rows = BranchRows::new(Vec::new(), cx.weak_entity());
+        rows.for_base = true;
+        rows.note = branch_note(None);
+        let list = cx.new(|cx| kit_list::ListState::new(rows, window, cx).searchable(true));
+        let root = worktree.clone();
+        cx.subscribe_in(
+            &list,
+            window,
+            move |this, list, ev: &kit_list::ListEvent, window, cx| {
+                if let kit_list::ListEvent::Confirm(ix) = ev
+                    && let Some(base) = list.read(cx).delegate().base_at(*ix)
+                {
+                    window.close_dialog(cx);
+                    this.set_base(root.clone(), base, cx);
+                }
+            },
+        )
+        .detach();
+        let weak = list.downgrade();
+        cx.spawn_in(window, async move |_, cx: &mut AsyncWindowContext| {
+            let read = cx
+                .background_spawn(async move { push::branch_lists(&worktree) })
+                .await;
+            let lists = Load::from_result(read.map(Arc::new));
+            let _ = weak.update_in(cx, |list, window, cx| {
+                let rows = list.delegate_mut();
+                rows.note = branch_note(Some(&lists));
+                if let Load::Ready(lists) = &lists {
+                    rows.set_rows(picker_groups(
+                        &lists.local,
+                        &lists.origin,
+                        current.as_deref(),
+                    ));
+                    if let Some(pick) = rows.base_pick(saved.as_deref()) {
+                        rows.pick = pick.clone();
+                        place_branch_cursor(list, &pick, window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        let field = list.clone();
         window.open_dialog(cx, move |dialog, _, _| {
-            let (input, weak, worktree) = (input.clone(), weak.clone(), worktree.clone());
             dialog
                 .title("Base Branch")
+                .w(px(560.))
                 .child(
-                    v_flex().gap_2().child(Input::new(&input)).child(
-                        Label::new("Empty uses main, then master. A branch, tag or commit works, for example origin/main.")
-                            .text_xs(),
-                    ),
+                    kit_list::List::new(&list)
+                        .search_placeholder("Search branches, or type a tag or commit")
+                        // The dialog fits in RAD's smallest window.
+                        .max_h(px(350.)),
                 )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
-                        )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("ok").label("Use Base").primary()),
-                        ),
-                )
-                .on_ok(move |_, _, cx| {
-                    let text = input.read(cx).value().trim().to_string();
-                    let worktree = worktree.clone();
-                    let _ = weak.update(cx, |this, cx| this.set_base(worktree, text, cx));
-                    true
-                })
+                // The list takes Enter. While the branches are read, Enter does nothing.
+                .on_ok(|_, _, _| false)
         });
         // Opening a dialog moves focus to the dialog; focus the field afterwards.
-        field.update(cx, |i, cx| i.focus(window, cx));
+        field.update(cx, |l, cx| l.focus(window, cx));
     }
 
     /// Saves the base of one worktree (empty text: the default) and compares again.
@@ -5586,11 +5675,18 @@ mod tests {
         assert_eq!(groups[1].rows[1].name.as_ref(), "pr-1");
     }
 
-    /// The branch list as lines: `[Local]` is a group's name, `main` a row.
     fn branch_lines(query: &str, collapsed: &[&'static str]) -> Vec<String> {
         let local = [tip("main"), tip("feature")];
         let groups = picker_groups(&local, &[tip("main"), tip("pr-1")], None);
-        let shown = branch_sections(&groups, query, &collapsed.iter().copied().collect());
+        section_lines(&branch_sections(
+            &groups,
+            query,
+            &collapsed.iter().copied().collect(),
+        ))
+    }
+
+    /// The branch list as lines: `[Local]` is a group's name, `main` a row.
+    fn section_lines(shown: &BranchSections) -> Vec<String> {
         let name = |n: &&str| format!("[{n}]");
         let mut lines = Vec::new();
         for s in &shown.open {
@@ -5663,6 +5759,69 @@ mod tests {
         assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(first));
         rows.toggle("Local");
         assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(second));
+    }
+
+    /// The rows of the Base Branch dialog, or of Branches, after `query` is typed.
+    fn typed_lines(for_base: bool, query: &str) -> Vec<String> {
+        let groups = picker_groups(&[tip("main"), tip("v1-fix")], &[tip("main")], None);
+        let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
+        rows.for_base = for_base;
+        rows.query = query.into();
+        rows.sync_shown();
+        section_lines(&rows.shown)
+    }
+
+    #[test]
+    fn the_base_dialog_has_a_row_for_a_typed_tag_or_commit() {
+        assert_eq!(
+            typed_lines(true, "v1"),
+            ["[Local]", "v1-fix", "[Tag or commit]", "v1"]
+        );
+        assert_eq!(typed_lines(false, "v1"), ["[Local]", "v1-fix"]);
+        // The name of a listed branch, no text, and text that cannot be a base get no row.
+        assert_eq!(
+            typed_lines(true, "main"),
+            ["[Local]", "main", "[Origin]", "origin/main"]
+        );
+        assert_eq!(typed_lines(true, ""), typed_lines(false, ""));
+        assert!(typed_lines(true, "--all").is_empty());
+    }
+
+    #[test]
+    fn the_base_dialog_has_its_check_on_the_saved_base_or_on_the_default_one() {
+        let pick = |local: &[&str], saved| {
+            let local: Vec<_> = local.iter().map(|name| tip(name)).collect();
+            let groups = picker_groups(&local, &[tip("main"), tip("dev")], None);
+            BranchRows::new(groups, WeakEntity::new_invalid()).base_pick(saved)
+        };
+        let all = ["dev", "master", "main"];
+        assert_eq!(pick(&all, Some("dev")), Some(TreePick::local("dev")));
+        assert_eq!(
+            pick(&all, Some("origin/dev")),
+            Some(TreePick::origin("dev"))
+        );
+        assert_eq!(pick(&all, None), Some(TreePick::local("main")));
+        assert_eq!(
+            pick(&["dev", "master"], None),
+            Some(TreePick::local("master"))
+        );
+        assert_eq!(pick(&["dev"], None), None, "only origin has main");
+        assert_eq!(pick(&all, Some("1a2b3c4")), None, "a commit has no row");
+    }
+
+    #[test]
+    fn a_row_of_the_base_dialog_gives_its_name_or_goes_back_to_the_default() {
+        let groups = picker_groups(&[tip("main"), tip("dev")], &[tip("main")], None);
+        let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
+        rows.for_base = true;
+        let at = |section: usize, row: usize| IndexPath::default().section(section).row(row);
+        assert_eq!(rows.base_at(at(0, 0)).as_deref(), Some(""));
+        assert_eq!(rows.base_at(at(0, 1)).as_deref(), Some("dev"));
+        assert_eq!(rows.base_at(at(1, 0)).as_deref(), Some("origin/main"));
+        rows.query = "v1.0".into();
+        rows.sync_shown();
+        assert_eq!(rows.base_at(at(0, 0)).as_deref(), Some("v1.0"));
+        assert_eq!(rows.base_at(at(1, 0)), None);
     }
 
     #[test]
