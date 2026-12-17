@@ -1,4 +1,4 @@
-//! The files checked in Review, per worktree. A file has one state, also when it is listed twice.
+//! The files checked in Review, per worktree, and what Git gets for the files of the list.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -7,37 +7,55 @@ use super::git::Category;
 use super::model::{Change, ChangeKind};
 use super::status::GitPath;
 
-/// Rows with a checkbox. Staging a conflicted file would mark the conflict as solved.
+/// Rows with a checkbox. A commit of a conflicted file would mark the conflict as solved.
 pub fn checkable(category: Category) -> bool {
-    matches!(
-        category,
-        Category::Staged | Category::Unstaged | Category::Untracked
-    )
-}
-
-/// Rows whose file `git add` takes: all but staged deletions (Git has no file for them).
-fn addable(c: &Change) -> bool {
-    !(c.category == Category::Staged && c.kind == ChangeKind::Deleted)
+    matches!(category, Category::Changes | Category::Untracked)
 }
 
 #[derive(Default)]
 pub struct Checks(HashMap<PathBuf, BTreeSet<GitPath>>);
 
-/// What Stage and Commit get from the checked files.
+/// What Commit and Discard get from the files of the list that they take.
 #[derive(Debug, Default, PartialEq)]
 pub struct Picked {
-    /// Checked files, each once.
+    /// The files, each once: one that Git does not track any more can be listed twice, as deleted
+    /// and as untracked.
     pub files: usize,
-    /// For `git add`: without staged deletions and old names of renames (Git has neither file).
-    pub add: Vec<GitPath>,
-    /// The checked untracked files: the only ones Commit adds before `git commit --only`.
+    /// The files and the old names of the renamed ones (not the sources of copies: they stay).
+    pub paths: Vec<GitPath>,
+    /// The untracked files: the only ones Commit adds before `git commit --only`.
     pub untracked: Vec<GitPath>,
-    /// For `git commit --only`: the checked files and the old names of their staged renames
-    /// (not the sources of copies: they stay).
-    pub commit: Vec<GitPath>,
-    /// The deletions Commit commits: checked staged deletions, also when the file is listed as
-    /// untracked too, and old names of staged renames that are not checked themselves.
+    /// What the changes take away: deleted files, and old names of renamed ones that are not
+    /// picked themselves.
     pub deleted: Vec<GitPath>,
+}
+
+pub fn pick<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Picked {
+    let mut picked = Picked::default();
+    let mut seen = HashSet::new();
+    let mut old_names = Vec::new();
+    for c in changes {
+        if seen.insert(&c.path) {
+            picked.paths.push(c.path.clone());
+        }
+        if !matches!(c.kind, ChangeKind::Copied { .. }) {
+            old_names.extend(&c.orig_path);
+        }
+        if c.kind == ChangeKind::Deleted {
+            picked.deleted.push(c.path.clone());
+        }
+        if c.category == Category::Untracked {
+            picked.untracked.push(c.path.clone());
+        }
+    }
+    picked.files = picked.paths.len();
+    for old in old_names {
+        if seen.insert(old) {
+            picked.paths.push(old.clone());
+            picked.deleted.push(old.clone());
+        }
+    }
+    picked
 }
 
 impl Checks {
@@ -83,23 +101,26 @@ impl Checks {
         (checked && !unchecked, checked)
     }
 
-    /// What the Stage and Commit buttons need, without building [`Picked`]: whether a listed file
-    /// is checked, and whether `git add` takes one of them.
-    pub fn any_picked(&self, worktree: &Path, listed: &[Change]) -> (bool, bool) {
-        let Some(set) = self.0.get(worktree).filter(|set| !set.is_empty()) else {
-            return (false, false);
-        };
-        let mut checked = false;
-        for c in listed
-            .iter()
-            .filter(|c| checkable(c.category) && set.contains(&c.path))
-        {
-            if addable(c) {
-                return (true, true);
-            }
-            checked = true;
-        }
-        (checked, false)
+    /// The listed files with a check.
+    fn checked<'a>(
+        &self,
+        worktree: &Path,
+        listed: &'a [Change],
+    ) -> impl Iterator<Item = &'a Change> {
+        let set = self.0.get(worktree).filter(|set| !set.is_empty());
+        set.into_iter().flat_map(move |set| {
+            listed
+                .iter()
+                .filter(move |c| checkable(c.category) && set.contains(&c.path))
+        })
+    }
+
+    pub fn any_checked(&self, worktree: &Path, listed: &[Change]) -> bool {
+        self.checked(worktree, listed).next().is_some()
+    }
+
+    pub fn picked(&self, worktree: &Path, listed: &[Change]) -> Picked {
+        pick(self.checked(worktree, listed))
     }
 
     /// Drops the checks of files that are no longer listed.
@@ -112,49 +133,6 @@ impl Checks {
                 .collect();
             set.retain(|path| listed.contains(path));
         }
-    }
-
-    pub fn picked(&self, worktree: &Path, listed: &[Change]) -> Picked {
-        let Some(set) = self.0.get(worktree) else {
-            return Picked::default();
-        };
-        let mut picked = Picked::default();
-        let mut seen = HashSet::new();
-        let mut to_add = HashSet::new();
-        let mut old_names = Vec::new();
-        for c in listed
-            .iter()
-            .filter(|c| checkable(c.category) && set.contains(&c.path))
-        {
-            if seen.insert(&c.path) {
-                picked.commit.push(c.path.clone());
-            }
-            if c.category == Category::Staged && matches!(c.kind, ChangeKind::Renamed { .. }) {
-                old_names.extend(&c.orig_path);
-            }
-            if addable(c) {
-                to_add.insert(&c.path);
-            } else {
-                picked.deleted.push(c.path.clone());
-            }
-            if c.category == Category::Untracked {
-                picked.untracked.push(c.path.clone());
-            }
-        }
-        picked.files = picked.commit.len();
-        picked.add = picked
-            .commit
-            .iter()
-            .filter(|p| to_add.contains(p))
-            .cloned()
-            .collect();
-        for old in old_names {
-            if seen.insert(old) {
-                picked.commit.push(old.clone());
-                picked.deleted.push(old.clone());
-            }
-        }
-        picked
     }
 }
 
@@ -191,9 +169,12 @@ mod tests {
 
     #[test]
     fn a_file_listed_twice_has_one_check() {
+        // After `git rm --cached a`.
+        let mut gone = change(Category::Changes, "a", None);
+        gone.kind = ChangeKind::Deleted;
         let listed = [
-            change(Category::Staged, "a", None),
-            change(Category::Unstaged, "a", None),
+            gone,
+            change(Category::Untracked, "a", None),
             change(Category::Untracked, "b", None),
         ];
         let mut c = Checks::default();
@@ -203,10 +184,9 @@ mod tests {
             c.picked(w(), &listed),
             Picked {
                 files: 1,
-                add: vec![p("a")],
-                untracked: vec![],
-                commit: vec![p("a")],
-                deleted: vec![]
+                paths: vec![p("a")],
+                untracked: vec![p("a")],
+                deleted: vec![p("a")]
             }
         );
         c.set(w(), &p("a"), false);
@@ -229,90 +209,60 @@ mod tests {
     fn checks_of_files_that_left_the_list_go_away() {
         let mut c = Checks::default();
         c.set_all(w(), &[p("a"), p("b")], true);
-        c.retain_listed(w(), &[change(Category::Unstaged, "a", None)]);
+        c.retain_listed(w(), &[change(Category::Changes, "a", None)]);
         assert!(c.is_checked(w(), &p("a")));
         assert!(!c.is_checked(w(), &p("b")));
     }
 
     #[test]
-    fn a_staged_rename_brings_its_old_path() {
-        let mut c = Checks::default();
-        c.set(w(), &p("new"), true);
-        let mut rename = change(Category::Staged, "new", Some("old"));
-        rename.kind = ChangeKind::Renamed { score: 100 };
-        let listed = [rename];
+    fn a_rename_brings_its_old_path_and_a_copy_not_its_source() {
+        let row = |kind, path, orig| Change {
+            kind,
+            ..change(Category::Changes, path, orig)
+        };
+        let renamed = ChangeKind::Renamed { score: 100 };
+        let picked = |changes: &[Change]| {
+            let picked = pick(changes);
+            (picked.files, picked.paths, picked.deleted)
+        };
         assert_eq!(
-            c.picked(w(), &listed),
-            Picked {
-                files: 1,
-                add: vec![p("new")],
-                untracked: vec![],
-                commit: vec![p("new"), p("old")],
-                deleted: vec![p("old")]
-            }
+            picked(&[row(renamed.clone(), "new", Some("old"))]),
+            (1, vec![p("new"), p("old")], vec![p("old")])
+        );
+        assert_eq!(
+            picked(&[row(
+                ChangeKind::Copied { score: 100 },
+                "copy",
+                Some("source")
+            )]),
+            (1, vec![p("copy")], vec![])
+        );
+        // Renamed, then deleted.
+        assert_eq!(
+            picked(&[row(ChangeKind::Deleted, "new", Some("old"))]),
+            (1, vec![p("new"), p("old")], vec![p("new"), p("old")])
+        );
+        // A new file with the old name, picked too.
+        let again = change(Category::Untracked, "old", None);
+        assert_eq!(
+            picked(&[row(renamed, "new", Some("old")), again]),
+            (2, vec![p("new"), p("old")], vec![])
         );
     }
 
     #[test]
-    fn a_staged_copy_does_not_bring_its_source() {
-        let mut c = Checks::default();
-        c.set(w(), &p("copy"), true);
-        let mut copy = change(Category::Staged, "copy", Some("source"));
-        copy.kind = ChangeKind::Copied { score: 100 };
-        assert_eq!(
-            c.picked(w(), &[copy]),
-            Picked {
-                files: 1,
-                add: vec![p("copy")],
-                untracked: vec![],
-                commit: vec![p("copy")],
-                deleted: vec![]
-            }
-        );
-    }
-
-    #[test]
-    fn a_staged_deletion_is_committed_but_not_added() {
-        let mut c = Checks::default();
-        c.set_all(w(), &[p("gone"), p("back")], true);
-        let mut gone = change(Category::Staged, "gone", None);
-        gone.kind = ChangeKind::Deleted;
-        let mut back = change(Category::Staged, "back", None);
-        back.kind = ChangeKind::Deleted;
-        let listed = [gone, back, change(Category::Untracked, "back", None)];
-        assert_eq!(
-            c.picked(w(), &listed),
-            Picked {
-                files: 2,
-                add: vec![p("back")],
-                untracked: vec![p("back")],
-                commit: vec![p("gone"), p("back")],
-                deleted: vec![p("gone"), p("back")]
-            }
-        );
-    }
-
-    #[test]
-    fn the_buttons_get_what_picked_gives() {
-        let mut gone = change(Category::Staged, "gone", None);
-        gone.kind = ChangeKind::Deleted;
+    fn the_commit_button_asks_only_for_a_listed_file_with_a_check() {
         let listed = [
-            gone,
-            change(Category::Unstaged, "a", None),
+            change(Category::Changes, "a", None),
             change(Category::Conflicted, "c", None),
         ];
-        assert_eq!(Checks::default().any_picked(w(), &listed), (false, false));
         let mut c = Checks::default();
-        for (path, want) in [
-            ("c", (false, false)),
-            ("gone", (true, false)),
-            ("a", (true, true)),
-        ] {
-            c.set(w(), &p(path), true);
-            let picked = c.picked(w(), &listed);
-            assert_eq!((picked.files > 0, !picked.add.is_empty()), want, "{path}");
-            assert_eq!(c.any_picked(w(), &listed), want, "{path}");
-        }
+        assert!(!c.any_checked(w(), &listed));
+        c.set_all(w(), &[p("c"), p("not listed")], true);
+        assert!(!c.any_checked(w(), &listed));
+        c.set(w(), &p("a"), true);
+        assert!(c.any_checked(w(), &listed));
+        assert!(!c.any_checked(Path::new("/other"), &listed));
     }
 
     #[test]

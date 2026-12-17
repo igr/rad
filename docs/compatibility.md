@@ -105,8 +105,9 @@ Details, timings and raw evidence: `docs/lsp-track-b.md`. Decisions RAD implemen
 
 ## Git writes
 
-- Review reads Git with a private copy of the index, so reading never writes `.git/index`. Stage and Commit are the only writes, and they use the real index.
-- Stage runs `git add --all -- <files>`. Commit runs the same `git add`, then `git commit --only -m <message> -- <files>`: only the checked files go into the commit, and other staged files stay staged. A staged deletion and the old name of a staged rename go only to `git commit` (`git add` fails on a path that is in neither the index nor the folder). Such a path can be on disk again, for example after `git rm --cached` or a new file with the old name. Git would then commit the file as it is now instead of the deletion, so RAD refuses that commit before Git runs and says to use the Terminal. The source of a copy never joins the commit.
+- Review reads Git with a private copy of the index, so reading never writes `.git/index`. Commit, Discard Changes and the branch commands use the real index.
+- Commit runs `git add -- <files>` for the new files, then `git commit --only -m <message> -- <files>`: only the checked files go into the commit, each as it is on disk, and other staged files stay staged. A deleted file or the old name of a renamed one can be on disk again, for example after `git rm --cached` or a new file with the old name. Git would then commit the file as it is now instead of the deletion, so RAD refuses that commit before Git runs and says to use the Terminal. The source of a copy never joins the commit.
+- Discard Changes runs `git restore --source=<last commit> --staged --worktree -- <files>`. A file that is on disk although Git shows it as deleted goes back only in the index. Undo writes the files back and runs `git add --intent-to-add`, so that an added file is listed as added again.
 - Git runs without input and with `GIT_TERMINAL_PROMPT=0`, so it cannot wait for an editor or a password. The owner's Git config applies: user name, hooks and signing. A hook that fails shows its own message.
 
 ## Licenses

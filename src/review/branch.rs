@@ -61,6 +61,15 @@ pub(crate) fn resolve(worktree: &Path, rev: &str) -> Result<Option<String>> {
     Ok((out.code == Some(0) && bare).then_some(id))
 }
 
+/// HEAD, or the empty tree when there is no commit yet.
+pub(crate) fn last_commit(worktree: &Path) -> Result<String> {
+    if let Some(head) = resolve(worktree, "HEAD")? {
+        return Ok(head);
+    }
+    let args = [os("hash-object"), os("-t"), os("tree"), os("--stdin")];
+    Ok(git::run(worktree, &args, 4096)?.ok()?.text())
+}
+
 /// The merge base of a base and a tip: HEAD, or a branch.
 #[derive(Debug)]
 pub struct MergeBase {
@@ -548,10 +557,22 @@ mod tests {
             .unwrap();
         let index = std::fs::read(root.join(".git/index")).unwrap();
         let touched = GitPath(b"touched.txt".to_vec());
-        git::patch(&root, Category::Unstaged, &touched, None, PATCH_LIMIT).unwrap();
+        git::patch(&root, Category::Changes, &touched, None, PATCH_LIMIT).unwrap();
+        let mut list = [Change {
+            category: Category::Changes,
+            path: touched,
+            orig_path: None,
+            kind: ChangeKind::Modified,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: None,
+            new_blob: None,
+            lines: None,
+        }];
+        git::count_lines(&root, &mut list);
         assert!(
             std::fs::read(root.join(".git/index")).unwrap() == index,
-            "an unstaged patch wrote .git/index"
+            "a diff wrote .git/index"
         );
     }
 

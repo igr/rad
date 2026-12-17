@@ -31,7 +31,7 @@ Interactive GUI checks (clicks, keystrokes) run only when the owner says they ar
 - Exit status for saved CLI launches comes from a `/bin/sh` wrapper (Ghostty cannot report it on macOS).
 - Refresh-on-focus keeps the previous discovery result while re-checking (fixes Review selection being cleared).
 - Workspace metadata: versioned JSON, atomic writes, unsupported versions are never overwritten. `RAD_DATA_DIR` overrides the location (used for tests).
-- Diffs against working files (Unstaged, Conflicted, Branch + uncommitted) read a private copy of the index (`GIT_INDEX_FILE`). Porcelain `git diff` writes the index it reads when a file was touched but not changed, even with `GIT_OPTIONAL_LOCKS=0`; that write could make a concurrent `git add` or `git commit` fail on `index.lock`.
+- Diffs against working files (Changes, Conflicts) and the line counts of Changes read a private copy of the index (`GIT_INDEX_FILE`). Porcelain `git diff` writes the index it reads when a file was touched but not changed, even with `GIT_OPTIONAL_LOCKS=0`; that write could make a concurrent `git add` or `git commit` fail on `index.lock`. The copy is no clone, because macOS reports a clone as a change of the index, and it keeps the time of the index.
 
 ## Commands run (latest results)
 
@@ -1874,6 +1874,20 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner can also choose `origin/dev` as the base. That gives the same list, but only for one worktree, and Update then leaves the local `dev` where it is.
 - Of 13 common Git flows in test repositories, 3 are better: a branch that starts from `origin/dev`, is rebased onto it, or merges it. 9 are the same, such as commits of `dev` that are not pushed, and pull requests merged with a squash or a rebase. One is different: after a pull request is merged with a merge commit, Branch commits is empty at the next fetch, and not only when the local `dev` moves.
 - Tests: `commits_of_the_bases_upstream_are_not_the_branchs_own` failed first. `a_local_base_stays_for_its_upstream_and_for_its_own_commits` fails when one of the rule's two conditions is removed. Manual check #273 passed.
+
+## Review without staging (2026-12-17)
+
+- The owner asked for a simpler Review without the step to stage, as in IntelliJ. IntelliJ has one list of changes by default, and its staging area is an option that is off.
+- Uncommitted now has the groups Conflicts, Changes and Untracked. A file that Git tracks has one row in Changes, staged or not, and its kind, line counts and diff go from the last commit to the file on disk. Before the first commit, the empty tree stands in for the last commit.
+- The Stage button, the menus' Unstage and the index side of a diff (`GitRev::Index`) are gone. With them goes the view of only what changed since the last stage. `git add` and `git restore --staged` in the Terminal still work, and Commit is as before: `git commit --only` of the checked files, as they are on disk.
+- Discard Changes now goes back to the last commit, also when the change is staged, and its note has Undo. Undo writes the files back and stages nothing. An added file is added again with `git add --intent-to-add`, so that it stays in Changes.
+- Two cases could lose a file. When Git shows a file as deleted but it is on disk, such as after `git rm --cached`, only the index goes back and the file stays. When a rename changes only the case of letters, both names find the same file on a Mac, and one `git restore` with both names can delete it: RAD takes the new name away first, then brings the old one back.
+- A change that only the index has stays in the list with an empty diff, for example a new file that was added and then deleted. Pull and Update refuse while there is one, so it must not be hidden. Discard Changes clears it.
+- The line counts no longer write `.git/index`: `count_lines` reads a private copy of the index, as the diffs do.
+- Tests: `a_tracked_file_has_one_row_whether_it_is_staged_or_not`, `count_lines_counts_from_the_last_commit_to_the_disk` and the new tests of Discard failed first.
+- The run of manual check #274 found that RAD read the repository again and again: after one `git add`, "refreshing…" came back about every half second for a minute. `std::fs::copy` made the private copy of the index as a clone, and macOS reports a clone as a change of the index itself, which RAD watches. So each read started the next one. RAD 31 does the same while the diff of an Unstaged file is open.
+- `copy_index` now copies the bytes, which is no change of the index. The copy keeps the time of the index, because Git compares it with the times of the files: with a later time, the diff misses an edit of the same size made in the second of the `git add`. The tests `private_copies_of_the_index_are_no_changes_of_it` and `an_edit_in_the_second_of_git_add_shows` failed first.
+- Manual check #274 then passed in a RAD Test copy in both themes while the owner was away.
 
 ## Next
 

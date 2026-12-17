@@ -17,7 +17,6 @@ pub const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum GitRev {
     Head,
-    Index,
     /// The merge base of a branch view.
     Base,
     /// A commit shown from Review's Tree.
@@ -32,7 +31,6 @@ impl GitRev {
     pub fn label(self) -> &'static str {
         match self {
             GitRev::Head => "HEAD",
-            GitRev::Index => "Index",
             GitRev::Base => "base",
             GitRev::Commit => "commit",
             GitRev::Parent => "parent",
@@ -44,7 +42,7 @@ impl GitRev {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DocUri {
     File(PathBuf),
-    /// Read-only Git snapshot of a path at HEAD or in the index.
+    /// Read-only Git snapshot of a path in a commit.
     Git {
         worktree: PathBuf,
         rev: GitRev,

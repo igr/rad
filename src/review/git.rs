@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 
+use super::branch;
 use super::model::Change;
 use super::status::{self, GitPath, Status};
 
@@ -150,7 +151,7 @@ impl PrivateIndex {
         let dir = std::env::temp_dir().join(format!("rad-index-{}-{seq}", std::process::id()));
         std::fs::create_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
         let private = Self { dir };
-        match std::fs::copy(&real, private.path()) {
+        match copy_index(&real, &private.path()) {
             // No index yet (nothing staged in a new repository) reads as an empty one.
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 Err(anyhow!(e).context(format!("cannot copy {}", crate::platform::tilde(&real))))
@@ -170,6 +171,16 @@ impl PrivateIndex {
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
     }
+}
+
+/// Copies the index without `std::fs::copy`, which clones it: macOS reports a clone as a change of
+/// the file itself, and RAD reads a repository again when its index changes. The copy keeps the
+/// time of the index, because Git compares it with the times of the files.
+fn copy_index(index: &Path, copy: &Path) -> std::io::Result<()> {
+    let mut index = std::fs::File::open(index)?;
+    let mut copy = std::fs::File::create(copy)?;
+    std::io::copy(&mut index, &mut copy)?;
+    copy.set_modified(index.metadata()?.modified()?)
 }
 
 impl Drop for PrivateIndex {
@@ -353,32 +364,36 @@ pub fn status(worktree: &Path) -> Result<Status> {
     Ok(status::parse(&out.stdout)?)
 }
 
-/// Fills in the lines added and deleted of the staged and the unstaged changes (`git diff
+/// Fills in the lines that each of the Changes adds and deletes since the last commit (`git diff
 /// --numstat`). Untracked and conflicted files get none, and so does every file when Git fails.
 pub fn count_lines(worktree: &Path, list: &mut [Change]) {
-    for (category, cached) in [(Category::Staged, true), (Category::Unstaged, false)] {
-        if !list.iter().any(|c| c.category == category) {
-            continue;
-        }
-        let mut args = vec![
-            os("diff"),
-            os("--numstat"),
-            os("-z"),
-            os("--no-ext-diff"),
-            os("--no-textconv"),
-            os("--find-renames"),
-        ];
-        if cached {
-            args.push(os("--cached"));
-        }
-        let Ok(out) = run(worktree, &args, 64 * 1024 * 1024).and_then(|o| o.ok()) else {
-            continue;
-        };
-        let lines = numstat(&out.stdout);
-        for change in list.iter_mut().filter(|c| c.category == category) {
-            change.lines = lines.get(&change.path).copied();
-        }
+    if !list.iter().any(|c| c.category == Category::Changes) {
+        return;
     }
+    let Ok(lines) = lines_since_last_commit(worktree) else {
+        return;
+    };
+    for change in list.iter_mut().filter(|c| c.category == Category::Changes) {
+        change.lines = lines.get(&change.path).copied();
+    }
+}
+
+fn lines_since_last_commit(
+    worktree: &Path,
+) -> Result<std::collections::HashMap<GitPath, (u32, u32)>> {
+    let base = branch::last_commit(worktree)?;
+    let args = [
+        os("diff"),
+        os("--numstat"),
+        os("-z"),
+        os("--no-ext-diff"),
+        os("--no-textconv"),
+        os("--find-renames"),
+        os(&base),
+    ];
+    let index = PrivateIndex::copy_of(worktree)?;
+    let out = run_with(worktree, &args, 64 * 1024 * 1024, Some(&index))?.ok()?;
+    Ok(numstat(&out.stdout))
 }
 
 /// Lines added and deleted per path, from `git diff --numstat -z`. Binary files have none.
@@ -411,8 +426,8 @@ pub(crate) fn numstat_record<'a>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Category {
     Conflicted,
-    Staged,
-    Unstaged,
+    /// The last commit → the file on disk, staged or not.
+    Changes,
     Untracked,
     /// Merge base with the base branch → HEAD.
     BranchCommits,
@@ -426,8 +441,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Category::Conflicted => "Conflicts",
-            Category::Staged => "Staged",
-            Category::Unstaged => "Unstaged",
+            Category::Changes => "Changes",
             Category::Untracked => "Untracked",
             Category::BranchCommits => "Branch commits",
             Category::Commit => "Commit",
@@ -439,8 +453,7 @@ impl Category {
     pub fn sides(self) -> (&'static str, &'static str) {
         match self {
             Category::Conflicted => ("Index stages", "Working file"),
-            Category::Staged => ("HEAD", "Index"),
-            Category::Unstaged => ("Index", "Working file"),
+            Category::Changes => ("HEAD", "Working file"),
             Category::Untracked => ("Empty", "Working file"),
             Category::BranchCommits => ("Base", "HEAD"),
             Category::Commit => ("Parent", "Commit"),
@@ -464,22 +477,24 @@ pub fn patch(
     limit: usize,
 ) -> Result<Patch> {
     let common = PATCH_FLAGS.map(os);
+    let base;
     let mut args: Vec<&OsStr> = Vec::new();
     match category {
         Category::BranchCommits | Category::Commit | Category::Branch => {
             bail!("branch and commit rows need their two commits")
         }
-        Category::Staged => {
+        Category::Changes => {
+            base = branch::last_commit(worktree)?;
             args.push(os("diff"));
-            args.push(os("--cached"));
             args.extend(common);
+            args.push(os(&base));
             args.push(os("--"));
             args.push(path.as_path().as_os_str());
             if let Some(orig) = orig_path {
                 args.push(orig.as_path().as_os_str());
             }
         }
-        Category::Unstaged | Category::Conflicted => {
+        Category::Conflicted => {
             args.push(os("diff"));
             args.extend(common);
             args.push(os("--"));
@@ -495,7 +510,7 @@ pub fn patch(
         }
     }
     let index = match category {
-        Category::Unstaged | Category::Conflicted => Some(PrivateIndex::copy_of(worktree)?),
+        Category::Changes | Category::Conflicted => Some(PrivateIndex::copy_of(worktree)?),
         _ => None,
     };
     run_patch(
@@ -589,27 +604,146 @@ pub(crate) mod tests {
         assert_eq!(lines.len(), 4);
     }
 
+    /// macOS reports a clone of a file as a change of the file itself. RAD watches the index, so
+    /// after each read it would read again.
     #[test]
-    fn count_lines_fills_in_the_staged_and_unstaged_changes() {
+    fn private_copies_of_the_index_are_no_changes_of_it() {
+        use crate::review::commit::tests::{git_ok, repo};
+        use notify::{RecursiveMode, Watcher as _};
+        use std::time::Duration;
+        let (_dir, root) = repo();
+        let index = root.join(".git/index");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut watcher = notify::recommended_watcher(tx).unwrap();
+        watcher.watch(&root, RecursiveMode::Recursive).unwrap();
+        let changes = |wait| {
+            let rx = &rx;
+            std::iter::from_fn(move || rx.recv_timeout(wait).ok())
+                .filter(|e| e.as_ref().unwrap().paths.contains(&index))
+        };
+        std::fs::write(root.join("a.txt"), "staged\n").unwrap();
+        git_ok(&root, &["add", "a.txt"]);
+        assert!(changes(Duration::from_secs(10)).next().is_some());
+        let copies = 10;
+        for _ in 0..copies {
+            PrivateIndex::copy_of(&root).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        // `git add` can make a second one.
+        let seen = changes(Duration::from_millis(500)).count();
+        assert!(seen < copies / 2, "{seen} changes");
+    }
+
+    /// Git looks into a file that changed in the second in which the index was written. A copy of
+    /// the index with a later time would hide an edit of the same size made in that second.
+    #[test]
+    fn an_edit_in_the_second_of_git_add_shows() {
+        use crate::review::commit::tests::{git_ok, repo};
+        let (_dir, root) = repo();
+        let (file, index) = (root.join("a.txt"), root.join(".git/index"));
+        let second =
+            |t: std::time::SystemTime| t.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let written = |p: &Path| second(p.metadata().unwrap().modified().unwrap());
+        loop {
+            std::fs::write(&file, "one\n").unwrap();
+            git_ok(&root, &["add", "a.txt"]);
+            std::fs::write(&file, "two\n").unwrap();
+            if written(&file) == written(&index) {
+                break;
+            }
+        }
+        while second(std::time::SystemTime::now()) == written(&index) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let path = GitPath(b"a.txt".to_vec());
+        let patch = patch(&root, Category::Changes, &path, None, PATCH_LIMIT).unwrap();
+        assert!(patch.text.contains("+two"), "{}", patch.text);
+    }
+
+    #[test]
+    fn a_tracked_file_has_one_row_whether_it_is_staged_or_not() {
+        use crate::review::commit::tests::{git_ok, repo};
+        let (_dir, root) = repo();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("link.txt", "a file\n");
+        git_ok(&root, &["add", "link.txt"]);
+        git_ok(&root, &["commit", "-qm", "link"]);
+        std::fs::remove_file(root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink("a.txt", root.join("link.txt")).unwrap();
+        for (name, staged, on_disk) in [
+            ("a.txt", "a staged\n", "a on disk\n"),
+            ("new.txt", "new\n", "new\nmore\n"),
+        ] {
+            write(name, staged);
+            git_ok(&root, &["add", name]);
+            write(name, on_disk);
+        }
+        std::fs::remove_file(root.join("b.txt")).unwrap();
+        git_ok(&root, &["rm", "-q", "c.txt"]);
+        git_ok(&root, &["mv", "x.txt", "moved.txt"]);
+        for name in ["intent.txt", "added then deleted.txt", "untracked.txt"] {
+            write(name, &format!("{name}\n"));
+        }
+        git_ok(&root, &["add", "--intent-to-add", "intent.txt"]);
+        git_ok(&root, &["add", "added then deleted.txt"]);
+        std::fs::remove_file(root.join("added then deleted.txt")).unwrap();
+        let rows = |root: &Path| -> Vec<String> {
+            changes(&status(root).unwrap())
+                .iter()
+                .map(|c| {
+                    let old = c.orig_path.as_ref().map(|o| format!("{} → ", o.display()));
+                    format!(
+                        "{} {} {}{}",
+                        c.category.label(),
+                        c.kind.letter(),
+                        old.unwrap_or_default(),
+                        c.path.display()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(&root),
+            [
+                "Changes M a.txt",
+                "Changes D added then deleted.txt",
+                "Changes D b.txt",
+                "Changes D c.txt",
+                "Changes A intent.txt",
+                "Changes T link.txt",
+                "Changes R x.txt → moved.txt",
+                "Changes A new.txt",
+                "Untracked U untracked.txt",
+            ]
+        );
+        // The new name of a rename is gone too: only the old file's deletion is left.
+        std::fs::remove_file(root.join("moved.txt")).unwrap();
+        assert!(rows(&root).contains(&"Changes D x.txt → moved.txt".to_string()));
+    }
+
+    #[test]
+    fn count_lines_counts_from_the_last_commit_to_the_disk() {
         use crate::review::commit::tests::{git_ok, repo};
         let (_dir, root) = repo();
         std::fs::write(root.join("a.txt"), "a base\none\ntwo\n").unwrap();
         std::fs::write(root.join("b.txt"), "b changed\n").unwrap();
-        git_ok(&root, &["add", "b.txt"]);
-        std::fs::write(root.join("b.txt"), "").unwrap();
         std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        git_ok(&root, &["add", "b.txt", "new.txt"]);
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        std::fs::write(root.join("untracked.txt"), "u\n").unwrap();
         let mut list = changes(&status(&root).unwrap());
         count_lines(&root, &mut list);
-        let lines = |path: &str, category: Category| {
-            list.iter()
-                .find(|c| c.path.display() == path && c.category == category)
-                .unwrap()
-                .lines
-        };
-        assert_eq!(lines("a.txt", Category::Unstaged), Some((2, 0)));
-        assert_eq!(lines("b.txt", Category::Staged), Some((1, 1)));
-        assert_eq!(lines("b.txt", Category::Unstaged), Some((0, 1)));
-        assert_eq!(lines("new.txt", Category::Untracked), None);
+        let lines: Vec<_> = list.iter().map(|c| (c.path.display(), c.lines)).collect();
+        let row = |path: &str, lines| (path.to_string(), lines);
+        assert_eq!(
+            lines,
+            [
+                row("a.txt", Some((2, 0))),
+                row("b.txt", Some((0, 1))),
+                row("new.txt", Some((1, 0))),
+                row("untracked.txt", None),
+            ]
+        );
     }
 
     pub(crate) fn make_fixture() -> (tempfile::TempDir, PathBuf) {
@@ -691,43 +825,36 @@ pub(crate) mod tests {
         let st = status(&repo).unwrap();
         let list = changes(&st);
 
-        // Partially staged file appears in both categories with different patches.
-        find(&list, Category::Staged, "src/partial.txt");
-        find(&list, Category::Unstaged, "src/partial.txt");
+        // The patch of a partially staged file has both of its edits.
         let path = GitPath(b"src/partial.txt".to_vec());
-        let staged = patch(&repo, Category::Staged, &path, None, PATCH_LIMIT)
+        let partial = patch(&repo, Category::Changes, &path, None, PATCH_LIMIT)
             .unwrap()
             .text;
-        let unstaged = patch(&repo, Category::Unstaged, &path, None, PATCH_LIMIT)
-            .unwrap()
-            .text;
-        assert!(staged.contains("-line 1\n+line 1 staged"), "{staged}");
-        assert!(!staged.contains("unstaged"));
-        assert!(unstaged.contains("-line 5\n+line 5 unstaged"), "{unstaged}");
-        assert!(!unstaged.contains("-line 1"));
+        assert!(partial.contains("-line 1\n+line 1 staged"), "{partial}");
+        assert!(partial.contains("-line 5\n+line 5 unstaged"), "{partial}");
 
         assert_eq!(
-            find(&list, Category::Staged, "src/added.txt").kind,
+            find(&list, Category::Changes, "src/added.txt").kind,
             ChangeKind::Added
         );
         assert_eq!(
-            find(&list, Category::Staged, "src/delete-staged.txt").kind,
+            find(&list, Category::Changes, "src/delete-staged.txt").kind,
             ChangeKind::Deleted
         );
         assert_eq!(
-            find(&list, Category::Unstaged, "src/delete-unstaged.txt").kind,
+            find(&list, Category::Changes, "src/delete-unstaged.txt").kind,
             ChangeKind::Deleted
         );
         assert_eq!(
-            find(&list, Category::Staged, "run.sh").kind,
+            find(&list, Category::Changes, "run.sh").kind,
             ChangeKind::ModeChanged
         );
         assert_eq!(
-            find(&list, Category::Unstaged, "libs/sub").kind,
+            find(&list, Category::Changes, "libs/sub").kind,
             ChangeKind::Submodule
         );
 
-        let renamed = find(&list, Category::Staged, "src/new name.txt");
+        let renamed = find(&list, Category::Changes, "src/new name.txt");
         assert!(matches!(renamed.kind, ChangeKind::Renamed { .. }));
         assert_eq!(
             renamed.orig_path.as_ref().unwrap().display(),
@@ -735,7 +862,7 @@ pub(crate) mod tests {
         );
         let rename_patch = patch(
             &repo,
-            Category::Staged,
+            Category::Changes,
             &renamed.path,
             renamed.orig_path.as_ref(),
             PATCH_LIMIT,
@@ -750,7 +877,7 @@ pub(crate) mod tests {
 
         let mode_patch = patch(
             &repo,
-            Category::Staged,
+            Category::Changes,
             &GitPath(b"run.sh".to_vec()),
             None,
             PATCH_LIMIT,
@@ -761,7 +888,7 @@ pub(crate) mod tests {
 
         let binary = patch(
             &repo,
-            Category::Unstaged,
+            Category::Changes,
             &GitPath(b"docs/image.bin".to_vec()),
             None,
             PATCH_LIMIT,
@@ -791,40 +918,21 @@ pub(crate) mod tests {
         );
 
         // Size limit is reported instead of a partial patch.
-        let tiny = patch(&repo, Category::Staged, &path, None, 10).unwrap();
+        let tiny = patch(&repo, Category::Changes, &path, None, 10).unwrap();
         assert!(tiny.too_large && tiny.text.is_empty());
 
-        // Index snapshot differs from the working file for the partially staged path.
-        let index = show_blob(&repo, b":src/partial.txt", 1 << 20).unwrap();
+        // The old side carries the blob id of the last commit's content.
+        let partial = find(&list, Category::Changes, "src/partial.txt");
+        let old = partial.old_blob.as_ref().unwrap();
         assert_eq!(
-            String::from_utf8(index).unwrap(),
-            "line 1 staged\nline 2\nline 3\nline 4\nline 5\n"
-        );
-
-        // Each side carries the blob id of the exact content it compares.
-        let staged = find(&list, Category::Staged, "src/partial.txt");
-        let unstaged = find(&list, Category::Unstaged, "src/partial.txt");
-        let blob = |id: &Option<String>| {
-            String::from_utf8(show_blob(&repo, id.as_ref().unwrap().as_bytes(), 1 << 20).unwrap())
-                .unwrap()
-        };
-        assert_eq!(
-            blob(&staged.old_blob),
+            String::from_utf8(show_blob(&repo, old.as_bytes(), 1 << 20).unwrap()).unwrap(),
             "line 1\nline 2\nline 3\nline 4\nline 5\n"
         );
-        assert_eq!(
-            blob(&staged.new_blob),
-            "line 1 staged\nline 2\nline 3\nline 4\nline 5\n"
-        );
-        assert_eq!(unstaged.old_blob, staged.new_blob);
-        assert_eq!(
-            unstaged.new_blob, None,
-            "the working side is the file on disk"
-        );
-        let added = find(&list, Category::Staged, "src/added.txt");
+        assert_eq!(partial.new_blob, None, "the new side is the file on disk");
+        let added = find(&list, Category::Changes, "src/added.txt");
         assert_eq!(added.old_blob, None, "an added file has no old content");
         assert_eq!(
-            find(&list, Category::Unstaged, "libs/sub").old_blob,
+            find(&list, Category::Changes, "libs/sub").old_blob,
             None,
             "submodule ids are commits"
         );
@@ -837,13 +945,13 @@ pub(crate) mod tests {
         assert!(unborn.branch.is_unborn());
         let list = changes(&unborn);
         assert_eq!(
-            find(&list, Category::Staged, "staged.txt").kind,
+            find(&list, Category::Changes, "staged.txt").kind,
             ChangeKind::Added
         );
         find(&list, Category::Untracked, "untracked.txt");
         let staged = patch(
             &fx.join("unborn"),
-            Category::Staged,
+            Category::Changes,
             &GitPath(b"staged.txt".to_vec()),
             None,
             PATCH_LIMIT,

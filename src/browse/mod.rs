@@ -2306,7 +2306,6 @@ fn tab_title(uri: &DocUri) -> (String, Option<gpui_kit::assets::IconName>) {
         DocUri::Git { rev, path, .. } => {
             let icon = match rev {
                 GitRev::Head => IconName::MapPin,
-                GitRev::Index => IconName::Package,
                 GitRev::Base => IconName::GitFork,
                 GitRev::Commit => IconName::GitCommitHorizontal,
                 GitRev::Parent => IconName::UndoDot,
@@ -2331,7 +2330,6 @@ fn tab_tooltip(uri: &DocUri) -> String {
         } => {
             let side = match rev {
                 GitRev::Head => "HEAD, the last commit",
-                GitRev::Index => "Index, the staged file",
                 GitRev::Base => "base, where the branch started",
                 GitRev::Commit => "commit",
                 GitRev::Parent => "parent commit",
@@ -2934,7 +2932,6 @@ impl BrowseView {
                 path.display(),
                 match rev {
                     document::GitRev::Head => "HEAD",
-                    document::GitRev::Index => "index (staged)",
                     document::GitRev::Base => "merge base",
                     document::GitRev::Commit => "commit",
                     document::GitRev::Parent => "parent commit",
@@ -3944,7 +3941,7 @@ mod tests {
     use crate::language::position::PositionEncoding;
     use crate::language::{LanguageStatus, NavResult, NavTarget};
     use gpui_kit::assets::IconName::{
-        ChevronDown, ChevronRight, File, GitCommitHorizontal, GitFork, MapPin, Package, UndoDot,
+        ChevronDown, ChevronRight, File, GitCommitHorizontal, GitFork, MapPin, UndoDot,
     };
     use gpui_kit::{Modifiers, MouseButton, px};
     use std::path::{Path, PathBuf};
@@ -4166,7 +4163,6 @@ mod tests {
         };
         for (rev, icon, side) in [
             (GitRev::Head, MapPin, "HEAD, the last commit"),
-            (GitRev::Index, Package, "Index, the staged file"),
             (GitRev::Base, GitFork, "base, where the branch started"),
             (GitRev::Commit, GitCommitHorizontal, "commit"),
             (GitRev::Parent, UndoDot, "parent commit"),

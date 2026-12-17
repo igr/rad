@@ -1,9 +1,8 @@
-//! Review's Git writes: Stage and Commit of the files the owner checked, and Unstage.
+//! Review's Commit of the files the owner checked.
 
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -23,32 +22,13 @@ pub fn can_commit(busy: bool, some_checked: bool, blank: bool) -> bool {
     !busy && some_checked && !blank
 }
 
-/// `git add --all` of `add`: each file as it is on disk, new and deleted files too.
-pub fn stage(worktree: &Path, add: &[GitPath]) -> Result<()> {
-    if add.is_empty() {
-        bail!("No files are checked.");
-    }
-    run(worktree, &["add", "--all"], add)?;
-    Ok(())
-}
-
-/// `git reset` of `paths`: the index takes them from HEAD again, or drops them on a branch without
-/// commits (`git restore --staged` needs HEAD). The working files stay as they are.
-pub fn unstage(worktree: &Path, paths: &[GitPath]) -> Result<()> {
-    if paths.is_empty() {
-        bail!("No files to unstage.");
-    }
-    run(worktree, &["reset", "-q"], paths)?;
-    Ok(())
-}
-
 /// Adds `untracked`, then commits exactly `paths` with `git commit --only`, which takes each path
 /// as it is on disk: other staged files stay staged, and a rejected commit leaves the rest of the
 /// index as it was (the added `untracked` files are taken out again). Returns the short id of the
 /// new commit.
 ///
-/// `deleted` are the deletions in `paths` (staged deletions and old names of renames). Git takes
-/// a path that is on disk as it is now, so a deletion whose file is on disk is refused.
+/// `deleted` are the deletions in `paths` (deleted files and old names of renames). Git takes a
+/// path that is on disk as it is now, so a deletion whose file is on disk is refused.
 pub fn commit(
     worktree: &Path,
     deleted: &[GitPath],
@@ -62,18 +42,12 @@ pub fn commit(
     if is_blank(message) {
         bail!("The commit message is empty.");
     }
-    for path in deleted {
-        if worktree
-            .join(OsStr::from_bytes(&path.0))
-            .symlink_metadata()
-            .is_ok()
-        {
-            bail!(
-                "\"{}\" is still on disk, so Git would commit it as it is now, not its deletion. \
-                 Commit this change in the Terminal.",
-                path.display()
-            );
-        }
+    if let Some(path) = deleted.iter().find(|path| on_disk(worktree, path)) {
+        bail!(
+            "\"{}\" is still on disk, so Git would commit it as it is now, not its deletion. \
+             Commit this change in the Terminal.",
+            path.display()
+        );
     }
     if !untracked.is_empty() {
         run(worktree, &["add"], untracked)?;
@@ -86,6 +60,10 @@ pub fn commit(
     }
     committed?;
     run(worktree, &["rev-parse", "--short", "HEAD"], &[])
+}
+
+pub(super) fn on_disk(worktree: &Path, path: &GitPath) -> bool {
+    worktree.join(path.as_path()).symlink_metadata().is_ok()
 }
 
 /// The whole message of the last commit (HEAD), for Review's message box. An error when the
@@ -162,7 +140,7 @@ pub(crate) mod tests {
     #[test]
     fn commit_needs_checked_files_a_message_and_no_running_write() {
         assert!(can_commit(false, true, false));
-        assert!(!can_commit(true, true, false), "a commit or a stage runs");
+        assert!(!can_commit(true, true, false), "a write runs");
         assert!(!can_commit(false, false, false), "no file is checked");
         assert!(!can_commit(false, true, true), "the message is blank");
     }
@@ -274,89 +252,32 @@ pub(crate) mod tests {
             root,
             &picked.deleted,
             &picked.untracked,
-            &picked.commit,
+            &picked.paths,
             message,
         )
-    }
-
-    #[test]
-    fn stage_adds_the_checked_files_as_they_are_on_disk() {
-        let (_dir, root) = repo();
-        fs::write(root.join("a.txt"), "a changed\n").unwrap();
-        fs::remove_file(root.join("b.txt")).unwrap();
-        fs::write(root.join("new file.txt"), "new\n").unwrap();
-        fs::write(root.join("-dash.txt"), "dash\n").unwrap();
-        fs::write(root.join("c.txt"), "c changed\n").unwrap();
-        stage(
-            &root,
-            &[p("a.txt"), p("b.txt"), p("new file.txt"), p("-dash.txt")],
-        )
-        .unwrap();
-        let row = |path: &str, c| (path.to_string(), c);
-        assert_eq!(
-            rows(&root),
-            [
-                row("-dash.txt", Category::Staged),
-                row("a.txt", Category::Staged),
-                row("b.txt", Category::Staged),
-                row("c.txt", Category::Unstaged),
-                row("new file.txt", Category::Staged),
-            ]
-        );
-    }
-
-    #[test]
-    fn unstage_takes_files_out_of_the_index_and_keeps_them_on_disk() {
-        let (_dir, root) = repo();
-        fs::write(root.join("a.txt"), "a staged\n").unwrap();
-        fs::write(root.join("n.txt"), "new\n").unwrap();
-        git_ok(&root, &["add", "a.txt", "n.txt"]);
-        git_ok(&root, &["mv", "b.txt", "moved.txt"]);
-        unstage(&root, &[p("a.txt"), p("n.txt"), p("moved.txt"), p("b.txt")]).unwrap();
-        let row = |path: &str, c| (path.to_string(), c);
-        assert_eq!(
-            rows(&root),
-            [
-                row("a.txt", Category::Unstaged),
-                row("b.txt", Category::Unstaged),
-                row("moved.txt", Category::Untracked),
-                row("n.txt", Category::Untracked),
-            ]
-        );
-        assert_eq!(
-            fs::read_to_string(root.join("a.txt")).unwrap(),
-            "a staged\n"
-        );
-        assert!(unstage(&root, &[]).is_err());
-        // A branch without commits: the index drops the file.
-        let (_empty_dir, empty) = empty_repo();
-        fs::write(empty.join("f.txt"), "first\n").unwrap();
-        git_ok(&empty, &["add", "f.txt"]);
-        unstage(&empty, &[p("f.txt")]).unwrap();
-        assert_eq!(rows(&empty), [row("f.txt", Category::Untracked)]);
     }
 
     #[test]
     fn commit_takes_exactly_the_checked_files() {
         let (_dir, root) = repo();
         fs::write(root.join("x.txt"), "x staged\n").unwrap();
-        stage(&root, &[p("x.txt")]).unwrap();
         fs::write(root.join("a.txt"), "a staged\n").unwrap();
-        stage(&root, &[p("a.txt")]).unwrap();
+        fs::write(root.join("added.txt"), "added\n").unwrap();
+        git_ok(&root, &["add", "x.txt", "a.txt", "added.txt"]);
         fs::write(root.join("a.txt"), "a on disk\n").unwrap();
         fs::write(root.join("n.txt"), "new\n").unwrap();
-        fs::remove_file(root.join("b.txt")).unwrap();
-        stage(&root, &[p("b.txt")]).unwrap(); // a staged deletion: not added again
-        fs::remove_file(root.join("c.txt")).unwrap(); // an unstaged deletion: added
-        let paths = [p("a.txt"), p("n.txt"), p("c.txt"), p("b.txt")];
-        let id = commit(&root, &[p("b.txt")], &[p("n.txt")], &paths, "Add n\n\nBody").unwrap();
+        git_ok(&root, &["rm", "-q", "b.txt"]); // a staged deletion
+        fs::remove_file(root.join("c.txt")).unwrap(); // an unstaged one
+        let files = ["a.txt", "added.txt", "n.txt", "c.txt", "b.txt"];
+        let id = commit_checked(&root, &files, "Add n\n\nBody").unwrap();
         assert!(head(&root).starts_with(&id), "{id}");
         assert_eq!(show(&root, "HEAD:a.txt"), "a on disk\n");
+        assert_eq!(show(&root, "HEAD:added.txt"), "added\n");
         assert_eq!(show(&root, "HEAD:n.txt"), "new\n");
         assert_eq!(show(&root, "HEAD:x.txt"), "x base\n");
         assert!(git_fails(&root, &["cat-file", "-e", "HEAD:b.txt"]));
         assert!(git_fails(&root, &["cat-file", "-e", "HEAD:c.txt"]));
-        assert_eq!(rows(&root), [("x.txt".to_string(), Category::Staged)]);
+        assert_eq!(git_ok(&root, &["status", "--short"]), "M  x.txt\n");
         assert_eq!(message(&root).trim_end(), "Add n\n\nBody");
     }
 
@@ -370,7 +291,6 @@ pub(crate) mod tests {
             assert!(commit(&root, &[], &[], &[p("a.txt")], blank).is_err());
         }
         assert!(commit(&root, &[], &[], &[], "msg").is_err());
-        assert!(stage(&root, &[]).is_err());
         assert_eq!(fs::read(root.join(".git/index")).unwrap(), index);
         assert_eq!(head(&root), before);
         assert!(!is_blank(" a "));
@@ -396,7 +316,9 @@ pub(crate) mod tests {
         let (_dir, root) = repo();
         fs::write(root.join("a.txt"), "a changed\n").unwrap();
         fs::write(root.join(".git/index.lock"), "").unwrap();
-        let err = stage(&root, &[p("a.txt")]).unwrap_err().to_string();
+        let err = commit_checked(&root, &["a.txt"], "msg")
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("index.lock"), "{err}");
     }
 
@@ -423,7 +345,7 @@ pub(crate) mod tests {
         git_ok(&root, &["rm", "-q", "--cached", "x.txt"]);
         fs::write(root.join("x.txt"), "x local\n").unwrap();
         let before = head(&root);
-        // Listed twice (Staged deleted and Untracked), with one check, as Review shows it.
+        // Listed twice (deleted and untracked), with one check, as Review shows it.
         let err = commit_checked(&root, &["x.txt"], "Stop tracking x")
             .unwrap_err()
             .to_string();
@@ -432,7 +354,7 @@ pub(crate) mod tests {
         assert_eq!(
             rows(&root),
             [
-                ("x.txt".to_string(), Category::Staged),
+                ("x.txt".to_string(), Category::Changes),
                 ("x.txt".to_string(), Category::Untracked)
             ]
         );
@@ -493,7 +415,7 @@ pub(crate) mod tests {
     fn a_rejected_commit_leaves_the_index_as_it_was() {
         let (dir, root) = repo();
         fs::write(root.join("a.txt"), "a staged\n").unwrap();
-        stage(&root, &[p("a.txt")]).unwrap();
+        git_ok(&root, &["add", "a.txt"]);
         fs::write(root.join("a.txt"), "a on disk\n").unwrap();
         fs::write(root.join("b.txt"), "b changed\n").unwrap();
         let hook = dir.path().join("hooks/pre-commit");
@@ -520,7 +442,7 @@ pub(crate) mod tests {
         assert_eq!(
             rows(&root),
             [
-                ("a.txt".to_string(), Category::Unstaged),
+                ("a.txt".to_string(), Category::Changes),
                 ("n.txt".to_string(), Category::Untracked)
             ]
         );

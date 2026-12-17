@@ -46,7 +46,7 @@ pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<
         let objects = index.object_dir()?;
         git::run_with_objects(worktree, &args, 64 * 1024, &index, &objects)?.ok()?;
     }
-    let base = base(worktree)?;
+    let base = branch::last_commit(worktree)?;
     let mut args = vec![os("diff")];
     args.extend(PATCH_FLAGS.map(os));
     args.extend([OsStr::new(&base), os("--")]);
@@ -57,15 +57,6 @@ pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<
         text.push_str("\n[RAD: the rest of the diff was cut]\n");
     }
     Ok(text)
-}
-
-/// HEAD, or the empty tree when there is no commit yet.
-fn base(worktree: &Path) -> Result<String> {
-    if let Some(head) = branch::resolve(worktree, "HEAD")? {
-        return Ok(head);
-    }
-    let args = [os("hash-object"), os("-t"), os("tree"), os("--stdin")];
-    Ok(git::run(worktree, &args, 4096)?.ok()?.text())
 }
 
 /// Sets its flag when dropped. The Generate task holds it, so a Commit that drops the task stops

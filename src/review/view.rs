@@ -1,5 +1,5 @@
-//! Review: staged, unstaged, untracked and conflicted changes grouped by worktree, and Stage and
-//! Commit of the files the owner checks.
+//! Review: changed, untracked and conflicted files grouped by worktree, and Commit of the files
+//! the owner checks.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -31,7 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::branch::{self, BranchOutcome, DEFAULT_BASES};
-use super::checks::{Checks, checkable};
+use super::checks::{Checks, checkable, pick};
 use super::commit;
 use super::discard;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
@@ -196,20 +196,12 @@ struct OpenRowInBrowse {
     change: Change,
 }
 
-/// List menu: Discard of a row's Unstaged or Untracked files; `None` for all of the category.
+/// List menu: Discard of a row's files; `None` for all of the category.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
 struct DiscardRows {
     worktree: PathBuf,
     category: Category,
-    paths: Option<Vec<GitPath>>,
-}
-
-/// List menu: Unstage of a row's Staged files; `None` for all of them.
-#[derive(Clone, PartialEq, Action)]
-#[action(namespace = review, no_json)]
-struct UnstageRows {
-    worktree: PathBuf,
     paths: Option<Vec<GitPath>>,
 }
 
@@ -221,34 +213,15 @@ struct IgnoreFile {
     path: GitPath,
 }
 
-/// The menu item that changes the files of a list row of `category`: Unstage for Staged, Discard
-/// for Unstaged and Untracked. `group`: the row of the whole category.
-fn write_label(category: Category, group: bool) -> Option<&'static str> {
+/// The menu item that discards the files of a list row of `category`. `group`: the row of the
+/// whole category.
+fn discard_label(category: Category, group: bool) -> Option<&'static str> {
     Some(match (category, group) {
-        (Category::Staged, false) => "Unstage",
-        (Category::Staged, true) => "Unstage All",
-        (Category::Unstaged, false) => "Discard Changes",
+        (Category::Changes, false) => "Discard Changes",
         (Category::Untracked, false) => "Discard",
-        (Category::Unstaged | Category::Untracked, true) => "Discard All",
+        (Category::Changes | Category::Untracked, true) => "Discard All",
         _ => return None,
     })
-}
-
-/// The paths that Unstage (Staged) or Discard of `changes` gives Git: with the old name of a
-/// rename, and without submodules and untracked folders, which Discard cannot keep for Undo.
-fn write_paths(changes: &[Change], category: Category) -> Vec<GitPath> {
-    let mut paths = Vec::new();
-    for c in changes.iter().filter(|c| c.category == category) {
-        if category == Category::Staged {
-            paths.push(c.path.clone());
-            if matches!(c.kind, ChangeKind::Renamed { .. }) {
-                paths.extend(c.orig_path.clone());
-            }
-        } else if c.kind != ChangeKind::Submodule && !c.path.0.ends_with(b"/") {
-            paths.push(c.path.clone());
-        }
-    }
-    paths
 }
 
 /// The branches of the Tree's branch list for the shown worktree, while the Tree is open.
@@ -905,6 +878,9 @@ fn message_view(message: &str, expanded: bool) -> (String, Option<String>) {
     (first.join("\n"), Some(format!("Show {hidden} more lines")))
 }
 
+/// What the Commit button shows while it commits.
+const COMMITTING: &str = "Committing…";
+
 /// What the failure dialog of Use the last commit's message calls the action.
 const LAST_MESSAGE: &str = "Reading the last commit's message";
 
@@ -965,34 +941,29 @@ fn show_failure(title: String, text: String, window: &mut Window, cx: &mut App) 
     });
 }
 
-/// A write runs in Review (Stage, Commit, Discard…): the menus' write items are off meanwhile.
+/// A write runs in Review (Commit, Discard…): the menus' write items are off meanwhile.
 fn writing(view: &WeakEntity<ReviewView>, cx: &App) -> bool {
     view.upgrade().is_some_and(|v| v.read(cx).writing.is_some())
 }
 
-/// Adds the item that changes the files of a list row (`write_label`). `paths`: the row's files;
-/// `None` for the whole category.
-fn write_item(
+/// Adds the item that discards the files of a list row (`discard_label`). `paths`: the row's
+/// files; `None` for the whole category.
+fn discard_item(
     menu: NativeMenu,
     worktree: &Path,
     category: Category,
     paths: Option<Vec<GitPath>>,
     off: bool,
 ) -> NativeMenu {
-    let Some(label) = write_label(category, paths.is_none()) else {
+    let Some(label) = discard_label(category, paths.is_none()) else {
         return menu;
     };
-    let worktree = worktree.to_path_buf();
-    let action: Box<dyn Action> = if category == Category::Staged {
-        Box::new(UnstageRows { worktree, paths })
-    } else {
-        Box::new(DiscardRows {
-            worktree,
-            category,
-            paths,
-        })
+    let action = DiscardRows {
+        worktree: worktree.to_path_buf(),
+        category,
+        paths,
     };
-    menu.menu_with_disabled(label, off, action)
+    menu.menu_with_disabled(label, off, Box::new(action))
 }
 
 /// Copy Path (`text`, the path from the worktree) and Reveal in Finder of `full`, which is off when
@@ -1320,21 +1291,19 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
     match side {
         DiffSide::Modified if change.kind == ChangeKind::Deleted => None,
         DiffSide::Modified => match change.category {
-            Category::Staged => snapshot(GitRev::Index, &change.path, &change.new_blob),
             Category::BranchCommits => snapshot(GitRev::Head, &change.path, &change.new_blob),
             Category::Commit | Category::Branch => {
                 snapshot(GitRev::Commit, &change.path, &change.new_blob)
             }
-            Category::Unstaged | Category::Untracked | Category::Conflicted => {
+            Category::Changes | Category::Untracked | Category::Conflicted => {
                 Some(DocUri::File(worktree.join(change.path.as_path())))
             }
         },
         DiffSide::Original => {
             let rev = match change.category {
-                Category::Staged => GitRev::Head,
+                Category::Changes | Category::Untracked | Category::Conflicted => GitRev::Head,
                 Category::BranchCommits | Category::Branch => GitRev::Base,
                 Category::Commit => GitRev::Parent,
-                Category::Unstaged | Category::Untracked | Category::Conflicted => GitRev::Index,
             };
             let path = change.orig_path.as_ref().unwrap_or(&change.path);
             snapshot(rev, path, &change.old_blob)
@@ -1601,8 +1570,8 @@ pub struct ReviewView {
     collapsed: HashSet<(PathBuf, Category, String)>,
     /// The commit message per worktree, in memory only.
     messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
-    /// The worktree that a write runs on (Stage, Commit or an item of the list menu), and the text
-    /// that the Stage or Commit button shows meanwhile.
+    /// The worktree that a write runs on (Commit or an item of the list menu), and the write's
+    /// text, which the Commit button shows while it commits.
     writing: Option<(PathBuf, &'static str)>,
     /// The list, and the rest of the view.
     panels: FittedLayout,
@@ -1991,8 +1960,7 @@ impl ReviewView {
             None => {
                 self.preview = Preview::Metadata(vec![
                     "This change is no longer present.".into(),
-                    "It was committed, staged differently, reverted, or the file was removed."
-                        .into(),
+                    "It was committed or reverted, or the file was removed.".into(),
                 ]);
                 self.selected_change = None;
                 self._preview_task = None;
@@ -2085,7 +2053,7 @@ impl ReviewView {
         if matches!(change.kind, ChangeKind::Unmerged { .. }) {
             self.preview = Preview::Metadata(vec![
                 format!("Unmerged path ({}).", change.kind.describe()),
-                "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then stage the result.".into(),
+                "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then mark it as resolved with `git add`.".into(),
                 "RAD shows conflicts read-only and has no merge editor.".into(),
             ]);
             self._preview_task = None;
@@ -3197,7 +3165,7 @@ impl ReviewView {
             )
     }
 
-    /// Opens the picked line in Browse. Index and HEAD sides open read-only snapshots, so an
+    /// Opens the picked line in Browse. A side that is in Git opens as a read-only snapshot, so an
     /// old-side line number is never applied to the current working file.
     fn open_in_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(sel), Some(change)) = (self.selection.clone(), self.selected_change.clone())
@@ -3485,12 +3453,7 @@ impl ReviewView {
                     retry: None,
                 }),
                 (Load::Ready((_, list)), false) => {
-                    for category in [
-                        Category::Conflicted,
-                        Category::Staged,
-                        Category::Unstaged,
-                        Category::Untracked,
-                    ] {
+                    for category in [Category::Conflicted, Category::Changes, Category::Untracked] {
                         self.push_category(&mut rows, &w.info.root, category, list, compact);
                     }
                 }
@@ -3512,7 +3475,7 @@ impl ReviewView {
     /// ⌘Enter in the commit message: commits, as the Commit button does when it is enabled.
     fn commit_from_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.can_commit_now(cx) {
-            self.write(true, window, cx);
+            self.commit_checked(window, cx);
         }
     }
 
@@ -3527,7 +3490,7 @@ impl ReviewView {
         let Some((root, list)) = self.shown_list(cx) else {
             return false;
         };
-        let (some_checked, _) = self.checks.any_picked(&root, list);
+        let some_checked = self.checks.any_checked(&root, list);
         let blank = self
             .messages
             .get(&root)
@@ -3554,8 +3517,8 @@ impl ReviewView {
         Some(push::pull_request_url(w.github.as_deref()?, name))
     }
 
-    /// The message box under the list: the last-message button and Generate above it, Stage and
-    /// Commit under it. Only in Uncommitted mode, for the shown worktree once its status is read.
+    /// The message box under the list: the last-message button and Generate above it, Commit under
+    /// it. Only in Uncommitted mode, for the shown worktree once its status is read.
     fn render_commit_box(
         &mut self,
         window: &mut Window,
@@ -3567,7 +3530,7 @@ impl ReviewView {
             return None;
         }
         let (root, list) = self.shown_list(cx)?;
-        let (some_checked, some_to_add) = self.checks.any_picked(&root, list);
+        let some_checked = self.checks.any_checked(&root, list);
         let message =
             self.messages
                 .entry(root.clone())
@@ -3593,24 +3556,16 @@ impl ReviewView {
                 .clone();
         let blank = commit::is_blank(&message.read(cx).value());
         let busy = self.writing.is_some();
-        let busy_here = self
+        let committing = self
             .writing
             .as_ref()
-            .filter(|(r, _)| *r == root)
-            .map(|(_, label)| *label);
+            .is_some_and(|(r, running)| *r == root && *running == COMMITTING);
         let theme = cx.theme();
-        let label = |name: &'static str, running: &'static str| {
-            if busy_here == Some(running) {
-                running
-            } else {
-                name
-            }
-        };
         let configured = cx
             .try_global::<CommitMessage>()
             .is_some_and(|c| c.0.is_some());
         let generating_here = self.generating.as_ref() == Some(&root);
-        // Off with Stage and Commit: nothing is checked, or a write runs.
+        // Off with Commit: nothing is checked, or a write runs.
         let message_off = busy || !some_checked;
         Some(
             v_flex()
@@ -3649,31 +3604,15 @@ impl ReviewView {
                 )
                 .child(Textarea::new(&message).disabled(message_off))
                 .child(
-                    // A very narrow list puts Commit on a second line.
-                    h_flex()
-                        .gap_2()
-                        .flex_wrap()
-                        .justify_end()
-                        .child(
-                            ui::bar_button("stage")
-                                .icon(Icon::new(gpui_kit::assets::IconName::CirclePlus))
-                                .label(label("Stage", "Staging…"))
-                                .disabled(busy || !some_to_add)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.write(false, window, cx)
-                                    }),
-                                ),
-                        )
-                        .child(
-                            ui::bar_button("commit")
-                                .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
-                                .label(label("Commit", "Committing…"))
-                                .disabled(!commit::can_commit(busy, some_checked, blank))
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.write(true, window, cx)),
-                                ),
-                        ),
+                    h_flex().justify_end().child(
+                        ui::bar_button("commit")
+                            .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
+                            .label(if committing { COMMITTING } else { "Commit" })
+                            .disabled(!commit::can_commit(busy, some_checked, blank))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.commit_checked(window, cx)),
+                            ),
+                    ),
                 )
                 .into_any_element(),
         )
@@ -3728,7 +3667,7 @@ impl ReviewView {
         let Some((root, list)) = self.shown_list(cx) else {
             return;
         };
-        let paths = self.checks.picked(&root, list).commit;
+        let paths = self.checks.picked(&root, list).paths;
         if paths.is_empty() {
             return;
         }
@@ -3773,10 +3712,9 @@ impl ReviewView {
         ));
     }
 
-    /// Runs `job` on the worktree `root` in the background, unless another write runs (Stage,
-    /// Commit, Discard, Unstage, Add to .gitignore, Undo). Then `done` gets its result, and Review
-    /// reads `root` again, also when another worktree is shown by then. False when another write
-    /// runs.
+    /// Runs `job` on the worktree `root` in the background, unless another write runs (Commit,
+    /// Discard, Add to .gitignore, Undo). Then `done` gets its result, and Review reads `root`
+    /// again, also when another worktree is shown by then. False when another write runs.
     fn run_write<T: Send + 'static>(
         &mut self,
         root: PathBuf,
@@ -3806,8 +3744,8 @@ impl ReviewView {
         true
     }
 
-    /// Stage or Commit of the checked files of the shown worktree. Its note names that worktree.
-    fn write(&mut self, commit: bool, window: &mut Window, cx: &mut Context<Self>) {
+    /// Commit of the checked files of the shown worktree. Its note names that worktree.
+    fn commit_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((root, list)) = self.shown_list(cx) else {
             return;
         };
@@ -3817,34 +3755,24 @@ impl ReviewView {
             .get(&root)
             .map(|(m, _)| m.read(cx).value().to_string())
             .unwrap_or_default();
-        let running = if commit {
-            "Committing…"
-        } else {
-            "Staging…"
-        };
         let name = self.worktree_name(&root);
         let r = root.clone();
         let job = move || {
-            if commit {
-                commit::commit(
-                    &r,
-                    &picked.deleted,
-                    &picked.untracked,
-                    &picked.commit,
-                    &message,
-                )
-                .map(|id| format!("Committed {} ({id}).", files(picked.files)))
-            } else {
-                commit::stage(&r, &picked.add)
-                    .map(|()| format!("Staged {}.", files(picked.add.len())))
-            }
+            commit::commit(
+                &r,
+                &picked.deleted,
+                &picked.untracked,
+                &picked.paths,
+                &message,
+            )
+            .map(|id| format!("Committed {} ({id}).", files(picked.files)))
         };
         let target = root.clone();
         let done = move |this: &mut Self,
                          result: anyhow::Result<String>,
                          window: &mut Window,
                          cx: &mut Context<Self>| {
-            if commit && result.is_ok() {
+            if result.is_ok() {
                 // A message being generated would describe the commit just made. Dropping its
                 // task also stops its command.
                 if this.generating.as_ref() == Some(&root) {
@@ -3855,10 +3783,9 @@ impl ReviewView {
                     m.update(cx, |m, cx| m.set_value("", window, cx));
                 }
             }
-            let what = if commit { "Commit" } else { "Stage" };
-            report(what, &name, result, window, cx);
+            report("Commit", &name, result, window, cx);
         };
-        self.run_write(target, running, job, done, window, cx);
+        self.run_write(target, COMMITTING, job, done, window, cx);
     }
 
     /// The listed changes of `category` in `worktree`: those at `paths`, or with `None` all of
@@ -3891,14 +3818,14 @@ impl ReviewView {
         let root = a.worktree.clone();
         let name = self.worktree_name(&root);
         let listed = self.listed(&root, a.category, a.paths.as_deref());
-        let paths = write_paths(&listed, a.category);
-        let nothing = done_note(&name, "Nothing to discard.");
-        if paths.is_empty() {
+        let picked = pick(listed.iter().filter(|c| discard::can_discard(c)));
+        if picked.paths.is_empty() {
+            let nothing = done_note(&name, "Nothing to discard.");
             window.push_notification(Notification::success(nothing), cx);
             return;
         }
         let (r, category) = (root.clone(), a.category);
-        let job = move || discard::discard(&r, category, &paths, discard::UNDO_LIMIT);
+        let job = move || discard::discard(&r, category, &picked, discard::UNDO_LIMIT);
         let target = root.clone();
         let done = move |this: &mut Self,
                          result: anyhow::Result<discard::Discarded>,
@@ -3915,10 +3842,8 @@ impl ReviewView {
                     );
                 }
             };
-            if !d.undo.is_empty() {
+            if d.failed.is_none() || !d.undo.is_empty() {
                 this.undo_note(root, &name, d.undo, window, cx);
-            } else if d.failed.is_none() {
-                window.push_notification(Notification::success(nothing), cx);
             }
             if let Some(text) = d.failed {
                 show_failure(failure_title("Discard", &name), text, window, cx);
@@ -3927,8 +3852,9 @@ impl ReviewView {
         self.run_write(target, "Discarding…", job, done, window, cx);
     }
 
-    /// The note of a discard, with Undo. The note holds the discarded content: closing it drops
-    /// the Undo. A click while another write runs does nothing, and the note stays.
+    /// The note of a discard, with Undo when a file on disk changed. The note holds the discarded
+    /// content: closing it drops the Undo. A click while another write runs does nothing, and the
+    /// note stays.
     fn undo_note(
         &self,
         root: PathBuf,
@@ -3938,6 +3864,9 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let text = done_note(name, &format!("Discarded {}.", files(undo.len())));
+        if undo.is_empty() {
+            return window.push_notification(Notification::success(text), cx);
+        }
         let undo = Rc::new(RefCell::new(Some(undo)));
         let view = cx.entity().downgrade();
         window.push_notification(
@@ -4021,28 +3950,6 @@ impl ReviewView {
             cx,
         );
         Ok(())
-    }
-
-    /// List menu: Unstage. The files keep their changes on disk.
-    fn unstage_rows(&mut self, a: &UnstageRows, window: &mut Window, cx: &mut Context<Self>) {
-        let root = a.worktree.clone();
-        let name = self.worktree_name(&root);
-        let listed = self.listed(&root, Category::Staged, a.paths.as_deref());
-        let paths = write_paths(&listed, Category::Staged);
-        if paths.is_empty() {
-            return;
-        }
-        let text = format!("Unstaged {}.", files(listed.len()));
-        let r = root.clone();
-        let job = move || commit::unstage(&r, &paths).map(|()| text);
-        self.run_write(
-            root,
-            "Unstaging…",
-            job,
-            move |_, result, window, cx| report("Unstage", &name, result, window, cx),
-            window,
-            cx,
-        );
     }
 
     /// List menu: Add to .gitignore.
@@ -4177,7 +4084,7 @@ impl ReviewView {
                                         let off = writing(view, cx);
                                         let items = NativeMenu::new();
                                         let items =
-                                            write_item(items, worktree, category, None, off);
+                                            discard_item(items, worktree, category, None, off);
                                         show_row_menu(view, items, ev, window, cx);
                                     })
                                 })
@@ -4246,7 +4153,7 @@ impl ReviewView {
                                     let paths = Some(files.clone());
                                     let off = writing(view, cx);
                                     let items = NativeMenu::new();
-                                    let items = write_item(items, worktree, category, paths, off);
+                                    let items = discard_item(items, worktree, category, paths, off);
                                     let items = if items.is_empty() {
                                         items
                                     } else {
@@ -4377,16 +4284,14 @@ impl ReviewView {
                                         change: change.clone(),
                                     });
                                     let busy = writing(view, cx);
-                                    let off = busy
-                                        || write_paths(std::slice::from_ref(change), category)
-                                            .is_empty();
+                                    let off = busy || !discard::can_discard(change);
                                     let only = Some(vec![change.path.clone()]);
                                     let mut items = NativeMenu::new().menu_with_disabled(
                                         "Open in Browse",
                                         no_file,
                                         open,
                                     );
-                                    items = write_item(items, worktree, category, only, off);
+                                    items = discard_item(items, worktree, category, only, off);
                                     if category == Category::Untracked {
                                         let ignore = Box::new(IgnoreFile {
                                             worktree: worktree.clone(),
@@ -5404,7 +5309,6 @@ impl Render for ReviewView {
             .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
             .on_action(cx.listener(Self::open_row_in_browse))
             .on_action(cx.listener(Self::discard_rows))
-            .on_action(cx.listener(Self::unstage_rows))
             .on_action(cx.listener(Self::ignore_file))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
@@ -6029,28 +5933,14 @@ mod tests {
         };
         let (new, old) = (DiffSide::Modified, DiffSide::Original);
         let modified = |category| change(category, ChangeKind::Modified);
-        for category in [
-            Category::Unstaged,
-            Category::Untracked,
-            Category::Conflicted,
-        ] {
+        for category in [Category::Changes, Category::Untracked, Category::Conflicted] {
             assert_eq!(browse_target(wt, &modified(category), new), file);
             assert_eq!(
                 browse_target(wt, &modified(category), old),
-                git(GitRev::Index, b"src/A.java", "old")
+                git(GitRev::Head, b"src/A.java", "old")
             );
         }
         let cases = [
-            (
-                Category::Staged,
-                new,
-                git(GitRev::Index, b"src/A.java", "new"),
-            ),
-            (
-                Category::Staged,
-                old,
-                git(GitRev::Head, b"src/A.java", "old"),
-            ),
             (
                 Category::BranchCommits,
                 new,
@@ -6096,7 +5986,7 @@ mod tests {
             browse_target(wt, &renamed, old),
             git(GitRev::Base, b"src/Old.java", "old")
         );
-        for category in [Category::Unstaged, Category::BranchCommits] {
+        for category in [Category::Changes, Category::BranchCommits] {
             assert_eq!(
                 browse_target(wt, &change(category, ChangeKind::Deleted), new),
                 None
@@ -6141,7 +6031,7 @@ mod tests {
 
     #[test]
     fn refresh_keeps_the_view_only_for_the_identical_patch() {
-        let a = sel("/w1", Category::Unstaged, "src/A.java");
+        let a = sel("/w1", Category::Changes, "src/A.java");
         let shown = (a.clone(), "patch-1".to_string());
         assert!(same_patch(Some(&shown), &a, "patch-1"));
         assert!(!same_patch(Some(&shown), &a, "patch-2"));
@@ -6149,12 +6039,12 @@ mod tests {
         // Same path in another worktree or category is a different identity.
         assert!(!same_patch(
             Some(&shown),
-            &sel("/w2", Category::Unstaged, "src/A.java"),
+            &sel("/w2", Category::Changes, "src/A.java"),
             "patch-1"
         ));
         assert!(!same_patch(
             Some(&shown),
-            &sel("/w1", Category::Staged, "src/A.java"),
+            &sel("/w1", Category::Untracked, "src/A.java"),
             "patch-1"
         ));
     }
@@ -6268,75 +6158,27 @@ mod tests {
     }
 
     #[test]
-    fn discard_and_unstage_take_the_paths_git_needs() {
-        let change = |category, path: &str, kind, orig: Option<&str>| Change {
-            path: GitPath(path.as_bytes().to_vec()),
-            orig_path: orig.map(|o| GitPath(o.as_bytes().to_vec())),
-            ..picture_change(category, kind)
-        };
-        let paths = |names: &[&str]| -> Vec<GitPath> {
-            names
-                .iter()
-                .map(|n| GitPath(n.as_bytes().to_vec()))
-                .collect()
-        };
-        let staged = [
-            change(
-                Category::Staged,
-                "new.rs",
-                ChangeKind::Renamed { score: 90 },
-                Some("old.rs"),
-            ),
-            change(Category::Staged, "a.rs", ChangeKind::Modified, None),
-        ];
-        assert_eq!(
-            write_paths(&staged, Category::Staged),
-            paths(&["new.rs", "old.rs", "a.rs"])
-        );
-        let unstaged = [
-            change(Category::Unstaged, "sub", ChangeKind::Submodule, None),
-            change(Category::Unstaged, "b.rs", ChangeKind::Modified, None),
-        ];
-        assert_eq!(write_paths(&unstaged, Category::Unstaged), paths(&["b.rs"]));
-        let untracked = [
-            change(Category::Untracked, "nested/", ChangeKind::Untracked, None),
-            change(Category::Untracked, "c.rs", ChangeKind::Untracked, None),
-        ];
-        assert_eq!(
-            write_paths(&untracked, Category::Untracked),
-            paths(&["c.rs"])
-        );
+    fn changed_and_untracked_files_have_discard() {
         let labels = |group| {
-            [Category::Staged, Category::Unstaged, Category::Untracked]
-                .map(|category| write_label(category, group))
+            [Category::Changes, Category::Untracked].map(|category| discard_label(category, group))
         };
-        assert_eq!(
-            labels(false),
-            [Some("Unstage"), Some("Discard Changes"), Some("Discard")]
-        );
-        assert_eq!(
-            labels(true),
-            [
-                Some("Unstage All"),
-                Some("Discard All"),
-                Some("Discard All")
-            ]
-        );
+        assert_eq!(labels(false), [Some("Discard Changes"), Some("Discard")]);
+        assert_eq!(labels(true), [Some("Discard All"), Some("Discard All")]);
         for category in [
             Category::Conflicted,
             Category::BranchCommits,
             Category::Commit,
         ] {
-            assert_eq!(write_label(category, false), None);
+            assert_eq!(discard_label(category, false), None);
         }
     }
 
     #[test]
     fn down_and_up_step_through_the_changes_of_the_list() {
         let list: Arc<[Change]> = Arc::from(vec![
-            picture_change(Category::Staged, ChangeKind::Modified),
-            picture_change(Category::Staged, ChangeKind::Added),
-            picture_change(Category::Unstaged, ChangeKind::Modified),
+            picture_change(Category::Changes, ChangeKind::Modified),
+            picture_change(Category::Changes, ChangeKind::Added),
+            picture_change(Category::Untracked, ChangeKind::Untracked),
         ]);
         let worktree = PathBuf::from("/w");
         let change = |index: usize, selected: Option<usize>| Row::Change {
@@ -6361,10 +6203,10 @@ mod tests {
                     linked: false,
                     refreshing: false,
                 },
-                category(Category::Staged),
+                category(Category::Changes),
                 change(0, selected),
                 change(1, selected),
-                category(Category::Unstaged),
+                category(Category::Untracked),
                 change(2, selected),
                 Row::Note {
                     text: "note".into(),
@@ -6396,41 +6238,31 @@ mod tests {
                 blob: blob.into(),
             })
         };
+        let on_disk = || Some(DocUri::File(PathBuf::from("/w/img/logo.png")));
         let added = Change {
             old_blob: None,
-            ..picture_change(Category::Staged, ChangeKind::Added)
+            ..picture_change(Category::Changes, ChangeKind::Added)
         };
-        assert_eq!(
-            picture_targets(wt, &added),
-            [None, git(GitRev::Index, b"img/logo.png", "new")]
-        );
-        let deleted = Change {
-            new_blob: None,
-            ..picture_change(Category::Staged, ChangeKind::Deleted)
-        };
+        assert_eq!(picture_targets(wt, &added), [None, on_disk()]);
+        let deleted = picture_change(Category::Changes, ChangeKind::Deleted);
         assert_eq!(
             picture_targets(wt, &deleted),
             [git(GitRev::Head, b"img/logo.png", "old"), None]
         );
-        assert_eq!(
-            picture_targets(
-                wt,
-                &picture_change(Category::Unstaged, ChangeKind::Modified)
-            ),
-            [
-                git(GitRev::Index, b"img/logo.png", "old"),
-                Some(DocUri::File(PathBuf::from("/w/img/logo.png")))
-            ]
-        );
         let renamed = Change {
             orig_path: Some(GitPath(b"img/old.png".to_vec())),
-            ..picture_change(Category::Staged, ChangeKind::Renamed { score: 100 })
+            ..picture_change(Category::Changes, ChangeKind::Renamed { score: 100 })
         };
         assert_eq!(
             picture_targets(wt, &renamed),
+            [git(GitRev::Head, b"img/old.png", "old"), on_disk()]
+        );
+        let committed = picture_change(Category::BranchCommits, ChangeKind::Modified);
+        assert_eq!(
+            picture_targets(wt, &committed),
             [
-                git(GitRev::Head, b"img/old.png", "old"),
-                git(GitRev::Index, b"img/logo.png", "new")
+                git(GitRev::Base, b"img/logo.png", "old"),
+                git(GitRev::Head, b"img/logo.png", "new")
             ]
         );
     }

@@ -1,5 +1,6 @@
 //! Review's menu actions on the working files: Discard, its Undo, and Add to .gitignore.
 
+use std::collections::HashSet;
 use std::fs;
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::io::{ErrorKind, Write as _};
@@ -8,8 +9,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::commit;
+use super::branch;
+use super::checks::Picked;
+use super::commit::{self, on_disk};
 use super::git::Category;
+use super::model::{Change, ChangeKind};
 use super::status::GitPath;
 
 /// The most that Undo keeps in memory for one discard.
@@ -87,7 +91,10 @@ struct Kept {
 /// What Undo of one discard needs. It lives only in memory, with the note of the discard.
 pub struct Undo {
     worktree: PathBuf,
-    files: Vec<Kept>,
+    category: Category,
+    /// How many files of the list the discard took. A renamed one has two paths.
+    count: usize,
+    paths: Vec<Kept>,
 }
 
 /// A discard's Undo for the files it changed, and what it could not do.
@@ -96,24 +103,36 @@ pub struct Discarded {
     pub failed: Option<String>,
 }
 
-/// Discards the changes of `paths`: an Unstaged file goes back to its staged version (`git
-/// restore`), and an Untracked file is deleted with the folders that this leaves empty. First it
+/// Undo cannot keep a submodule or an untracked folder (another repository).
+pub fn can_discard(change: &Change) -> bool {
+    change.kind != ChangeKind::Submodule && !change.path.0.ends_with(b"/")
+}
+
+/// Discards the changes of the `picked` files: a file of Changes goes back to the last commit
+/// (`restore`), and an Untracked file is deleted with the folders that this leaves empty. First it
 /// reads every path for Undo; a folder or another path that is not a file or a symlink, or more
 /// than `limit` bytes, refuses the whole discard.
 pub fn discard(
     worktree: &Path,
     category: Category,
-    paths: &[GitPath],
+    picked: &Picked,
     limit: u64,
 ) -> Result<Discarded> {
-    if !matches!(category, Category::Unstaged | Category::Untracked) {
-        bail!("Only unstaged and untracked changes can be discarded.");
+    if !matches!(category, Category::Changes | Category::Untracked) {
+        bail!("Only changed and untracked files can be discarded.");
     }
+    let paths = &picked.paths;
     let full = |path: &GitPath| worktree.join(path.as_path());
+    let deleted = picked.deleted.iter();
+    let stay: HashSet<&GitPath> = deleted.filter(|path| on_disk(worktree, path)).collect();
     let mut size = 0;
     for path in paths {
         match full(path).symlink_metadata() {
-            Ok(meta) if meta.is_file() => size += meta.len(),
+            Ok(meta) if meta.is_file() => {
+                if !stay.contains(path) {
+                    size += meta.len();
+                }
+            }
             Ok(meta) if !meta.is_symlink() => {
                 let what = if meta.is_dir() {
                     "a folder"
@@ -139,18 +158,17 @@ pub fn discard(
         );
     }
     let mut saved = Vec::new();
-    for path in paths {
+    for path in paths.iter().filter(|path| !stay.contains(path)) {
         let before = Saved::read(&full(path))
             .with_context(|| format!("cannot read \"{}\"", path.display()))?;
         saved.push((path.clone(), before));
     }
-    let failed = if category == Category::Unstaged {
-        let restored = commit::run(worktree, &["restore", "--worktree"], paths);
-        restored.err().map(|e| format!("{e:#}"))
+    let failed = if category == Category::Changes {
+        restore(worktree, picked).err().map(|e| format!("{e:#}"))
     } else {
         delete(worktree, &saved)
     };
-    let files = saved
+    let paths: Vec<Kept> = saved
         .into_iter()
         .filter_map(|(path, before)| {
             let after = Seen::at(&full(&path));
@@ -164,10 +182,40 @@ pub fn discard(
     Ok(Discarded {
         undo: Undo {
             worktree: worktree.to_path_buf(),
-            files,
+            category,
+            count: if failed.is_none() {
+                picked.files
+            } else {
+                paths.len()
+            },
+            paths,
         },
         failed,
     })
+}
+
+/// Takes the `picked` files back to the last commit, on disk and in the index. A deletion whose
+/// file is on disk, such as after `git rm --cached`, goes back only in the index: the file stays
+/// as it is.
+fn restore(worktree: &Path, picked: &Picked) -> Result<()> {
+    let source = format!("--source={}", branch::last_commit(worktree)?);
+    let index = ["restore", &source, "--staged"];
+    let both = ["restore", &source, "--staged", "--worktree"];
+    let run = |args: &[&str], paths: Vec<GitPath>| {
+        if paths.is_empty() {
+            return Ok(String::new());
+        }
+        commit::run(worktree, args, &paths)
+    };
+    let deleted: HashSet<&GitPath> = picked.deleted.iter().collect();
+    let changed = picked.paths.iter().filter(|path| !deleted.contains(path));
+    run(&both, changed.cloned().collect())?;
+    // Only now: a file renamed from `a.txt` to `A.txt` was on disk under both names.
+    let deleted = picked.deleted.iter().cloned();
+    let (stay, gone) = deleted.partition(|path| on_disk(worktree, path));
+    run(&both, gone)?;
+    run(&index, stay)?;
+    Ok(())
 }
 
 /// Deletes the untracked files of `saved`, and the folders this leaves empty. Names the files it
@@ -200,15 +248,16 @@ fn remove_empty_folders(root: &Path, file: &Path) {
 
 impl Undo {
     pub fn len(&self) -> usize {
-        self.files.len()
+        self.count
     }
 
+    /// No path on disk changed: only the index had the change.
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.paths.is_empty()
     }
 
     /// Puts back each file that is still as the discard left it. A file that fails does not stop
-    /// the others.
+    /// the others. Nothing is staged again, but an added file is listed as added again.
     pub fn put_back(self) -> PutBack {
         let mut back = PutBack {
             put: 0,
@@ -216,11 +265,14 @@ impl Undo {
             failed: None,
             rest: Undo {
                 worktree: self.worktree.clone(),
-                files: Vec::new(),
+                category: self.category,
+                count: 0,
+                paths: Vec::new(),
             },
         };
         let mut failed = Vec::new();
-        for mut kept in self.files {
+        let mut on_disk = Vec::new();
+        for mut kept in self.paths {
             let full = self.worktree.join(kept.path.as_path());
             let now = Seen::at(&full);
             if now == Seen::Other || now != kept.after {
@@ -228,14 +280,29 @@ impl Undo {
                 continue;
             }
             match put(&self.worktree, &full, &kept) {
-                Ok(()) => back.put += 1,
+                Ok(()) => {
+                    back.put += 1;
+                    if !matches!(kept.before, Saved::Absent) {
+                        on_disk.push(kept.path);
+                    }
+                }
                 Err(e) => {
                     failed.push(format!("{}: {e}", kept.path.display()));
                     // The next Undo compares with what this one left, such as a half-written file.
                     kept.after = Seen::at(&full);
-                    back.rest.files.push(kept);
+                    back.rest.count += 1;
+                    back.rest.paths.push(kept);
                 }
             }
+        }
+        if self.category == Category::Changes && !on_disk.is_empty() {
+            // Without it, an added file would be listed as untracked, or not at all when Git
+            // ignores it. Files that Git tracks stay as they are.
+            let add = ["add", "--intent-to-add", "--force"];
+            let _ = commit::run(&self.worktree, &add, &on_disk);
+        }
+        if back.changed.is_empty() && failed.is_empty() {
+            back.put = self.count;
         }
         back.failed = (!failed.is_empty()).then(|| failed.join("\n"));
         back
@@ -323,9 +390,33 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::review::commit::tests::{git_ok, p, repo, rows};
-    use crate::review::git::Category;
+    use crate::review::checks::pick;
+    use crate::review::commit::tests::{empty_repo, git_ok, p, repo, rows};
+    use crate::review::git::{self, Category};
+    use crate::review::model::changes;
     use crate::review::status::GitPath;
+
+    fn only(paths: &[GitPath]) -> Picked {
+        Picked {
+            files: paths.len(),
+            paths: paths.to_vec(),
+            ..Picked::default()
+        }
+    }
+
+    /// Discards the listed Changes of `files` as Review does: with the paths `pick` gives.
+    fn discard_changes(root: &Path, files: &[&str]) -> Discarded {
+        let listed = changes(&git::status(root).unwrap());
+        let chosen = |c: &&Change| {
+            c.category == Category::Changes && files.contains(&c.path.display().as_str())
+        };
+        let picked = pick(listed.iter().filter(chosen));
+        discard(root, Category::Changes, &picked, UNDO_LIMIT).unwrap()
+    }
+
+    fn short_status(root: &Path) -> String {
+        git_ok(root, &["status", "--short"])
+    }
 
     fn read(root: &Path, name: &str) -> String {
         fs::read_to_string(root.join(name)).unwrap()
@@ -339,7 +430,7 @@ mod tests {
     }
 
     #[test]
-    fn discarding_unstaged_changes_takes_the_staged_version_and_undo_puts_them_back() {
+    fn discarding_changes_takes_the_last_commit_and_undo_puts_them_back() {
         let (_dir, root) = repo();
         fs::write(root.join("*.txt"), "star base\n").unwrap();
         git_ok(&root, &["add", "*.txt"]);
@@ -352,11 +443,11 @@ mod tests {
         fs::write(root.join("*.txt"), "star changed\n").unwrap();
         fs::write(root.join("x.txt"), "x changed\n").unwrap();
         let before = rows(&root);
-        let paths = [p("a.txt"), p("b.txt"), p("c.txt"), p("*.txt")];
-        let d = discard(&root, Category::Unstaged, &paths, UNDO_LIMIT).unwrap();
+        let d = discard_changes(&root, &["a.txt", "b.txt", "c.txt", "*.txt"]);
         assert_eq!((d.undo.len(), d.failed), (4, None));
+        assert_eq!(short_status(&root), " M x.txt\n");
         assert_eq!(read(&root, "a.txt"), "a base\n");
-        assert_eq!(read(&root, "b.txt"), "b staged\n");
+        assert_eq!(read(&root, "b.txt"), "b base\n");
         assert_eq!(read(&root, "c.txt"), "c base\n");
         assert_eq!(read(&root, "*.txt"), "star base\n");
         assert_eq!(read(&root, "x.txt"), "x changed\n");
@@ -366,6 +457,139 @@ mod tests {
         assert_eq!(read(&root, "b.txt"), "b on disk\n");
         assert!(!root.join("c.txt").exists());
         assert_eq!(read(&root, "*.txt"), "star changed\n");
+        // Undo stages nothing.
+        assert_eq!(
+            short_status(&root),
+            " M *.txt\n M a.txt\n M b.txt\n D c.txt\n M x.txt\n"
+        );
+    }
+
+    #[test]
+    fn discarding_an_added_file_deletes_it_and_undo_lists_it_as_added_again() {
+        let (_dir, root) = repo();
+        fs::write(root.join(".gitignore"), "*.log\n").unwrap();
+        git_ok(&root, &["add", ".gitignore"]);
+        git_ok(&root, &["commit", "-qm", "ignore"]);
+        fs::create_dir_all(root.join("n/m")).unwrap();
+        fs::write(root.join("n/m/new.txt"), "new\n").unwrap();
+        fs::write(root.join("run.log"), "log\n").unwrap();
+        fs::write(root.join("intent.txt"), "intent\n").unwrap();
+        git_ok(&root, &["add", "--force", "n", "run.log"]);
+        git_ok(&root, &["add", "--intent-to-add", "intent.txt"]);
+        fs::write(root.join("n/m/new.txt"), "new, then changed\n").unwrap();
+        let before = rows(&root);
+        let d = discard_changes(&root, &["n/m/new.txt", "run.log", "intent.txt"]);
+        assert_eq!((d.undo.len(), d.failed), (3, None));
+        assert!(!root.join("n").exists());
+        assert!(!root.join("run.log").exists());
+        assert_eq!(rows(&root), []);
+        assert!(undo(d.undo).is_empty());
+        assert_eq!(read(&root, "n/m/new.txt"), "new, then changed\n");
+        assert_eq!(rows(&root), before);
+    }
+
+    #[test]
+    fn discarding_a_rename_brings_the_old_name_back_and_undo_renames_again() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["mv", "a.txt", "moved.txt"]);
+        let d = discard_changes(&root, &["moved.txt"]);
+        // One file of the list, with two paths.
+        assert_eq!((d.undo.len(), d.failed), (1, None));
+        assert_eq!(rows(&root), []);
+        assert_eq!(read(&root, "a.txt"), "a base\n");
+        let back = d.undo.put_back();
+        assert_eq!((back.put, back.changed, back.failed), (1, vec![], None));
+        assert_eq!(read(&root, "moved.txt"), "a base\n");
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(rows(&root), [("moved.txt".to_string(), Category::Changes)]);
+    }
+
+    /// On a Mac both names of such a rename find the same file.
+    #[test]
+    fn discarding_a_rename_of_only_the_letter_case_brings_the_old_name_back() {
+        for (old, new) in [("readme.txt", "README.txt"), ("README.txt", "readme.txt")] {
+            let (_dir, root) = empty_repo();
+            let names = || -> Vec<String> {
+                let entries = fs::read_dir(&root).unwrap();
+                let names = entries.map(|e| e.unwrap().file_name().into_string().unwrap());
+                names.filter(|n| n != ".git").collect()
+            };
+            fs::write(root.join(old), "one\ntwo\nthree\nfour\n").unwrap();
+            git_ok(&root, &["add", "-A"]);
+            git_ok(&root, &["commit", "-qm", "base"]);
+            git_ok(&root, &["mv", old, new]);
+            fs::write(root.join(new), "one\ntwo\nthree\nchanged\n").unwrap();
+            let d = discard_changes(&root, &[new]);
+            assert_eq!(d.failed, None);
+            assert_eq!(names(), [old]);
+            assert_eq!(read(&root, old), "one\ntwo\nthree\nfour\n");
+            assert_eq!(rows(&root), []);
+            assert!(undo(d.undo).is_empty());
+            assert_eq!(names(), [new]);
+            assert_eq!(read(&root, new), "one\ntwo\nthree\nchanged\n");
+        }
+    }
+
+    #[test]
+    fn discarding_before_the_first_commit_deletes_the_added_file() {
+        let (_dir, root) = empty_repo();
+        fs::write(root.join("a.txt"), "a\n").unwrap();
+        git_ok(&root, &["add", "a.txt"]);
+        let d = discard_changes(&root, &["a.txt"]);
+        assert_eq!((d.undo.len(), d.failed), (1, None));
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(rows(&root), []);
+        assert!(undo(d.undo).is_empty());
+        assert_eq!(rows(&root), [("a.txt".to_string(), Category::Changes)]);
+    }
+
+    #[test]
+    fn discarding_a_deletion_leaves_a_file_that_is_on_disk_as_it_is() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["rm", "--cached", "-q", "a.txt"]);
+        fs::write(root.join("a.txt"), "a on disk\n").unwrap();
+        git_ok(&root, &["mv", "b.txt", "moved.txt"]);
+        fs::write(root.join("b.txt"), "b again\n").unwrap();
+        let d = discard_changes(&root, &["a.txt", "moved.txt"]);
+        assert_eq!((d.undo.len(), d.failed), (2, None));
+        assert_eq!(read(&root, "a.txt"), "a on disk\n");
+        assert_eq!(read(&root, "b.txt"), "b again\n");
+        assert_eq!(short_status(&root), " M a.txt\n M b.txt\n");
+        assert!(undo(d.undo).is_empty());
+        assert_eq!(read(&root, "moved.txt"), "b base\n");
+    }
+
+    #[test]
+    fn a_change_that_only_the_index_has_is_discarded_with_nothing_to_undo() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a staged\n").unwrap();
+        fs::write(root.join("new.txt"), "new\n").unwrap();
+        git_ok(&root, &["add", "a.txt", "new.txt"]);
+        fs::write(root.join("a.txt"), "a base\n").unwrap();
+        fs::remove_file(root.join("new.txt")).unwrap();
+        assert_eq!(rows(&root).len(), 2);
+        let d = discard_changes(&root, &["a.txt", "new.txt"]);
+        assert_eq!((d.undo.len(), d.failed), (2, None));
+        assert!(d.undo.is_empty());
+        assert_eq!(rows(&root), []);
+    }
+
+    #[test]
+    fn a_submodule_and_an_untracked_folder_have_no_discard() {
+        let change = |path: &str, kind| Change {
+            category: Category::Changes,
+            path: p(path),
+            orig_path: None,
+            kind,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: None,
+            new_blob: None,
+            lines: None,
+        };
+        assert!(can_discard(&change("a.rs", ChangeKind::Modified)));
+        assert!(!can_discard(&change("sub", ChangeKind::Submodule)));
+        assert!(!can_discard(&change("nested/", ChangeKind::Untracked)));
     }
 
     #[test]
@@ -377,7 +601,7 @@ mod tests {
         fs::write(root.join("n/keep.txt"), "keep\n").unwrap();
         fs::write(root.join("top.txt"), "top\n").unwrap();
         let paths = [p("n/m/x.txt"), p("top.txt")];
-        let d = discard(&root, Category::Untracked, &paths, UNDO_LIMIT).unwrap();
+        let d = discard(&root, Category::Untracked, &only(&paths), UNDO_LIMIT).unwrap();
         assert_eq!((d.undo.len(), d.failed), (2, None));
         assert!(!root.join("n/m").exists());
         assert!(!root.join("top.txt").exists());
@@ -392,8 +616,7 @@ mod tests {
         let (_dir, root) = repo();
         fs::write(root.join("a.txt"), "a changed\n").unwrap();
         fs::write(root.join("b.txt"), "b changed\n").unwrap();
-        let paths = [p("a.txt"), p("b.txt")];
-        let d = discard(&root, Category::Unstaged, &paths, UNDO_LIMIT).unwrap();
+        let d = discard_changes(&root, &["a.txt", "b.txt"]);
         fs::write(root.join("a.txt"), "a edited later\n").unwrap();
         assert_eq!(undo(d.undo), [p("a.txt")]);
         assert_eq!(read(&root, "a.txt"), "a edited later\n");
@@ -408,7 +631,7 @@ mod tests {
         fs::set_permissions(root.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("a.txt", root.join("link")).unwrap();
         let paths = [p("run.sh"), p("link")];
-        let d = discard(&root, Category::Untracked, &paths, UNDO_LIMIT).unwrap();
+        let d = discard(&root, Category::Untracked, &only(&paths), UNDO_LIMIT).unwrap();
         assert!(root.join("link").symlink_metadata().is_err());
         assert!(undo(d.undo).is_empty());
         assert_eq!(mode("run.sh"), 0o755);
@@ -418,7 +641,7 @@ mod tests {
         );
         // Only the mode of a tracked file changed.
         fs::set_permissions(root.join("a.txt"), fs::Permissions::from_mode(0o755)).unwrap();
-        let d = discard(&root, Category::Unstaged, &[p("a.txt")], UNDO_LIMIT).unwrap();
+        let d = discard_changes(&root, &["a.txt"]);
         assert_eq!(mode("a.txt"), 0o644);
         assert!(undo(d.undo).is_empty());
         assert_eq!(mode("a.txt"), 0o755);
@@ -432,7 +655,7 @@ mod tests {
         fs::write(root.join("big.txt"), "0123456789").unwrap();
         fs::write(root.join("small.txt"), "1").unwrap();
         let refused = |paths: &[GitPath], limit| {
-            let result = discard(&root, Category::Untracked, paths, limit);
+            let result = discard(&root, Category::Untracked, &only(paths), limit);
             result.err().expect("refused").to_string()
         };
         let err = refused(&[p("small.txt"), p("nested/")], UNDO_LIMIT);
@@ -442,7 +665,16 @@ mod tests {
         for name in ["small.txt", "big.txt", "nested/f"] {
             assert!(root.join(name).exists(), "{name}");
         }
-        assert!(discard(&root, Category::Staged, &[p("a.txt")], UNDO_LIMIT).is_err());
+        let a = only(&[p("a.txt")]);
+        assert!(discard(&root, Category::Conflicted, &a, UNDO_LIMIT).is_err());
+        // A file that stays on disk needs no Undo.
+        git_ok(&root, &["rm", "--cached", "-q", "a.txt"]);
+        let a = Picked {
+            deleted: a.paths.clone(),
+            ..a
+        };
+        assert!(discard(&root, Category::Changes, &a, 1).is_ok());
+        assert_eq!(read(&root, "a.txt"), "a base\n");
     }
 
     #[test]
@@ -484,7 +716,7 @@ mod tests {
         fs::write(root.join("top.txt"), "top\n").unwrap();
         fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
         let paths = [p("ro/f.txt"), p("top.txt")];
-        let result = discard(&root, Category::Untracked, &paths, UNDO_LIMIT);
+        let result = discard(&root, Category::Untracked, &only(&paths), UNDO_LIMIT);
         fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
         let d = result.unwrap();
         let failed = d.failed.unwrap_or_default();
@@ -504,7 +736,7 @@ mod tests {
         fs::write(root.join("first.txt"), "first\n").unwrap();
         fs::write(root.join("last.txt"), "last\n").unwrap();
         let paths = [p("first.txt"), p("ro/f.txt"), p("last.txt")];
-        let d = discard(&root, Category::Untracked, &paths, UNDO_LIMIT).unwrap();
+        let d = discard(&root, Category::Untracked, &only(&paths), UNDO_LIMIT).unwrap();
         fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o555)).unwrap();
         let back = d.undo.put_back();
         fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o755)).unwrap();
@@ -530,7 +762,9 @@ mod tests {
         };
         let undo = Undo {
             worktree: root.clone(),
-            files: vec![kept],
+            category: Category::Untracked,
+            count: 1,
+            paths: vec![kept],
         };
         let back = undo.put_back();
         assert_eq!((back.changed, back.failed), (vec![p("d")], None));
@@ -548,7 +782,8 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let worktree = root.clone();
         std::thread::spawn(move || {
-            let result = discard(&worktree, Category::Unstaged, &[p("a.txt")], UNDO_LIMIT);
+            let a = only(&[p("a.txt")]);
+            let result = discard(&worktree, Category::Changes, &a, UNDO_LIMIT);
             let _ = tx.send(result.err().map(|e| e.to_string()));
         });
         let ended = rx.recv_timeout(std::time::Duration::from_secs(10));

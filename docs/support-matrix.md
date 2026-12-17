@@ -42,20 +42,20 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 
 | State | Status |
 | --- | --- |
-| Staged, unstaged, untracked (incl. files inside untracked dirs) | Verified (UI and tests) |
-| File changed before and after staging | Verified (UI and tests) |
+| Changed (staged or not) and untracked files (incl. files inside untracked dirs) | Verified (tests); UI: see #274 |
+| File changed before and after `git add` | Verified (tests): one row, with both edits in its diff; UI: see #274 |
 | Added, deleted, renamed with edits, mode-only, binary | Verified (UI and tests) |
 | Unborn branch | Verified (UI and tests) |
 | Conflicts (unmerged) | Verified (UI and tests); shown as an explanation, no merge editor |
 | Submodule pointer change | Verified (UI and tests) |
 | Linked worktrees, project in a repository subdirectory, two projects on one worktree | Verified (UI) |
-| Open in Browse from HEAD/index side at the picked line | Verified (pick a line by clicking its number) |
+| Open in Browse from the HEAD side at the picked line | Verified (pick a line by clicking its number) |
 | External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
-| Stage and Commit of checked files (Uncommitted mode) | Verified headless (temporary repositories: new, changed, deleted and renamed files, a rejecting hook, a locked index, a first commit); GUI unverified |
+| Commit of checked files (Uncommitted mode) | Verified headless (temporary repositories: new, changed, deleted and renamed files, a rejecting hook, a locked index, a first commit); GUI unverified |
 | Generate the commit message with a command (`commit_message`) | Verified headless (the diff of the checked files, the command's input and output, errors, the time limit with child processes); GUI and the Codex script unverified |
-| Other Git writes (unstage, discard, checkout, merge, push) | Unsupported by design |
+| Staging, merges and solving conflicts | Unsupported by design; use the Terminal |
 
 ## Terminal
 

@@ -123,7 +123,7 @@ pub struct UiState {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewMode {
-    /// Staged, unstaged, untracked and conflicted changes.
+    /// Changed, untracked and conflicted files.
     #[default]
     Uncommitted,
     /// Merge base with the base branch → HEAD. `branch_all` was the removed Branch + uncommitted.

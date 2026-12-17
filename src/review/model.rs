@@ -66,9 +66,9 @@ pub struct Change {
     /// Old and new octal modes when they differ for this comparison.
     pub mode_change: Option<(String, String)>,
     pub submodule_note: Option<String>,
-    /// Blob id of the left side (HEAD for staged, index for unstaged), when it is a file blob.
+    /// Blob id of the left side (HEAD for Changes), when it is a file blob.
     pub old_blob: Option<String>,
-    /// Blob id of the right side when it is not the working file (index for staged).
+    /// Blob id of the right side when it is not the working file.
     pub new_blob: Option<String>,
     /// Lines added and deleted (`git diff --numstat`); `None` for a binary or untracked file.
     pub lines: Option<(u32, u32)>,
@@ -82,29 +82,29 @@ pub(crate) fn blob(hash: &str, mode: &str) -> Option<String> {
 
 /// Old and new octal modes when they differ and the file is on both sides.
 pub(crate) fn mode_change(old: &str, new: &str) -> Option<(String, String)> {
-    (old != new && old != "000000" && new != "000000").then(|| (old.to_string(), new.to_string()))
+    (old != new && old != NO_FILE && new != NO_FILE).then(|| (old.to_string(), new.to_string()))
 }
 
-fn kind_for(code: char, entry: &StatusEntry, staged: bool) -> ChangeKind {
-    if entry.submodule.is_some() || entry.mode_head == "160000" || entry.mode_index == "160000" {
+/// The mode of a side that has no file.
+const NO_FILE: &str = "000000";
+
+/// What happened to a tracked file from the last commit to the disk, staged or not.
+fn kind_of(entry: &StatusEntry) -> ChangeKind {
+    let (head, disk) = (&entry.mode_head, &entry.mode_worktree);
+    if entry.submodule.is_some() || head == "160000" || entry.mode_index == "160000" {
         return ChangeKind::Submodule;
     }
-    match code {
-        'A' => ChangeKind::Added,
-        'D' => ChangeKind::Deleted,
-        'T' => ChangeKind::TypeChanged,
-        'R' => match &entry.kind {
-            EntryKind::Renamed { score, .. } => ChangeKind::Renamed { score: *score },
-            _ => ChangeKind::Modified,
-        },
-        'C' => match &entry.kind {
-            EntryKind::Renamed { score, .. } => ChangeKind::Copied { score: *score },
-            _ => ChangeKind::Modified,
-        },
-        'M' if staged
-            && entry.mode_head != entry.mode_index
-            && entry.hash_head == entry.hash_index =>
-        {
+    match &entry.kind {
+        EntryKind::Renamed { score, .. } if entry.index == 'C' || entry.worktree == 'C' => {
+            ChangeKind::Copied { score: *score }
+        }
+        _ if disk == NO_FILE => ChangeKind::Deleted,
+        EntryKind::Renamed { score, .. } => ChangeKind::Renamed { score: *score },
+        _ if head == NO_FILE => ChangeKind::Added,
+        // The first two digits are the type: a file or a symlink.
+        _ if head.get(..2) != disk.get(..2) => ChangeKind::TypeChanged,
+        // Git knows the content on disk only when it is the staged one.
+        _ if head != disk && entry.worktree == '.' && entry.hash_head == entry.hash_index => {
             ChangeKind::ModeChanged
         }
         _ => ChangeKind::Modified,
@@ -160,36 +160,21 @@ pub fn changes(status: &Status) -> Vec<Change> {
                 lines: None,
             }),
             EntryKind::Ordinary | EntryKind::Renamed { .. } => {
-                if entry.index != '.' {
-                    let orig = match &entry.kind {
-                        EntryKind::Renamed { orig_path, .. } => Some(orig_path.clone()),
-                        _ => None,
-                    };
-                    out.push(Change {
-                        category: Category::Staged,
-                        path: entry.path.clone(),
-                        orig_path: orig,
-                        kind: kind_for(entry.index, entry, true),
-                        mode_change: mode_change(&entry.mode_head, &entry.mode_index),
-                        submodule_note: None,
-                        old_blob: blob(&entry.hash_head, &entry.mode_head),
-                        new_blob: blob(&entry.hash_index, &entry.mode_index),
-                        lines: None,
-                    });
-                }
-                if entry.worktree != '.' {
-                    out.push(Change {
-                        category: Category::Unstaged,
-                        path: entry.path.clone(),
-                        orig_path: None,
-                        kind: kind_for(entry.worktree, entry, false),
-                        mode_change: mode_change(&entry.mode_index, &entry.mode_worktree),
-                        submodule_note: submodule_note(entry),
-                        old_blob: blob(&entry.hash_index, &entry.mode_index),
-                        new_blob: None,
-                        lines: None,
-                    });
-                }
+                let orig_path = match &entry.kind {
+                    EntryKind::Renamed { orig_path, .. } => Some(orig_path.clone()),
+                    _ => None,
+                };
+                out.push(Change {
+                    category: Category::Changes,
+                    path: entry.path.clone(),
+                    orig_path,
+                    kind: kind_of(entry),
+                    mode_change: mode_change(&entry.mode_head, &entry.mode_worktree),
+                    submodule_note: submodule_note(entry),
+                    old_blob: blob(&entry.hash_head, &entry.mode_head),
+                    new_blob: None,
+                    lines: None,
+                });
             }
         }
     }
