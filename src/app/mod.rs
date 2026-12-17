@@ -96,7 +96,7 @@ actions!(
         UpdateBranch,
         PushBranch,
         ForcePushBranch,
-        NewBranch,
+        NewOrCheckout,
         CreatePullRequest,
         RestartLanguageServer,
         ToggleLanguageServer,
@@ -548,7 +548,7 @@ fn review_menu() -> Menu {
         MenuItem::action("Push", PushBranch),
         MenuItem::action("Force Push…", ForcePushBranch),
         MenuItem::separator(),
-        MenuItem::action("New Branch…", NewBranch),
+        MenuItem::action("New/Checkout…", NewOrCheckout),
         MenuItem::action("Create Pull Request on GitHub", CreatePullRequest),
     ])
 }
@@ -790,7 +790,7 @@ mod tests {
                 "Push (rad::PushBranch)",
                 "Force Push… (rad::ForcePushBranch)",
                 "-",
-                "New Branch… (rad::NewBranch)",
+                "New/Checkout… (rad::NewOrCheckout)",
                 "Create Pull Request on GitHub (rad::CreatePullRequest)",
             ]
         );

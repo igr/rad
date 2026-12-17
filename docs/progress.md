@@ -1899,6 +1899,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `the_base_dialog_has_a_row_for_a_typed_tag_or_commit`, `the_base_dialog_has_its_check_on_the_saved_base_or_on_the_default_one` and `a_row_of_the_base_dialog_gives_its_name_or_goes_back_to_the_default` failed first.
 - The run of manual check #275 found that the smallest window cut the list off at the bottom. The list is now at most 350 pt high, so the dialog fits. The check then passed in a RAD Test copy in both themes while the owner was away.
 
+## New/Checkout, and Refresh under the list (2026-12-17)
+
+- The owner asked to move Refresh to Review's left panel, opposite Commit. They also asked to rename New Branch… to New/Checkout… and to give it the list of Base Branch: pick a branch to check it out, or type a new name to create it.
+- Refresh and Commit are in a bar under the message box, as high as the other bottom bars. The bar shows in every mode, so Refresh is always there, and Commit only in Uncommitted. In a list too narrow for both labels, Refresh shows only its icon.
+- Base Branch and New/Checkout are one component, `BranchDialog`. Only the title, the placeholder, the row for a typed text and what a row does are different.
+- In New/Checkout a listed branch is checked out, as with Checkout in the Tree. A typed name that no listed branch has gets a last group, New branch, with one row that creates it. So Enter creates a branch only when no branch matches.
+- The button also says "Checking out…" while a checkout runs, from the dialog, the Tree or the branch list.
+- Tests: `the_new_checkout_dialog_has_a_row_for_the_name_of_a_new_branch`, `a_row_of_the_new_checkout_dialog_checks_out_its_branch_or_creates_the_typed_one` and `the_cursor_starts_on_the_first_match_of_what_was_typed_or_on_the_pick` failed first.
+- The run of manual check #276 found that Refresh, ⌘R and the title bar's button did not fetch while the Tree was closed, although the tooltip and the guide say that they do. So New/Checkout did not show a branch that was new on origin. RAD 31 has the same fault: a running fetch was part of the Tree's state. It is now part of Review's, so Refresh always fetches, and opening the Tree during a fetch does not start a second one. Closing the Tree does not fetch.
+- Manual check #276 then passed in a RAD Test copy in both themes while the owner was away.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

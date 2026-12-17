@@ -13,12 +13,11 @@ use gpui_kit::base::{ElementExt as _, SelectableText};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IndexPath, Sizable as _, StyledExt as _,
     WindowExt as _,
-    button::{Button, ButtonVariants as _},
+    button::Button,
     checkbox::Checkbox,
-    dialog::{DialogAction, DialogClose, DialogFooter},
     diff::{Diff, DiffEvent, DiffFile, DiffLineRange, DiffMode, DiffSide, DiffState},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{InputEvent, Textarea, TextareaState},
     label::Label,
     list as kit_list,
     native_menu::NativeMenu,
@@ -49,10 +48,10 @@ use crate::app::picture::{
 };
 use crate::app::ui::{self, fit_labels, small_button_width};
 use crate::app::{
-    CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewBranch, NextChange,
-    OpenInBrowse, PICTURE_CONTEXT, PreviousChange, PullBranch, PushBranch, REVIEW_CONTEXT,
-    RevealInFinder, ShowBranchCommits, ShowUncommitted, ToggleDiffLayout, ToggleTree, UpdateBranch,
-    ZoomInPicture, ZoomOutPicture,
+    CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewOrCheckout,
+    NextChange, OpenInBrowse, PICTURE_CONTEXT, PreviousChange, PullBranch, PushBranch,
+    REVIEW_CONTEXT, RevealInFinder, ShowBranchCommits, ShowUncommitted, ToggleDiffLayout,
+    ToggleTree, UpdateBranch, ZoomInPicture, ZoomOutPicture,
 };
 use crate::browse::document::{DocUri, GitRev, image_format, is_image, is_svg};
 use crate::browse::{BrowseView, Reveal};
@@ -228,12 +227,9 @@ fn discard_label(category: Category, group: bool) -> Option<&'static str> {
 struct BranchesState {
     worktree: PathBuf,
     lists: Load<Arc<BranchLists>>,
-    /// A `git fetch` runs.
-    fetching: bool,
     /// Why the last fetch failed.
     fetch_error: Option<String>,
     _read: Option<Task<()>>,
-    _fetch: Option<Task<()>>,
 }
 
 /// A row of the Tree's branch list.
@@ -346,9 +342,23 @@ struct BranchRows {
     note: Option<SharedString>,
     /// Review, which shows the right-click menu of a row.
     view: WeakEntity<ReviewView>,
-    /// The list is the one of the Base Branch dialog: its rows have no menu and no double click,
-    /// and a typed tag or commit has a row too.
-    for_base: bool,
+    /// In a dialog: the row for what was typed. A dialog's rows have no menu and no double click.
+    typed: Option<TypedRow>,
+}
+
+/// The last group of a dialog's branch list, for what was typed; `None` when that gets no row.
+type TypedRow = fn(&[BranchGroup], &str) -> Option<BranchSection>;
+
+/// A dialog with the branches as Branches lists them and a row for what was typed. A click or Enter
+/// on a row closes it. Base Branch and New/Checkout differ only in these parts.
+struct BranchDialog<T> {
+    title: &'static str,
+    placeholder: &'static str,
+    typed: TypedRow,
+    /// What a row stands for.
+    choice: fn(&BranchRows, IndexPath) -> Option<T>,
+    /// What is done with the choice in the worktree.
+    run: fn(&mut ReviewView, PathBuf, T, &mut Window, &mut Context<ReviewView>),
 }
 
 impl BranchRows {
@@ -361,7 +371,7 @@ impl BranchRows {
             pick: TreePick::HeadAndLocal,
             note: None,
             view,
-            for_base: false,
+            typed: None,
         };
         rows.set_rows(groups);
         rows
@@ -375,9 +385,8 @@ impl BranchRows {
 
     fn sync_shown(&mut self) {
         self.shown = branch_sections(&self.groups, &self.query, &self.collapsed);
-        if self.for_base {
-            let typed = typed_section(&self.groups, &self.query);
-            self.shown.open.extend(typed);
+        if let Some(typed) = self.typed {
+            self.shown.open.extend(typed(&self.groups, &self.query));
         }
     }
 
@@ -408,8 +417,8 @@ impl BranchRows {
     /// commit has no row.
     fn base_pick(&self, saved: Option<&str>) -> Option<TreePick> {
         let named = |name: &str| {
-            let mut rows = self.groups.iter().flat_map(|g| &g.rows);
-            Some(rows.find(|r| r.title == name)?.pick.clone())
+            let row = all_rows(&self.groups).find(|r| r.title == name)?;
+            Some(row.pick.clone())
         };
         match saved {
             Some(base) => named(base),
@@ -426,6 +435,28 @@ impl BranchRows {
         } else {
             row.title.to_string()
         })
+    }
+
+    /// What the New/Checkout dialog does for a row: checks out its branch, or creates the typed one.
+    fn checkout_at(&self, ix: IndexPath) -> Option<RemoteAction> {
+        let row = self.row(ix)?;
+        let name = row.name.to_string();
+        let listed = all_rows(&self.groups).any(|r| r.pick == row.pick);
+        Some(if listed {
+            RemoteAction::Checkout(CheckoutTarget::Branch(name))
+        } else {
+            RemoteAction::NewBranch(name)
+        })
+    }
+
+    /// Where the cursor starts: on the first match of what was typed, or, with nothing typed, on
+    /// the row of `pick`.
+    fn cursor(&self, pick: &TreePick) -> Option<IndexPath> {
+        if self.query.is_empty() {
+            self.position(pick)
+        } else {
+            Some(IndexPath::default())
+        }
     }
 
     /// The lines with the names of `groups`. While something is typed, matches show in collapsed
@@ -507,7 +538,7 @@ impl kit_list::ListDelegate for BranchRows {
         let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
             .confirmed(picked)
             .child(row.render(picked, cx));
-        if self.for_base {
+        if self.typed.is_some() {
             return Some(item);
         }
         let item = item
@@ -589,15 +620,15 @@ impl kit_list::ListDelegate for BranchRows {
     }
 }
 
-/// Puts the branch list's cursor on the row of `pick`. Without such a row, the list has no cursor
-/// and is at its top.
+/// Puts the branch list's cursor on the first match of what was typed, or on the row of `pick`.
+/// Without such a row, the list has no cursor and is at its top.
 fn place_branch_cursor(
     list: &mut kit_list::ListState<BranchRows>,
     pick: &TreePick,
     window: &mut Window,
     cx: &mut Context<kit_list::ListState<BranchRows>>,
 ) {
-    let ix = list.delegate().position(pick);
+    let ix = list.delegate().cursor(pick);
     list.set_selected_index(ix, window, cx);
     list.scroll_to_item(ix.unwrap_or_default(), ScrollStrategy::Top, window, cx);
 }
@@ -695,28 +726,47 @@ fn branch_sections(
     shown
 }
 
-/// The last group of the Base Branch dialog: what was typed, which may be a tag or a commit.
-/// `None` for a listed branch and for text that cannot be a base.
-fn typed_section(groups: &[BranchGroup], query: &str) -> Option<BranchSection> {
-    let listed = groups
-        .iter()
-        .flat_map(|g| &g.rows)
-        .any(|r| r.title == query);
-    if listed || branch::check_base(query).is_err() {
+fn all_rows(groups: &[BranchGroup]) -> impl Iterator<Item = &PickRow> {
+    groups.iter().flat_map(|g| &g.rows)
+}
+
+/// In Base Branch, what was typed may be a tag or a commit. A listed branch and text that cannot be
+/// a base get no row of their own.
+fn typed_base(groups: &[BranchGroup], query: &str) -> Option<BranchSection> {
+    if all_rows(groups).any(|r| r.title == query) || branch::check_base(query).is_err() {
         return None;
     }
+    Some(typed_section("Tag or commit", query, "Use as the base"))
+}
+
+/// In New/Checkout, what was typed may be the name of a new branch. A name that a listed branch has
+/// gets no row of its own. Git says which names it does not allow.
+fn typed_branch(groups: &[BranchGroup], query: &str) -> Option<BranchSection> {
+    let listed = all_rows(groups).any(|r| r.title == query || r.name == query);
+    if listed || query.is_empty() {
+        return None;
+    }
+    Some(typed_section(
+        "New branch",
+        query,
+        "Create at the checked-out commit. Uncommitted changes stay in the files.",
+    ))
+}
+
+/// The group `header` with one row, which names what was typed and what the row does.
+fn typed_section(header: &'static str, query: &str, what: &'static str) -> BranchSection {
     let typed = SharedString::from(query.to_string());
-    Some(BranchSection {
-        headers: vec!["Tag or commit"],
+    BranchSection {
+        headers: vec![header],
         rows: vec![PickRow {
             pick: TreePick::Branch(query.to_string()),
             title: typed.clone(),
             name: typed,
-            subject: "Use as the base".into(),
+            subject: what.into(),
             when: "".into(),
             checked_out: false,
         }],
-    })
+    }
 }
 
 /// Whether the picker still lists `pick`: a branch that a fetch removed is no longer listed.
@@ -1491,7 +1541,7 @@ struct PictureSide {
 
 /// Review's actions on the remote and on branches: the bottom row's, Checkout of the Tree, the
 /// commit details and the branch list, and Delete Branch of the branch list. One runs at a time.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum RemoteAction {
     Pull,
     /// Brings the base branch up to date and rebases the branch onto it.
@@ -1542,8 +1592,15 @@ impl RemoteAction {
         }
     }
 
-    /// The text of this action's button in the bottom bar, while `running` runs. New Branch asks
-    /// for a name first, so its button ends with "…". Pull and Push count the commits they would
+    /// Whether this action's button in the bottom bar is also the one of `running`: New/Checkout
+    /// has one for New Branch and Checkout.
+    fn same_button(&self, running: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(running)
+            || matches!((self, running), (Self::NewBranch(_), Self::Checkout(_)))
+    }
+
+    /// The text of this action's button in the bottom bar, while `running` runs. New/Checkout opens
+    /// a dialog first, so its button ends with "…". Pull and Push count the commits they would
     /// move, from the branch's commits `ahead_behind` its upstream.
     fn button_label(
         &self,
@@ -1551,10 +1608,8 @@ impl RemoteAction {
         ahead_behind: Option<(u32, u32)>,
     ) -> SharedString {
         match (self, running, ahead_behind.unwrap_or_default()) {
-            (_, Some(r), _) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
-                self.running().into()
-            }
-            (Self::NewBranch(_), ..) => "New Branch…".into(),
+            (_, Some(r), _) if self.same_button(r) => r.running().into(),
+            (Self::NewBranch(_), ..) => "New/Checkout…".into(),
             (Self::Pull, _, (_, behind)) if behind > 0 => format!("Pull ↓{behind}").into(),
             (Self::Push, _, (ahead, _)) if ahead > 0 => format!("Push ↑{ahead}").into(),
             _ => self.label().into(),
@@ -1569,9 +1624,7 @@ impl RemoteAction {
         ahead_behind: Option<(u32, u32)>,
     ) -> Option<SharedString> {
         match (self, running, ahead_behind.unwrap_or_default()) {
-            (_, Some(r), _) if std::mem::discriminant(r) == std::mem::discriminant(self) => {
-                Some("…".into())
-            }
+            (_, Some(r), _) if self.same_button(r) => Some("…".into()),
             (Self::Pull, _, (_, behind)) if behind > 0 => Some(format!("↓{behind}").into()),
             (Self::Push, _, (ahead, _)) if ahead > 0 => Some(format!("↑{ahead}").into()),
             _ => None,
@@ -1657,6 +1710,9 @@ pub struct ReviewView {
     shown_branch: Option<ShownBranch>,
     /// The branches of the Tree's branch list, while the Tree is open.
     branches: Option<BranchesState>,
+    /// The worktree for which a `git fetch` runs.
+    fetching: Option<PathBuf>,
+    _fetch: Option<Task<()>>,
     /// What the Tree shows per worktree, until RAD quits; a worktree without one shows HEAD and
     /// the local branches.
     picks: HashMap<PathBuf, TreePick>,
@@ -1758,6 +1814,8 @@ impl ReviewView {
             shown_commit: None,
             shown_branch: None,
             branches: None,
+            fetching: None,
+            _fetch: None,
             picks: HashMap::new(),
             branch_list,
             branches_shown: false,
@@ -2273,14 +2331,51 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The Base Branch dialog: the branches as Branches lists them, with the cursor and the check
-    /// on the base. A click or Enter takes a branch, or the tag or commit that was typed.
+    /// Base Branch: takes a branch, or the tag or commit that was typed, as the base. The base has
+    /// the check.
     fn change_base(&mut self, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let saved = self.session.read(cx).store(cx).review_base.get(&worktree);
         let saved = saved.cloned();
+        let dialog = BranchDialog {
+            title: "Base Branch",
+            placeholder: "Search branches, or type a tag or commit",
+            typed: typed_base,
+            choice: BranchRows::base_at,
+            run: |this, worktree, base, _, cx| this.set_base(worktree, base, cx),
+        };
+        let check = move |rows: &BranchRows| rows.base_pick(saved.as_deref());
+        self.open_branch_dialog(dialog, worktree, check, window, cx);
+    }
+
+    /// New/Checkout: checks out a branch, or creates the one whose name was typed at the checked-out
+    /// commit. The checked-out branch has its HEAD pill, so no row has a check.
+    fn new_or_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(worktree) = self.shown_worktree(cx) else {
+            return;
+        };
+        let dialog = BranchDialog {
+            title: "New/Checkout",
+            placeholder: "Search branches, or type a new name",
+            typed: typed_branch,
+            choice: BranchRows::checkout_at,
+            run: Self::run_remote_in,
+        };
+        self.open_branch_dialog(dialog, worktree, |_| None, window, cx);
+    }
+
+    /// Opens `dialog` for the branches of `worktree`, which it reads in the background. `check` then
+    /// says which of them has the check and, at first, the cursor.
+    fn open_branch_dialog<T: 'static>(
+        &mut self,
+        dialog: BranchDialog<T>,
+        worktree: PathBuf,
+        check: impl FnOnce(&BranchRows) -> Option<TreePick> + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let current = self.checked_out_branch(&worktree);
         let mut rows = BranchRows::new(Vec::new(), cx.weak_entity());
-        rows.for_base = true;
+        rows.typed = Some(dialog.typed);
         rows.note = branch_note(None);
         let list = cx.new(|cx| kit_list::ListState::new(rows, window, cx).searchable(true));
         let root = worktree.clone();
@@ -2289,10 +2384,10 @@ impl ReviewView {
             window,
             move |this, list, ev: &kit_list::ListEvent, window, cx| {
                 if let kit_list::ListEvent::Confirm(ix) = ev
-                    && let Some(base) = list.read(cx).delegate().base_at(*ix)
+                    && let Some(choice) = (dialog.choice)(list.read(cx).delegate(), *ix)
                 {
                     window.close_dialog(cx);
-                    this.set_base(root.clone(), base, cx);
+                    (dialog.run)(this, root.clone(), choice, window, cx);
                 }
             },
         )
@@ -2312,23 +2407,21 @@ impl ReviewView {
                         &lists.origin,
                         current.as_deref(),
                     ));
-                    if let Some(pick) = rows.base_pick(saved.as_deref()) {
-                        rows.pick = pick.clone();
-                        place_branch_cursor(list, &pick, window, cx);
-                    }
+                    let pick = check(rows).unwrap_or_default();
+                    rows.pick = pick.clone();
+                    place_branch_cursor(list, &pick, window, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
         let field = list.clone();
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog
-                .title("Base Branch")
+        window.open_dialog(cx, move |d, _, _| {
+            d.title(dialog.title)
                 .w(px(560.))
                 .child(
                     kit_list::List::new(&list)
-                        .search_placeholder("Search branches, or type a tag or commit")
+                        .search_placeholder(dialog.placeholder)
                         // The dialog fits in RAD's smallest window.
                         .max_h(px(350.)),
                 )
@@ -2407,7 +2500,9 @@ impl ReviewView {
             }
             self.load_tree(cx);
             self.load_branches(cx);
-            self.fetch_origin(cx);
+            if after.is_some() {
+                self.fetch_origin(cx);
+            }
         }
         self.show_branches(after == Some(true), window, cx);
     }
@@ -2451,10 +2546,8 @@ impl ReviewView {
             _ => BranchesState {
                 worktree: root.clone(),
                 lists: Load::Loading,
-                fetching: false,
                 fetch_error: None,
                 _read: None,
-                _fetch: None,
             },
         };
         let r = root.clone();
@@ -2493,23 +2586,25 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// Fetches origin's branches for the Tree's picker in the background, then reads the lists
-    /// again. A failed fetch keeps the lists and says why.
+    /// Fetches origin's branches for the shown worktree in the background, also while the Tree is
+    /// closed. While it is open, its lists are read again; a failed fetch keeps them and says why.
     fn fetch_origin(&mut self, cx: &mut Context<Self>) {
-        let Some(branches) = self.branches.as_mut().filter(|b| !b.fetching) else {
+        let Some(root) = self.shown_worktree(cx) else {
             return;
         };
-        branches.fetching = true;
-        let root = branches.worktree.clone();
+        if self.fetching.as_ref() == Some(&root) {
+            return;
+        }
+        self.fetching = Some(root.clone());
         let r = root.clone();
-        branches._fetch = Some(
+        self._fetch = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let fetched = cx
                     .background_spawn(async move { push::fetch_origin(&r) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
+                    this.fetching = None;
                     if let Some(b) = this.branches.as_mut().filter(|b| b.worktree == root) {
-                        b.fetching = false;
                         b.fetch_error = fetched.err().map(|e| format!("{e:#}"));
                         this.load_branches(cx);
                     }
@@ -2527,7 +2622,9 @@ impl ReviewView {
         let current = self.branches.as_ref().map(|b| &b.worktree);
         if (open && current != shown.as_ref()) || (!open && self.branches.is_some()) {
             self.load_branches(cx);
-            self.fetch_origin(cx);
+            if open {
+                self.fetch_origin(cx);
+            }
         }
     }
 
@@ -3061,54 +3158,11 @@ impl ReviewView {
         });
     }
 
-    /// Asks for the name of a new branch, then creates it at the checked-out commit.
-    fn ask_new_branch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Branch name"));
-        let field = input.clone();
-        let weak = cx.entity().downgrade();
-        window.open_dialog(cx, move |dialog, _, _| {
-            let (input, weak) = (input.clone(), weak.clone());
-            dialog
-                .title("New Branch")
-                .child(
-                    v_flex().gap_2().child(Input::new(&input)).child(
-                        Label::new(
-                            "The branch starts at the checked-out commit. Uncommitted changes stay \
-                             in the files.",
-                        )
-                        .text_xs(),
-                    ),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            DialogClose::new()
-                                .child(Button::new("cancel").label("Cancel").outline()),
-                        )
-                        .child(
-                            DialogAction::new()
-                                .child(Button::new("ok").label("Create Branch").primary()),
-                        ),
-                )
-                .on_ok(move |_, window, cx| {
-                    let name = input.read(cx).value().trim().to_string();
-                    if name.is_empty() {
-                        return false;
-                    }
-                    let _ = weak.update(cx, |this, cx| {
-                        this.run_remote(RemoteAction::NewBranch(name), window, cx)
-                    });
-                    true
-                })
-        });
-        field.update(cx, |i, cx| i.focus(window, cx));
-    }
-
     /// Review's bottom bar, under the diff and the Tree as Browse's is under the editor and the
-    /// outline: Refresh, Pull, Update, a line and New Branch on the left; Pull Request, Force Push
-    /// and Push on the right. They act on the selected project's worktree. When `width` px is too
-    /// narrow for all labels, buttons give up their labels, Refresh first and Push last; Pull and
-    /// Push keep their counts.
+    /// outline: Pull, Update, a line and New/Checkout on the left; Pull Request, Force Push and Push
+    /// on the right. They act on the selected project's worktree. When `width` px is too narrow for
+    /// all labels, buttons give up their labels, New/Checkout first and Push last; Pull and Push
+    /// keep their counts.
     fn render_bottom_bar(
         &self,
         width: f32,
@@ -3139,7 +3193,6 @@ impl ReviewView {
         };
         // The labels in the bar's order, each with what is left of it in a narrow bar.
         let labels = [
-            (Some("Refresh".into()), None),
             label(&RemoteAction::Pull),
             label(&RemoteAction::Update),
             label(&RemoteAction::NewBranch(String::new())),
@@ -3162,7 +3215,7 @@ impl ReviewView {
         let buttons = labels.iter().filter(|l| l.0.is_some()).count();
         let gap = 0.25 * f32::from(cx.theme().font_size);
         let room = width - gap * (buttons + 5) as f32 - 1.;
-        let shown = fit_labels(room, &widths, &[0, 3, 2, 4, 5, 1, 6]);
+        let shown = fit_labels(room, &widths, &[2, 1, 3, 4, 0, 5]);
         let text = |i: usize| {
             if shown[i] {
                 labels[i].0.clone()
@@ -3178,21 +3231,10 @@ impl ReviewView {
                 .disabled(off)
         };
         ui::bottom_bar(cx)
-            // Not off while a Git command runs: it also reloads the changes and the Tree.
-            .child(
-                ui::bar_button("review-refresh")
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .when_some(text(0), |b, l| b.label(l))
-                    .tooltip("Reload the changes and the Tree, and fetch from origin (⌘R)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.refresh_all(cx);
-                        this.fetch_origin(cx);
-                    })),
-            )
             .child(
                 button(
                     "review-pull",
-                    1,
+                    0,
                     IconName::ArrowDownToLine,
                     "Rebase this branch onto its upstream's new commits (git pull --rebase)",
                 )
@@ -3203,7 +3245,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-update",
-                    2,
+                    1,
                     IconName::GitPullRequestArrow,
                     "Update the base branch from its remote, then rebase this branch onto it \
                      (git fetch, git rebase)",
@@ -3215,19 +3257,19 @@ impl ReviewView {
             .child(ui::bar_divider(cx))
             .child(
                 button(
-                    "review-new-branch",
-                    3,
+                    "review-new-checkout",
+                    2,
                     IconName::GitBranchPlus,
-                    "Create a branch at the checked-out commit and switch to it (git switch -c)",
+                    "Check out a branch, or create one at the checked-out commit (git switch)",
                 )
-                .on_click(cx.listener(|this, _, window, cx| this.ask_new_branch(window, cx))),
+                .on_click(cx.listener(|this, _, window, cx| this.new_or_checkout(window, cx))),
             )
             .child(div().flex_1())
             .when_some(pull_request, |bar, url| {
                 bar.child(
                     ui::bar_button("review-pull-request")
                         .icon(Icon::new(IconName::GitPullRequest))
-                        .when_some(text(4), |b, l| b.label(l))
+                        .when_some(text(3), |b, l| b.label(l))
                         .tooltip("Open GitHub's page that creates a pull request for this branch")
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
@@ -3235,7 +3277,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-force-push",
-                    5,
+                    4,
                     IconName::ArrowBigUpDash,
                     "Replace the remote branch with this one (--force-with-lease)",
                 )
@@ -3244,7 +3286,7 @@ impl ReviewView {
             .child(
                 button(
                     "review-push",
-                    6,
+                    5,
                     IconName::ArrowUpFromLine,
                     "Push the branch to its upstream, or to origin",
                 )
@@ -3587,8 +3629,8 @@ impl ReviewView {
         commit::can_commit(self.writing.is_some(), some_checked, blank)
     }
 
-    /// Pull, Update, Push, Force Push and New Branch can start: a worktree shows and none of them
-    /// runs.
+    /// Pull, Update, Push, Force Push and New/Checkout can start: a worktree shows and no
+    /// [`RemoteAction`] runs.
     fn remote_ready(&self, cx: &App) -> bool {
         self.remote_action.is_none() && self.shown_worktree(cx).is_some()
     }
@@ -3606,13 +3648,14 @@ impl ReviewView {
         Some(push::pull_request_url(w.github.as_deref()?, name))
     }
 
-    /// The message box under the list: the last-message button and Generate above it, Commit under
-    /// it. Only in Uncommitted mode, for the shown worktree once its status is read.
+    /// The message box under the list, with the last-message button and Generate above it, and the
+    /// Commit button of the bar under it. Only in Uncommitted mode, for the shown worktree once its
+    /// status is read.
     fn render_commit_box(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Option<(AnyElement, Button)> {
         if self.session.read(cx).ui(cx).review_mode == ReviewMode::BranchCommits
             || self.shows_snapshot()
         {
@@ -3656,7 +3699,12 @@ impl ReviewView {
         let generating_here = self.generating.as_ref() == Some(&root);
         // Off with Commit: nothing is checked, or a write runs.
         let message_off = busy || !some_checked;
-        Some(
+        let commit = ui::bar_button("commit")
+            .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
+            .label(if committing { COMMITTING } else { "Commit" })
+            .disabled(!commit::can_commit(busy, some_checked, blank))
+            .on_click(cx.listener(|this, _, window, cx| this.commit_checked(window, cx)));
+        let message_box =
             v_flex()
                 .gap_2()
                 .p_2()
@@ -3692,19 +3740,38 @@ impl ReviewView {
                         ),
                 )
                 .child(Textarea::new(&message).disabled(message_off))
-                .child(
-                    h_flex().justify_end().child(
-                        ui::bar_button("commit")
-                            .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
-                            .label(if committing { COMMITTING } else { "Commit" })
-                            .disabled(!commit::can_commit(busy, some_checked, blank))
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.commit_checked(window, cx)),
-                            ),
-                    ),
-                )
-                .into_any_element(),
-        )
+                .into_any_element();
+        Some((message_box, commit))
+    }
+
+    /// The bar under the list: Refresh on the left and `commit` on the right. When `width` px is too
+    /// narrow for both labels, Refresh shows only its icon.
+    fn render_list_bar(
+        &self,
+        width: f32,
+        commit: Option<Button>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let full = |label| small_button_width(Some(label), window, cx);
+        // Room for "Committing…", so a commit does not change Refresh.
+        let used = full("Refresh") + commit.as_ref().map_or(0., |_| full(COMMITTING));
+        // The bar's px_1 on each side, and gap_1 on each side of the spacer.
+        let room = width - f32::from(cx.theme().font_size);
+        ui::bottom_bar(cx)
+            // Not off while a Git command runs: it also reloads the changes and the Tree.
+            .child(
+                ui::bar_button("review-refresh")
+                    .icon(Icon::new(IconName::RefreshCw))
+                    .when(used <= room, |b| b.label("Refresh"))
+                    .tooltip("Reload the changes and the Tree, and fetch from origin (⌘R)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_all(cx);
+                        this.fetch_origin(cx);
+                    })),
+            )
+            .child(div().flex_1())
+            .children(commit)
     }
 
     /// Puts the whole message of the last commit in the message box. It replaces the text and
@@ -4658,7 +4725,7 @@ impl ReviewView {
     fn render_tree_line(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let status = self.branches.as_ref().and_then(|b| {
-            if b.fetching {
+            if self.fetching.as_ref() == Some(&b.worktree) {
                 let fetching = Label::new("Fetching…")
                     .text_xs()
                     .text_color(theme.muted_foreground)
@@ -5106,7 +5173,7 @@ impl Render for ReviewView {
             free_picture(&PictureSource::Bytes(picture), window, cx);
         }
         self.drawn_pictures = shown;
-        let commit_box = self.render_commit_box(window, cx);
+        let (message_box, commit) = self.render_commit_box(window, cx).unzip();
         let (mode, list_width, tree_open, tree_width, available) = {
             let ui = self.session.read(cx).ui(cx);
             (
@@ -5299,7 +5366,8 @@ impl Render for ReviewView {
                             .children(self.render_commit_details(cx))
                             .children(self.render_branch_block(cx))
                             .child(div().flex_1().min_h_0().child(self.render_list(cx)))
-                            .children(commit_box),
+                            .children(message_box)
+                            .child(self.render_list_bar(list_fit.width, commit, window, cx)),
                     ),
             )
             // The Tree ends above the bottom bar, so opening it does not narrow the bar.
@@ -5375,9 +5443,9 @@ impl Render for ReviewView {
                 .on_action(cx.listener(|this, _: &ForcePushBranch, window, cx| {
                     this.confirm_force_push(window, cx)
                 }))
-                .on_action(
-                    cx.listener(|this, _: &NewBranch, window, cx| this.ask_new_branch(window, cx)),
-                )
+                .on_action(cx.listener(|this, _: &NewOrCheckout, window, cx| {
+                    this.new_or_checkout(window, cx)
+                }))
             })
             .when_some(pull_request, |d, url| {
                 d.on_action(move |_: &CreatePullRequest, _, cx| cx.open_url(&url))
@@ -5440,11 +5508,16 @@ mod tests {
     fn a_bottom_bar_button_says_when_its_kind_of_action_runs() {
         let new_branch = RemoteAction::NewBranch(String::new());
         let creating = RemoteAction::NewBranch("feature/y".into());
-        assert_eq!(new_branch.button_label(None, None), "New Branch…");
+        let checkout = RemoteAction::Checkout(CheckoutTarget::Branch("dev".into()));
+        assert_eq!(new_branch.button_label(None, None), "New/Checkout…");
         assert_eq!(new_branch.button_label(Some(&creating), None), "Creating…");
         assert_eq!(
+            new_branch.button_label(Some(&checkout), None),
+            "Checking out…"
+        );
+        assert_eq!(
             new_branch.button_label(Some(&RemoteAction::Push), None),
-            "New Branch…"
+            "New/Checkout…"
         );
         let push = RemoteAction::Push;
         assert_eq!(
@@ -5620,6 +5693,12 @@ mod tests {
             push.short_label(Some(&push), Some((2, 1))).as_deref(),
             Some("…")
         );
+        let new_branch = RemoteAction::NewBranch(String::new());
+        let checkout = RemoteAction::Checkout(CheckoutTarget::Branch("dev".into()));
+        assert_eq!(
+            new_branch.short_label(Some(&checkout), None).as_deref(),
+            Some("…")
+        );
     }
 
     #[test]
@@ -5761,30 +5840,90 @@ mod tests {
         assert_eq!(rows.position(&TreePick::origin("pr-1")), Some(second));
     }
 
-    /// The rows of the Base Branch dialog, or of Branches, after `query` is typed.
-    fn typed_lines(for_base: bool, query: &str) -> Vec<String> {
-        let groups = picker_groups(&[tip("main"), tip("v1-fix")], &[tip("main")], None);
+    /// The rows of a dialog, or of Branches without `typed`, after `query` is typed.
+    fn typed_rows(typed: Option<TypedRow>, query: &str) -> BranchRows {
+        let local = [tip("main"), tip("v1-fix")];
+        let groups = picker_groups(&local, &[tip("main"), tip("pr-1")], None);
         let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
-        rows.for_base = for_base;
+        rows.typed = typed;
         rows.query = query.into();
         rows.sync_shown();
-        section_lines(&rows.shown)
+        rows
+    }
+
+    fn typed_lines(typed: Option<TypedRow>, query: &str) -> Vec<String> {
+        section_lines(&typed_rows(typed, query).shown)
     }
 
     #[test]
     fn the_base_dialog_has_a_row_for_a_typed_tag_or_commit() {
+        let base: Option<TypedRow> = Some(typed_base);
         assert_eq!(
-            typed_lines(true, "v1"),
+            typed_lines(base, "v1"),
             ["[Local]", "v1-fix", "[Tag or commit]", "v1"]
         );
-        assert_eq!(typed_lines(false, "v1"), ["[Local]", "v1-fix"]);
+        assert_eq!(typed_lines(None, "v1"), ["[Local]", "v1-fix"]);
         // The name of a listed branch, no text, and text that cannot be a base get no row.
         assert_eq!(
-            typed_lines(true, "main"),
+            typed_lines(base, "main"),
             ["[Local]", "main", "[Origin]", "origin/main"]
         );
-        assert_eq!(typed_lines(true, ""), typed_lines(false, ""));
-        assert!(typed_lines(true, "--all").is_empty());
+        assert_eq!(typed_lines(base, ""), typed_lines(None, ""));
+        assert!(typed_lines(base, "--all").is_empty());
+    }
+
+    #[test]
+    fn the_new_checkout_dialog_has_a_row_for_the_name_of_a_new_branch() {
+        let branch: Option<TypedRow> = Some(typed_branch);
+        assert_eq!(
+            typed_lines(branch, "v1"),
+            ["[Local]", "v1-fix", "[New branch]", "v1"]
+        );
+        // A branch that exists, also only on origin, and no text get no row.
+        assert_eq!(typed_lines(branch, "v1-fix"), ["[Local]", "v1-fix"]);
+        assert_eq!(typed_lines(branch, "pr-1"), ["[Origin]", "origin/pr-1"]);
+        assert_eq!(
+            typed_lines(branch, "origin/pr-1"),
+            ["[Origin]", "origin/pr-1"]
+        );
+        assert_eq!(typed_lines(branch, ""), typed_lines(None, ""));
+        // Git refuses this name and says why.
+        assert_eq!(
+            typed_lines(branch, "two words"),
+            ["[New branch]", "two words"]
+        );
+    }
+
+    #[test]
+    fn a_row_of_the_new_checkout_dialog_checks_out_its_branch_or_creates_the_typed_one() {
+        let action = |query, section: usize, row: usize| {
+            let ix = IndexPath::default().section(section).row(row);
+            typed_rows(Some(typed_branch), query).checkout_at(ix)
+        };
+        let checkout = |name: &str| {
+            let target = CheckoutTarget::Branch(name.into());
+            Some(RemoteAction::Checkout(target))
+        };
+        assert_eq!(action("", 0, 1), checkout("v1-fix"));
+        assert_eq!(action("", 1, 1), checkout("pr-1"));
+        assert_eq!(action("v1", 0, 0), checkout("v1-fix"));
+        assert_eq!(
+            action("v1", 1, 0),
+            Some(RemoteAction::NewBranch("v1".into()))
+        );
+        assert_eq!(action("v1", 2, 0), None);
+    }
+
+    #[test]
+    fn the_cursor_starts_on_the_first_match_of_what_was_typed_or_on_the_pick() {
+        let cursor = |query, pick| typed_rows(None, query).cursor(&pick);
+        let second = IndexPath::default().section(1);
+        assert_eq!(cursor("", TreePick::origin("main")), Some(second));
+        assert_eq!(cursor("", TreePick::HeadAndLocal), None);
+        assert_eq!(
+            cursor("v1", TreePick::origin("main")),
+            Some(IndexPath::default())
+        );
     }
 
     #[test]
@@ -5813,7 +5952,7 @@ mod tests {
     fn a_row_of_the_base_dialog_gives_its_name_or_goes_back_to_the_default() {
         let groups = picker_groups(&[tip("main"), tip("dev")], &[tip("main")], None);
         let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
-        rows.for_base = true;
+        rows.typed = Some(typed_base);
         let at = |section: usize, row: usize| IndexPath::default().section(section).row(row);
         assert_eq!(rows.base_at(at(0, 0)).as_deref(), Some(""));
         assert_eq!(rows.base_at(at(0, 1)).as_deref(), Some("dev"));
