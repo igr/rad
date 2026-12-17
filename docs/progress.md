@@ -1850,9 +1850,21 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The line is the kit's `resize_handle`, so it looks and acts as the dividers of Browse and Review. It lies over the edges of both terminals; GPUI draws over the native views and gets the mouse first.
 - `Split::share` keeps the first half's part of the tab, 0.5 at first. The halves take it as their flex basis, so they follow the window's size in proportion. It stays with the split in other tabs and views and after Start Again, and goes when a half closes. RAD does not save it, as it does not save the sessions.
 - The kit's resizable group, which the side panels use, was the other way. Its state is an entity with sizes in pixels: the unit tests of `Split` have no app to make one in, and it needs a second frame to fit a new window size.
+- A double-click on the line makes the halves equal again (`set_share`), as the kit suggests for its handle. Manual check #272 passed.
 - A terminal takes its new size once its native view has it, one frame after the layout (`fills`). So in a fast drag the text reflows when the pointer slows down or stops, as when the window is resized.
 - Each half keeps at least 160 × 100 px (`HALF_MIN`). In a narrower half, Start Again would reach over the other half's line.
 - Test: `the_line_between_the_halves_stops_before_a_half_gets_too_small` failed first; `start_again_keeps_the_half_in_its_place_and_gives_it_the_focus` now also checks the share. The layout engine that GPUI uses (`taffy`) gave the right sizes for both directions at two window sizes, in a small program outside RAD. Manual check #270 passed, except the pointer's shape over the line, which the run could not show.
+
+## The dot of a Claude tab shows when Claude stops (2026-12-17)
+
+- The owner wants to know when an agent is finished. The full idea, a notification, stays parked. This is a small part of it: the tab's dot changes its color when Claude stops working.
+- RAD already gets Claude's titles. The symbol in the title moves while Claude works and is `✳` while Claude rests or waits for the user. `claude_title` now gives both the sign for work and the name, and `SessionState` has two more states, `Working` and `Waiting`.
+- Claude's documentation does not name the symbols; public bug reports for Claude Code do. The moving ones are `◐` and `◑` since 2.1.228 and were Braille characters before. So each symbol except `✳` is a sign for work, and a new animation changes nothing in RAD.
+- The title does not tell "finished" from "needs you", so the dot has one color for both. It is the theme's `warning`, as red is the theme's `danger`.
+- A session waits only after Claude worked. A new session stays green until the first answer. The user can turn off the sign for work in Claude (`/plugin`); the dot then stays green, as before.
+- In the bug reports, the symbol of one older version also moved while Claude asked for a permission, and Claude rests when only its background commands run. With the owner's Claude the dot also changes when Claude asks for a permission.
+- Claude can also report working, waiting and done in a protocol of its own (OSC 7501). RAD's Ghostty fork does not answer it, so that way is not small.
+- Test: `a_session_waits_once_claude_stops_working` failed first. Manual check #271 passed, its last step with the real Claude.
 
 ## Next
 

@@ -39,10 +39,28 @@ pub use super::ghostty::Terminal;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TerminalSessionId(pub u64);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SessionState {
     Running,
+    /// Claude works, as its title shows.
+    Working,
+    /// Claude stopped working: it is finished or needs the user.
+    Waiting,
     Exited,
+}
+
+impl SessionState {
+    /// The state after a new terminal title. `works`: whether Claude works, when the title is
+    /// Claude's. A session waits only after Claude worked, so it does not wait when the user turned
+    /// off the sign for work in Claude's titles.
+    fn titled(self, works: Option<bool>) -> Self {
+        match (self, works) {
+            (Self::Exited, _) => Self::Exited,
+            (_, None) | (Self::Running, Some(false)) => Self::Running,
+            (_, Some(true)) => Self::Working,
+            (_, Some(false)) => Self::Waiting,
+        }
+    }
 }
 
 pub struct TerminalSession {
@@ -64,7 +82,7 @@ pub struct TerminalSession {
 
 impl TerminalSession {
     pub fn is_running(&self) -> bool {
-        self.state == SessionState::Running
+        self.state != SessionState::Exited
     }
 }
 
@@ -174,7 +192,7 @@ struct Split {
     /// The second half has the focus, or had it last.
     second_focused: bool,
     /// The part of the tab's width or height that the first half has: 0.5 until a drag of the line
-    /// between the halves changes it.
+    /// between the halves changes it, and again after a double-click on the line.
     share: f32,
 }
 
@@ -508,7 +526,7 @@ impl TerminalPanel {
     fn poll_liveness(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
         for s in &mut self.sessions {
-            if s.state == SessionState::Running && !s.terminal.read(cx).is_alive() {
+            if s.is_running() && !s.terminal.read(cx).is_alive() {
                 s.state = SessionState::Exited;
                 changed = true;
             }
@@ -787,6 +805,14 @@ impl TerminalPanel {
         }
     }
 
+    /// Moves the line between the halves of the split tab whose first half is `first`.
+    fn set_share(&mut self, first: TerminalSessionId, share: f32, cx: &mut Context<Self>) {
+        if let Some(split) = self.splits.iter_mut().find(|s| s.first == first) {
+            split.share = share;
+            cx.notify();
+        }
+    }
+
     /// ⌘[ ⌘], Terminal → Switch Half: the other half of the shown tab gets the focus.
     fn switch_half(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(first) = self.shown_session(cx).map(|s| s.id) else {
@@ -989,16 +1015,22 @@ impl TerminalPanel {
 
     /// The program in session `id` set the terminal title `title`.
     fn title_changed(&mut self, id: TerminalSessionId, title: &str, cx: &mut Context<Self>) {
-        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && !s.renamed) else {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return;
         };
-        // Claude's symbol changes about each second while it works: only a new name draws again.
-        if let Some(name) = name_from_title(s.command.as_ref(), title)
-            && name != s.title
-        {
-            s.title = name;
-            cx.notify();
+        let (works, name) = claude_title(s.command.as_ref(), title).unzip();
+        let state = s.state.titled(works);
+        let name = name.filter(|name| !s.renamed && *name != s.title);
+        // Claude's symbol changes about each second while it works: only a new state or name draws
+        // again.
+        if state == s.state && name.is_none() {
+            return;
         }
+        s.state = state;
+        if let Some(name) = name {
+            s.title = name;
+        }
+        cx.notify();
     }
 
     /// Gives session `id` a new name. It lasts while RAD runs, also after Start Again.
@@ -1345,7 +1377,7 @@ impl TerminalPanel {
                                 .flex_none()
                                 .size(px(7.))
                                 .rounded_full()
-                                .bg(state_color(&s.state, cx)),
+                                .bg(state_color(s.state, cx)),
                         )
                         .child(ui::close_button(("close-terminal-tab", id.0)).on_click(
                             cx.listener(move |this, _, window, cx| {
@@ -1621,7 +1653,12 @@ impl TerminalPanel {
             SplitDirection::Down => Axis::Vertical,
         };
         let line = resize_handle("split-line", axis)
-            .on_drag(SplitLine, |_, _, _, cx| cx.new(|_| EmptyView));
+            .on_drag(SplitLine, |_, _, _, cx| cx.new(|_| EmptyView))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.click_count() == 2 {
+                    this.set_share(split.first, 0.5, cx);
+                }
+            }));
         // Not `h_flex`, which would center the halves instead of giving them the full height.
         div()
             .flex()
@@ -1631,10 +1668,8 @@ impl TerminalPanel {
                 cx.listener(move |this, drag: &DragMoveEvent<SplitLine>, _, cx| {
                     let at = (drag.event.position - drag.bounds.origin).along(axis);
                     let length = drag.bounds.size.along(axis);
-                    if let Some(split) = this.splits.iter_mut().find(|s| s.first == split.first) {
-                        split.share = share_at(at, length, HALF_MIN.along(axis));
-                        cx.notify();
-                    }
+                    let share = share_at(at, length, HALF_MIN.along(axis));
+                    this.set_share(split.first, share, cx);
                 }),
             )
             .child(half(first, split.share))
@@ -1661,23 +1696,27 @@ fn command_line(command: Option<&ShellCommand>, shell: &Path) -> String {
     }
 }
 
-/// The name that the terminal title `title` gives to a session of `command`. Only Claude's titles
-/// give one: a status symbol, a space and the name of Claude's session. A shell's titles, before
-/// and after Claude runs, have no symbol. Without a name Claude writes its own name: the session
-/// then has the command's name.
-fn name_from_title(command: Option<&ShellCommand>, title: &str) -> Option<String> {
+/// What the terminal title `title` says of a session of `command`: whether Claude works, and the
+/// name of the session. Only Claude's titles say it: a status symbol, a space and the name of
+/// Claude's session. A shell's titles, before and after Claude runs, have no symbol. Without a name
+/// Claude writes its own name: the session then has the command's name.
+fn claude_title(command: Option<&ShellCommand>, title: &str) -> Option<(bool, String)> {
     let command = command.filter(|c| c.icon.as_deref() == Some(Agent::Claude.program()))?;
     let (symbol, name) = title.split_once(' ')?;
     let mut symbol = symbol.chars();
-    let is_symbol = |c: char| !c.is_ascii() && !c.is_alphanumeric();
-    if !symbol.next().is_some_and(is_symbol) || symbol.next().is_some() {
+    let is_symbol = |c: &char| !c.is_ascii() && !c.is_alphanumeric();
+    // While Claude works, the symbol moves (◐ ◑). Claude's versions use different ones for that, so
+    // each symbol except the one for rest is a sign for work.
+    let works = symbol.next().filter(is_symbol)? != '✳';
+    if symbol.next().is_some() {
         return None;
     }
-    match name.trim() {
-        "" => None,
-        "Claude Code" => Some(command.name.clone()),
-        name => Some(name.into()),
-    }
+    let name = match name.trim() {
+        "" => return None,
+        "Claude Code" => command.name.clone(),
+        name => name.into(),
+    };
+    Some((works, name))
 }
 
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
@@ -1693,10 +1732,13 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
 }
 
 /// The color of a session's state, in the session's tab: while it runs, the green of the
-/// Projects bar's open mark; once it exited, red.
-fn state_color(state: &SessionState, cx: &App) -> Hsla {
+/// Projects bar's open mark; while Claude waits for the user, orange; once it exited, red.
+fn state_color(state: SessionState, cx: &App) -> Hsla {
     match state {
-        SessionState::Running => crate::config::colors(cx).projects_open_mark,
+        SessionState::Running | SessionState::Working => {
+            crate::config::colors(cx).projects_open_mark
+        }
+        SessionState::Waiting => cx.theme().warning,
         SessionState::Exited => cx.theme().danger,
     }
 }
@@ -1857,10 +1899,10 @@ mod tests {
     use gpui_kit::px;
 
     use super::{
-        ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
-        drop_target, half_focused, is_second, move_target, moved_sessions, name_from_title,
-        neighbor_tab, not_found_note, rename_target, row, share_at, split_closed, split_restarted,
-        split_target, tab_session, terminate_question,
+        ProjectTabs, SessionState, Split, SplitDirection, Tab, TerminalSessionId, claude_title,
+        clicked_path, command_line, drop_target, half_focused, is_second, move_target,
+        moved_sessions, neighbor_tab, not_found_note, rename_target, row, share_at, split_closed,
+        split_restarted, split_target, tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
@@ -2226,16 +2268,20 @@ mod tests {
         assert_eq!(split_target(Tab::New, &[]), None);
     }
 
+    fn agent_command(name: &str, program: &str) -> ShellCommand {
+        ShellCommand {
+            name: name.into(),
+            command: program.into(),
+            icon: Some(program.into()),
+        }
+    }
+
     #[test]
     fn claudes_title_names_its_session() {
-        let claude = ShellCommand {
-            name: "Claude".into(),
-            command: "claude".into(),
-            icon: Some("claude".into()),
-        };
-        let name = |title: &str| name_from_title(Some(&claude), title);
+        let claude = agent_command("Claude", "claude");
+        let name = |title: &str| claude_title(Some(&claude), title).map(|(_, name)| name);
         assert_eq!(name("✳ Fix the login").as_deref(), Some("Fix the login"));
-        assert_eq!(name("⠂ Fix the login").as_deref(), Some("Fix the login"));
+        assert_eq!(name("◐ Fix the login").as_deref(), Some("Fix the login"));
         // A session without a name yet, also after /clear.
         assert_eq!(name("✳ Claude Code").as_deref(), Some("Claude"));
         // The shell's titles, before Claude starts and after it ends.
@@ -2248,13 +2294,31 @@ mod tests {
 
     #[test]
     fn only_claudes_sessions_take_the_title() {
-        let codex = ShellCommand {
-            name: "Codex".into(),
-            command: "codex".into(),
-            icon: Some("codex".into()),
+        let codex = agent_command("Codex", "codex");
+        assert_eq!(claude_title(Some(&codex), "✳ Fix the login"), None);
+        assert_eq!(claude_title(None, "✳ Fix the login"), None);
+    }
+
+    #[test]
+    fn a_session_waits_once_claude_stops_working() {
+        use SessionState::{Exited, Running, Waiting, Working};
+        let claude = agent_command("Claude", "claude");
+        let after = |state: SessionState, title: &str| {
+            state.titled(claude_title(Some(&claude), title).map(|(works, _)| works))
         };
-        assert_eq!(name_from_title(Some(&codex), "✳ Fix the login"), None);
-        assert_eq!(name_from_title(None, "✳ Fix the login"), None);
+        assert_eq!(after(Running, "◐ Fix the login"), Working);
+        assert_eq!(after(Working, "◑ Fix the login"), Working);
+        assert_eq!(after(Working, "✳ Fix the login"), Waiting);
+        assert_eq!(after(Waiting, "✳ Fix the logout"), Waiting);
+        // The symbols of older versions.
+        assert_eq!(after(Waiting, "⠂ Fix the logout"), Working);
+        // Before the first prompt. Also when the user turned off the sign for work in Claude.
+        assert_eq!(after(Running, "✳ Claude Code"), Running);
+        // Claude ended, and the shell runs.
+        assert_eq!(after(Waiting, "~/prj/rad"), Running);
+        assert_eq!(after(Working, "~/prj/rad"), Running);
+        // The last title of a session that ended.
+        assert_eq!(after(Exited, "✳ Fix the login"), Exited);
     }
 
     #[test]
