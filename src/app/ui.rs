@@ -90,6 +90,7 @@ pub fn drag_preview(text: impl Into<SharedString>, cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().popover)
+        .text_color(cx.theme().popover_foreground)
         .text_sm()
         .child(text.into())
 }

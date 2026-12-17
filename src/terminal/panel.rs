@@ -48,6 +48,8 @@ pub struct TerminalSession {
     pub id: TerminalSessionId,
     pub project_id: ProjectId,
     pub title: String,
+    /// The user named the session: the program's titles no longer change its name.
+    renamed: bool,
     pub cwd: PathBuf,
     /// `None`: the built-in Terminal (the login shell).
     pub command: Option<ShellCommand>,
@@ -55,7 +57,7 @@ pub struct TerminalSession {
     pub command_line: String,
     pub terminal: Entity<Terminal>,
     pub state: SessionState,
-    /// The terminal's Command-clicks on paths, and its focus.
+    /// The terminal's Command-clicks on paths, its focus and its title.
     _events: Subscription,
 }
 
@@ -259,6 +261,9 @@ fn terminate_question(running: &[&str]) -> String {
     let names: Vec<String> = running.iter().map(|name| format!("“{name}”")).collect();
     format!("Terminate {}?", names.join(" and "))
 }
+
+/// The widest name on a session's tab, in points. A longer one ends with "…".
+const TAB_NAME_WIDTH: f32 = 200.;
 
 /// The Ghostty settings for a gap of 8 points around a terminal's text, in the terminal's
 /// background color. Ghostty's own gap is 2.
@@ -864,6 +869,7 @@ impl TerminalPanel {
                     half_focused(&mut this.splits, id);
                     cx.notify();
                 }
+                TerminalEvent::Title(title) => this.title_changed(id, title, cx),
             }
         });
         self.next_id += 1;
@@ -871,6 +877,7 @@ impl TerminalPanel {
             id,
             project_id,
             title,
+            renamed: false,
             cwd,
             command,
             command_line: line,
@@ -909,8 +916,8 @@ impl TerminalPanel {
         }
     }
 
-    /// Starts an exited session again with the same command and name, in its tab's place. When
-    /// the start fails, the ended session stays.
+    /// Starts an exited session again with the same command, in its tab's place. When the start
+    /// fails, the ended session stays.
     pub fn restart(&mut self, id: TerminalSessionId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.sessions.iter().position(|s| s.id == id) else {
             return;
@@ -921,7 +928,11 @@ impl TerminalPanel {
             Ok(mut session) => {
                 let new_id = session.id;
                 // A renamed session keeps its name.
-                session.title = std::mem::take(&mut self.sessions[ix].title);
+                let ended = &mut self.sessions[ix];
+                if ended.renamed {
+                    session.title = std::mem::take(&mut ended.title);
+                    session.renamed = true;
+                }
                 // The ended session drops here.
                 self.sessions[ix] = session;
                 split_restarted(&mut self.splits, id, new_id);
@@ -958,10 +969,25 @@ impl TerminalPanel {
         cx.notify();
     }
 
+    /// The program in session `id` set the terminal title `title`.
+    fn title_changed(&mut self, id: TerminalSessionId, title: &str, cx: &mut Context<Self>) {
+        let Some(s) = self.sessions.iter_mut().find(|s| s.id == id && !s.renamed) else {
+            return;
+        };
+        // Claude's symbol changes about each second while it works: only a new name draws again.
+        if let Some(name) = name_from_title(s.command.as_ref(), title)
+            && name != s.title
+        {
+            s.title = name;
+            cx.notify();
+        }
+    }
+
     /// Gives session `id` a new name. It lasts while RAD runs, also after Start Again.
     pub fn rename(&mut self, id: TerminalSessionId, name: String, cx: &mut Context<Self>) {
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
             s.title = name;
+            s.renamed = true;
             cx.notify();
         }
     }
@@ -1256,7 +1282,6 @@ impl TerminalPanel {
             .track_scroll(&self.tab_scroll);
         for (ix, &tab) in row.iter().enumerate() {
             let active = tab == shown;
-            let label = |text: String| ui::tab_label(text, active, cx);
             let element = match tab {
                 Tab::Session(id) => {
                     // A split tab shows, and renames, the half that has the focus.
@@ -1264,12 +1289,11 @@ impl TerminalPanel {
                     let Some(s) = self.sessions.iter().find(|s| s.id == half) else {
                         continue;
                     };
-                    let text = format!("{} #{}", s.title, half.0);
                     let dragged = DraggedSession {
                         project,
                         id,
                         ix,
-                        title: text.clone().into(),
+                        title: format!("{} #{}", s.title, half.0).into(),
                     };
                     ui::tab(("terminal-tab", id.0), active, cx)
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -1291,7 +1315,13 @@ impl TerminalPanel {
                             menu.menu("Rename", Box::new(RenameSession { id: half }))
                         })
                         .child(command_icon(s.command.as_ref(), dark))
-                        .child(label(text))
+                        // Claude's session names can be long. The number is never cut.
+                        .child(
+                            ui::tab_label(s.title.clone(), active, cx)
+                                .max_w(px(TAB_NAME_WIDTH))
+                                .truncate(),
+                        )
+                        .child(ui::tab_label(format!("#{}", half.0), active, cx))
                         .child(
                             div()
                                 .flex_none()
@@ -1327,7 +1357,7 @@ impl TerminalPanel {
                         this.drop_session(project, d, None, window, cx)
                     }))
                     .child(Icon::new(IconName::Plus).xsmall())
-                    .child(label("New Session".into()))
+                    .child(ui::tab_label("New Session", active, cx))
                     // The lone New Session tab of a project without sessions does not close.
                     .when(has_sessions, |d| {
                         d.child(ui::close_button("close-new-tab").on_click(cx.listener(
@@ -1602,6 +1632,25 @@ fn command_line(command: Option<&ShellCommand>, shell: &Path) -> String {
     }
 }
 
+/// The name that the terminal title `title` gives to a session of `command`. Only Claude's titles
+/// give one: a status symbol, a space and the name of Claude's session. A shell's titles, before
+/// and after Claude runs, have no symbol. Without a name Claude writes its own name: the session
+/// then has the command's name.
+fn name_from_title(command: Option<&ShellCommand>, title: &str) -> Option<String> {
+    let command = command.filter(|c| c.icon.as_deref() == Some(Agent::Claude.program()))?;
+    let (symbol, name) = title.split_once(' ')?;
+    let mut symbol = symbol.chars();
+    let is_symbol = |c: char| !c.is_ascii() && !c.is_alphanumeric();
+    if !symbol.next().is_some_and(is_symbol) || symbol.next().is_some() {
+        return None;
+    }
+    match name.trim() {
+        "" => None,
+        "Claude Code" => Some(command.name.clone()),
+        name => Some(name.into()),
+    }
+}
+
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
 /// `dark`: the theme is dark.
 fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
@@ -1778,9 +1827,9 @@ mod tests {
 
     use super::{
         ProjectTabs, Split, SplitDirection, Tab, TerminalSessionId, clicked_path, command_line,
-        drop_target, half_focused, is_second, move_target, moved_sessions, neighbor_tab,
-        not_found_note, rename_target, row, split_closed, split_restarted, split_target,
-        tab_session, terminate_question,
+        drop_target, half_focused, is_second, move_target, moved_sessions, name_from_title,
+        neighbor_tab, not_found_note, rename_target, row, split_closed, split_restarted,
+        split_target, tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
@@ -2143,6 +2192,37 @@ mod tests {
         assert_eq!(split_target(Tab::Session(s(3)), &[split()]), Some(s(3)));
         assert_eq!(split_target(Tab::Session(s(1)), &[split()]), None);
         assert_eq!(split_target(Tab::New, &[]), None);
+    }
+
+    #[test]
+    fn claudes_title_names_its_session() {
+        let claude = ShellCommand {
+            name: "Claude".into(),
+            command: "claude".into(),
+            icon: Some("claude".into()),
+        };
+        let name = |title: &str| name_from_title(Some(&claude), title);
+        assert_eq!(name("✳ Fix the login").as_deref(), Some("Fix the login"));
+        assert_eq!(name("⠂ Fix the login").as_deref(), Some("Fix the login"));
+        // A session without a name yet, also after /clear.
+        assert_eq!(name("✳ Claude Code").as_deref(), Some("Claude"));
+        // The shell's titles, before Claude starts and after it ends.
+        assert_eq!(name("claude ~/prj/rad"), None);
+        assert_eq!(name("~/prj/rad"), None);
+        assert_eq!(name("/Users/me/prj/rad"), None);
+        assert_eq!(name("✳ "), None);
+        assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn only_claudes_sessions_take_the_title() {
+        let codex = ShellCommand {
+            name: "Codex".into(),
+            command: "codex".into(),
+            icon: Some("codex".into()),
+        };
+        assert_eq!(name_from_title(Some(&codex), "✳ Fix the login"), None);
+        assert_eq!(name_from_title(None, "✳ Fix the login"), None);
     }
 
     #[test]

@@ -43,12 +43,13 @@ RAD's changes to gpui-libghostty are in the owner's fork, `github.com/igr/gpui-l
 | Branch | Upstream tag | Top commit | Pinned by |
 | --- | --- | --- | --- |
 | `rad-open-url` | `gpui-libghostty-v0.4.1-rc.1` | `12df025` (`53ba76d` before it) | v5 to v16 (`53ba76d`), v17 to v20 (`12df025`) |
-| `rad/0.4.1` | `gpui-libghostty-v0.4.1` | `121f67d` | `main` after v20 |
+| `rad/0.4.1` | `gpui-libghostty-v0.4.1` | `dd64d51` (`121f67d` before it) | v21 to v30 (`121f67d`), `main` after v30 (`dd64d51`) |
 
 The changes, by commit subject (each branch has its own commit IDs):
 
 1. **fix(gpui-ghostty): open clicked links on macOS.** File: `crates/gpui-ghostty/shim/ghostty_surface.m`. `runtime_action` answers `GHOSTTY_ACTION_OPEN_URL`: it opens the link with `-[NSWorkspace openURL:]`, and a path without a scheme as a file URL, as Ghostty's app does. Why: upstream's shim answers only render actions, and Ghostty's fallback refuses clicked links on macOS. RAD's `terminal::ghostty` keeps a file link during that call and opens it in Browse. Tests: none in the fork; RAD's manual checks #228 to #230.
 2. **feat(gpui-ghostty): add Ghostty config lines after the colors with extra_config.** Files: `crates/gpui-ghostty/src/terminal.rs`, `README.md`. `TerminalOptions::extra_config` and `TerminalThemeState::set_extra_config` add Ghostty configuration lines after the colors, and theme updates keep them. Why: RAD gives its gap of 8 points this way (`PADDING_CONFIG` in `src/terminal/panel.rs`). Tests in the fork: `extra_config_follows_the_theme`, `theme_updates_keep_the_extra_config` and `terminal_options_have_no_extra_config_by_default`; RAD's manual check #230.
+3. **feat(gpui-ghostty): give the host the terminal title with take_title on macOS.** Files: `crates/gpui-ghostty/shim/ghostty_surface.m`, `crates/gpui-ghostty/src/native.rs`, `README.md`. `runtime_action` answers `GHOSTTY_ACTION_SET_TITLE`: the surface keeps the last title, and `NativeSurface::take_title` gives it once. Why: RAD names a Claude session's tab with Claude's title; upstream's shim drops titles. Tests: the fork's `frame_counting_and_theme_updates_guard_a_missing_surface` covers only a missing surface; RAD's manual check #267.
 
 To move to a new upstream version `<new>` from `<old>`:
 

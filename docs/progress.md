@@ -1835,7 +1835,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `the_picker_lists_the_local_branches_then_origins`, `a_collapsed_branch_group_keeps_only_its_name`, `a_branch_search_also_finds_rows_of_a_collapsed_group`, `a_branch_group_without_rows_has_no_name` and `the_branch_rows_find_a_pick_in_its_group` failed first. No test covers the look, the clicks or the ×: RAD's tests have no GPUI window. Manual check #265 passed. It first showed that the cursor stayed on the other project's row after a project switch, so `sync_branch_list` now moves the cursor whenever the pick changes, also for the ×.
 - A long branch name or commit subject pushed the check of the picked branch out of the row: the kit gives the row's text 100% of the width beside its own check, and the text shrinks only to its own width. `PickRow` now draws the check itself, on the second line at the right. So it takes no width from the names, and all ages end at the same place. Manual check #266 passed.
 
+## The name of Claude's session on its tab (2026-12-16)
+
+- The owner wanted the name of Claude's session on the terminal tab. Of four ways (the terminal title, Claude's session file, `claude --name`, a hook) the owner chose the title: it changes at once with `/rename`, and RAD has no file to watch.
+- Claude writes a status symbol, a space and the name. `name_from_title` takes only that form, and only for sessions with Claude's icon: a shell writes the folder or the command as the title before and after Claude runs, and Ghostty gives the folder when a program clears the title. Claude Code, the title of a session without a name, gives the command's name.
+- Rename in RAD wins: `TerminalSession::renamed` stops the titles, also after Start Again. A session that the user did not rename starts again with the command's name.
+- The fork's shim dropped titles. Its new commit `dd64d51` keeps the last one, and `Terminal::tick` takes it. A test program ran a script with such titles in the real Ghostty, without a window: each title came once, and an empty title came as the folder.
+- Claude's documentation gives the form of the title, but not what a session without a name shows; the program file does not show it either. `claudes_title_names_its_session` failed first. Manual check #267 passed with a script in place of Claude; its last step, with the real Claude, is not run yet.
+- A name on a tab is now at most 200 points wide (`TAB_NAME_WIDTH`) and ends with "…"; the number is a label of its own, so it is never cut. The check had shown that a very long name pushes the other tabs out of view. Manual check #268 passed. It showed that `drag_preview` had no text color, so its text was black in every theme; it now has the theme's `popover_foreground`. Manual check #269 passed.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), and Copy Branch Name and Open on GitHub in the branch list's menu (#259).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the name of the real Claude's session on its tab (#267).
 2. Optional: IME support in the terminal component (upstream).

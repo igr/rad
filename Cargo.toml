@@ -78,7 +78,8 @@ opt-level = 1
 [profile.release]
 debug = "line-tables-only"
 
-# RAD's fork of gpui-libghostty 0.4.1, branch rad/0.4.1: a Command-click opens links, and RAD can
-# add Ghostty settings such as the padding. See "gpui-libghostty fork" in docs/compatibility.md.
+# RAD's fork of gpui-libghostty 0.4.1, branch rad/0.4.1: a Command-click opens links, RAD can add
+# Ghostty settings such as the padding, and RAD gets the terminal's title. See "gpui-libghostty
+# fork" in docs/compatibility.md.
 [patch.crates-io]
-gpui-libghostty = { git = "https://github.com/igr/gpui-libghostty", rev = "121f67d657e19fda61bb96472fec0512ffdcf008" }
+gpui-libghostty = { git = "https://github.com/igr/gpui-libghostty", rev = "dd64d51c342b8ee5a36ccf97adb358d756aaeaff" }

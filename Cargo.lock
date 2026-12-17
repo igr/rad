@@ -2480,7 +2480,7 @@ dependencies = [
 [[package]]
 name = "gpui-libghostty"
 version = "0.4.1"
-source = "git+https://github.com/igr/gpui-libghostty?rev=121f67d657e19fda61bb96472fec0512ffdcf008#121f67d657e19fda61bb96472fec0512ffdcf008"
+source = "git+https://github.com/igr/gpui-libghostty?rev=dd64d51c342b8ee5a36ccf97adb358d756aaeaff#dd64d51c342b8ee5a36ccf97adb358d756aaeaff"
 dependencies = [
  "async-channel",
  "diffy",

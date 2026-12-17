@@ -58,6 +58,8 @@ pub enum TerminalEvent {
     OpenFile(String),
     /// The terminal got the keyboard focus.
     Focused,
+    /// The program set the terminal's title. The folder is the title when the program clears it.
+    Title(String),
 }
 
 impl EventEmitter<TerminalEvent> for Terminal {}
@@ -183,23 +185,27 @@ impl Terminal {
         if self.tick_task.is_some() {
             return;
         }
-        self.surface.tick();
-        self.service_clipboard(cx);
+        self.tick(cx);
         let wakeup = self.surface.wakeup();
         let terminal = cx.entity().downgrade();
         self.tick_task = Some(cx.spawn(async move |_, cx| {
             loop {
                 wakeup.wait().await;
-                let updated = terminal.update(cx, |terminal, cx| {
-                    // Ghostty draws its view during the tick; GPUI has nothing to repaint.
-                    terminal.surface.tick();
-                    terminal.service_clipboard(cx);
-                });
+                let updated = terminal.update(cx, |terminal, cx| terminal.tick(cx));
                 if updated.is_err() {
                     break;
                 }
             }
         }));
+    }
+
+    /// Ghostty draws its view during the tick; GPUI has nothing to repaint.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.surface.tick();
+        self.service_clipboard(cx);
+        if let Some(title) = self.surface.take_title() {
+            cx.emit(TerminalEvent::Title(title));
+        }
     }
 
     fn service_clipboard(&mut self, cx: &mut Context<Self>) {
