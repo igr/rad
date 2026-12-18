@@ -1910,6 +1910,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The run of manual check #276 found that Refresh, ⌘R and the title bar's button did not fetch while the Tree was closed, although the tooltip and the guide say that they do. So New/Checkout did not show a branch that was new on origin. RAD 31 has the same fault: a running fetch was part of the Tree's state. It is now part of Review's, so Refresh always fetches, and opening the Tree during a fetch does not start a second one. Closing the Tree does not fetch.
 - Manual check #276 then passed in a RAD Test copy in both themes while the owner was away.
 
+## Drag and drop of files (2026-12-18)
+
+- The owner asked whether RAD takes a file that is dropped on a terminal, and whether a file of Browse can be dragged out of RAD. RAD did neither.
+- GPUI takes file drops for the whole window and gives their paths as `ExternalPaths`. A terminal now pastes them with `ghostty_surface_text`, the call that Ghostty's app also uses for drops, and gets the focus. The paths are escaped as Ghostty's app escapes them: a backslash before `\ ()[]{}<>"'`!#$&;|*?` and tab. So a program such as Claude gets what it gets from Ghostty. RAD's `shell_quote` (single quotes) was not used for this reason.
+- GPUI also hands an in-app drag to macOS when it leaves the window. A row of Browse's tree is now a `DraggedFile` drag, which macOS gets as the file itself. GPUI offers it only as a copy outside RAD: Finder copies it, and the Trash refuses it.
+- Browse and a terminal do not show together in one window, so no terminal takes a `DraggedFile`. In another RAD window, the row arrives from macOS as a file, as from Finder.
+- Tests: `dropped_paths_are_escaped_as_ghostty_escapes_them_with_a_space_between` and `a_file_dragged_out_of_the_window_is_the_file_itself` failed first. `shells_read_a_dropped_path_back_as_the_path` runs bash, zsh and fish on the escaped text; it failed with `$` taken out of the escaped signs, as it should.
+- Manual check #277 needs a real mouse and Finder, so the owner ran it in a RAD Test copy. All their steps passed: drops of one and of two files, a drop on the other half of a split tab, a picture dropped on Claude, drags from the tree to the desktop, into a Finder window and to the Trash, a click after a drag, and a drag onto a terminal of a second window.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

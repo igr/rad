@@ -2235,6 +2235,27 @@ impl Render for DraggedTab {
     }
 }
 
+/// The value and the preview of a file or folder dragged from the tree. Out of the window, macOS
+/// gets the file itself: Finder copies it, and a terminal pastes its path.
+#[derive(Clone)]
+struct DraggedFile {
+    path: PathBuf,
+    is_dir: bool,
+}
+
+impl DraggedFile {
+    fn payload(&self) -> ExternalDragPayload {
+        ExternalDragPayload::Files(FileDragPaths::new([(self.path.clone(), self.is_dir)]))
+    }
+}
+
+impl Render for DraggedFile {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.path.file_name().unwrap_or_default();
+        ui::drag_preview(name.to_string_lossy().into_owned(), cx)
+    }
+}
+
 /// Where a file opens among the tabs.
 #[derive(Debug, PartialEq, Eq)]
 enum TabPlace {
@@ -2514,6 +2535,10 @@ impl BrowseView {
                     let is_selected = selected.as_ref() == Some(&path);
                     let (chevron, icon) = tree_row_icons(&row, dark);
                     let menu_path = path.clone();
+                    let dragged = DraggedFile {
+                        path: path.clone(),
+                        is_dir,
+                    };
                     let el = ui::list_row(("tree-row", ix), is_selected, row_colors, cx)
                         .pl(ui::indent(row.depth))
                         // Rows without a chevron keep its space, so icons and names line up.
@@ -2559,6 +2584,8 @@ impl BrowseView {
                                     }
                                 });
                             })
+                            .on_drag(dragged, |d, _, _, cx| cx.new(|_| d.clone()))
+                            .external_drag_payload(|d: &DraggedFile, _, _| Some(d.payload()))
                         });
                     if row.note.is_some() {
                         return el.into_any_element();
@@ -3931,8 +3958,8 @@ impl Render for BrowseView {
 mod tests {
     use super::tree::{Entry, FileTree, Row};
     use super::{
-        DocUri, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel, Reveal,
-        RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, drop_place,
+        DocUri, DraggedFile, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel,
+        Reveal, RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, drop_place,
         is_definition_click, language_label, leads_to_definition, move_tab, nav_reply_action,
         released_uris, result_row_height, reveals_text, saved_active, tab_place, tab_title,
         tab_tooltip, touch_recent, tree_file, tree_row_icons,
@@ -3943,8 +3970,21 @@ mod tests {
     use gpui_kit::assets::IconName::{
         ChevronDown, ChevronRight, File, GitCommitHorizontal, GitFork, MapPin, UndoDot,
     };
-    use gpui_kit::{Modifiers, MouseButton, px};
+    use gpui_kit::{ExternalDragPayload, FileDragPaths, Modifiers, MouseButton, px};
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn a_file_dragged_out_of_the_window_is_the_file_itself() {
+        let folder = PathBuf::from("/Users/me/src");
+        let dragged = DraggedFile {
+            path: folder.clone(),
+            is_dir: true,
+        };
+        assert_eq!(
+            dragged.payload(),
+            ExternalDragPayload::Files(FileDragPaths::new([(folder, true)]))
+        );
+    }
 
     #[test]
     fn a_definition_at_the_caret_means_the_caret_is_on_the_declaration() {

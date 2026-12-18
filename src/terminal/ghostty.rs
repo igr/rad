@@ -7,16 +7,17 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::{Once, OnceLock};
 
 use gpui_kit as gpui;
 use gpui_kit::{
-    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, NativeView, ParentElement as _, Pixels, Render, ScrollDelta, ScrollEvent,
-    Styled as _, Subscription, Task, Window, canvas, div,
+    App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, NativeView, ParentElement as _, Pixels, Render, ScrollDelta,
+    ScrollEvent, Styled as _, Subscription, Task, Window, canvas, div,
 };
 use gpui_libghostty::__private::{
     KeyAction, Modifiers, MouseButton, MouseState, NativeSurface, TerminalThemeState, spawn_surface,
@@ -309,6 +310,16 @@ impl Terminal {
         };
         self.surface.mouse_scroll(x, y, precision);
     }
+
+    /// Pastes the paths of dropped files into the terminal under the drop, which takes the focus.
+    fn paste_paths(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        self.focus.focus(window, cx);
+        self.sync_focus(window);
+        if let Ok(text) = CString::new(dropped_text(paths)) {
+            self.surface.text(&text);
+        }
+    }
 }
 
 impl Render for Terminal {
@@ -369,7 +380,15 @@ impl Render for Terminal {
                 .inset_0(),
             )
             .child(self.view.clone())
-            .child(input.on_scroll(cx.listener(|terminal, event, _, _| terminal.scroll(event))))
+            .child(
+                input
+                    .on_scroll(cx.listener(|terminal, event, _, _| terminal.scroll(event)))
+                    .on_drop(
+                        cx.listener(|terminal, dropped: &ExternalPaths, window, cx| {
+                            terminal.paste_paths(dropped.paths(), window, cx)
+                        }),
+                    ),
+            )
             .on_key_down(cx.listener(|terminal, event: &KeyDownEvent, _, cx| {
                 terminal.key_down(event);
                 // Ghostty changes its own font on these keys. Taken here, they do not go on to
@@ -385,6 +404,28 @@ impl Render for Terminal {
                 },
             ))
     }
+}
+
+/// The signs that Ghostty's app puts a backslash before in the path of a dropped file.
+const SHELL_SIGNS: &str = "\\ ()[]{}<>\"'`!#$&;|*?\t";
+
+/// What a drop of `paths` types, as Ghostty's app types it: each path with its signs escaped, and
+/// a space between the paths.
+fn dropped_text(paths: &[PathBuf]) -> String {
+    let words: Vec<String> = paths
+        .iter()
+        .map(|path| {
+            let mut word = String::new();
+            for c in path.to_string_lossy().chars() {
+                if SHELL_SIGNS.contains(c) {
+                    word.push('\\');
+                }
+                word.push(c);
+            }
+            word
+        })
+        .collect();
+    words.join(" ")
 }
 
 /// The view the surface's view goes into, as the window handle gpui-libghostty takes its parent
@@ -573,6 +614,55 @@ impl Pressed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+    use std::process::Command;
+
+    /// bash, zsh and (when installed) fish read each escaped path back as one word: the path.
+    #[test]
+    fn shells_read_a_dropped_path_back_as_the_path() {
+        let paths = [
+            PathBuf::from("/tmp/a b(1)[2]{3}<4>\"5'6`7!8#9$HOME&;|*?\t\\end"),
+            PathBuf::from("/tmp/a-b_c.d@e+f,g~h=i%j^k/čćš ✓.txt"),
+        ];
+        let text = dropped_text(&paths);
+        let expected: Vec<String> = paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect();
+        let home = tempfile::tempdir().unwrap();
+        for shell in ["/bin/bash", "/bin/zsh", "/opt/homebrew/bin/fish"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let out = Command::new(shell)
+                .arg("-c")
+                .arg(format!("printf '%s\\n' {text}"))
+                .env_clear()
+                .env("HOME", home.path())
+                .env("PATH", "/usr/bin:/bin")
+                .output()
+                .unwrap();
+            let printed: Vec<String> = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .map(String::from)
+                .collect();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(printed, expected, "{shell}: {stderr}");
+        }
+    }
+
+    #[test]
+    fn dropped_paths_are_escaped_as_ghostty_escapes_them_with_a_space_between() {
+        let paths = [
+            PathBuf::from("/Users/me/notes.md"),
+            PathBuf::from("/Users/me/My File (1).txt"),
+            PathBuf::from("/tmp/it's $5\\x"),
+        ];
+        assert_eq!(
+            dropped_text(&paths),
+            r"/Users/me/notes.md /Users/me/My\ File\ \(1\).txt /tmp/it\'s\ \$5\\x"
+        );
+    }
 
     #[test]
     fn a_release_goes_to_the_terminal_that_took_the_press() {
