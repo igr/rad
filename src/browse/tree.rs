@@ -93,6 +93,43 @@ pub fn git_states(status: &Status, worktree: &Path) -> HashMap<PathBuf, GitState
     states
 }
 
+/// The changed files of `states` in `root`, as `list_dir` would list each folder that leads to
+/// them. A folder that Git reports, such as a submodule or a repository inside the project, is no
+/// file.
+pub fn changed_dirs(
+    root: &Path,
+    states: &HashMap<PathBuf, GitState>,
+) -> HashMap<PathBuf, Vec<Entry>> {
+    let entry = |path: &Path, is_dir| Entry {
+        name: (path.file_name().unwrap_or_default())
+            .to_string_lossy()
+            .into_owned(),
+        path: path.to_path_buf(),
+        is_dir,
+    };
+    let mut dirs: HashMap<PathBuf, Vec<Entry>> = HashMap::from([(root.to_path_buf(), Vec::new())]);
+    for file in states.keys() {
+        if !file.starts_with(root) || !file.is_file() {
+            continue;
+        }
+        let mut child = entry(file, false);
+        if HIDDEN_NAMES.contains(&child.name.as_str()) {
+            continue;
+        }
+        while let Some(dir) = child.path.parent().map(Path::to_path_buf) {
+            let known = dirs.contains_key(&dir);
+            let folder = entry(&dir, true);
+            dirs.entry(dir).or_default().push(child);
+            if known {
+                break;
+            }
+            child = folder;
+        }
+    }
+    dirs.values_mut().for_each(|entries| sort(entries));
+    dirs
+}
+
 /// Lists one directory: folders first, then files, case-insensitive.
 pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
     let read = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
@@ -110,13 +147,18 @@ pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
             Some(Entry { name, path, is_dir })
         })
         .collect();
+    sort(&mut entries);
+    Ok(entries)
+}
+
+/// Folders first, then files, case-insensitive.
+fn sort(entries: &mut [Entry]) {
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.name.cmp(&b.name))
     });
-    Ok(entries)
 }
 
 impl FileTree {
@@ -173,6 +215,30 @@ impl FileTree {
             },
         );
         self.open_chains();
+    }
+
+    /// Takes the folders of `changed_dirs` in place of the old ones. A folder that was not there
+    /// opens; the others stay open or closed.
+    pub fn set_changed(&mut self, dirs: HashMap<PathBuf, Vec<Entry>>) {
+        let new = dirs.keys().filter(|d| !self.dirs.contains_key(*d));
+        self.expanded.extend(new.cloned());
+        self.dirs = (dirs.into_iter())
+            .map(|(dir, entries)| (dir, DirState::Loaded(entries)))
+            .collect();
+        self.open_chains();
+    }
+
+    /// Opens every folder that is read.
+    pub fn open_all(&mut self) {
+        self.expanded.extend(self.dirs.keys().cloned());
+    }
+
+    /// Whether the folder of `path` is read and has it.
+    pub fn lists(&self, path: &Path) -> bool {
+        match path.parent().and_then(|dir| self.dirs.get(dir)) {
+            Some(DirState::Loaded(entries)) => entries.iter().any(|e| e.path == path),
+            _ => false,
+        }
     }
 
     /// Takes new options. Compact rows on opens the rest of each open chain that is already
@@ -634,6 +700,110 @@ mod tests {
         tree.toggle(&root.join("src"));
         load_all(&mut tree);
         (dir, root, tree)
+    }
+
+    /// `files` of `root` as Git reports them, all modified.
+    fn changed_in(root: &Path, files: &[&str]) -> HashMap<PathBuf, GitState> {
+        (files.iter().map(|f| (root.join(f), GitState::Modified))).collect()
+    }
+
+    /// The tree of the changed files `files` of `root`.
+    fn changed_tree(root: &Path, files: &[&str], on: bool) -> FileTree {
+        let mut tree = FileTree::new(root.to_path_buf(), [], compact(on));
+        tree.set_changed(changed_dirs(root, &changed_in(root, files)));
+        tree
+    }
+
+    #[test]
+    fn changed_files_show_with_their_folders_open() {
+        let (_dir, root) = folder(&[
+            "a.txt",
+            "README.md",
+            "docs/guide.md",
+            "src/main/Other.java",
+            "src/main/java/App.java",
+            "src/main/java/Main.java",
+        ]);
+        let files = ["a.txt", "docs/guide.md", "src/main/java/App.java"];
+        assert_eq!(
+            shown(&changed_tree(&root, &files, false)),
+            [
+                row("docs", 0, true),
+                row("guide.md", 1, false),
+                row("src", 0, true),
+                row("main", 1, true),
+                row("java", 2, true),
+                row("App.java", 3, false),
+                row("a.txt", 0, false),
+            ]
+        );
+        assert_eq!(
+            shown(&changed_tree(&root, &files, true)),
+            [
+                row("docs", 0, true),
+                row("guide.md", 1, false),
+                row("src/main/java", 0, true),
+                row("App.java", 1, false),
+                row("a.txt", 0, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn only_changed_files_of_the_project_on_disk_show() {
+        let (_dir, checkout) = folder(&[
+            "app/a.txt",
+            "app/.DS_Store",
+            "app/nested/in.txt",
+            "other/b.txt",
+        ]);
+        let root = checkout.join("app");
+        // A repository inside the project is a folder, which Git reports with a slash.
+        let states = changed_in(
+            &checkout,
+            &[
+                "app/a.txt",
+                "app/.DS_Store",
+                "app/nested/",
+                "app/gone.txt",
+                "other/b.txt",
+            ],
+        );
+        let mut tree = FileTree::new(root.clone(), [], compact(true));
+        tree.set_changed(changed_dirs(&root, &states));
+        assert_eq!(shown(&tree), [row("a.txt", 0, false)]);
+        assert!(tree.lists(&root.join("a.txt")));
+        assert!(!tree.lists(&root.join("gone.txt")));
+    }
+
+    #[test]
+    fn the_changed_files_wait_for_git_and_can_be_none() {
+        let (_dir, root) = folder(&["a.txt"]);
+        let mut tree = FileTree::new(root.clone(), [], compact(true));
+        assert_eq!(shown(&tree), [row("Loading…", 0, false)]);
+        tree.finish_loading(root.clone(), Err("git status failed".into()));
+        assert_eq!(shown(&tree).len(), 1);
+        tree.set_changed(changed_dirs(&root, &HashMap::new()));
+        assert_eq!(shown(&tree), []);
+    }
+
+    #[test]
+    fn a_closed_folder_of_changed_files_stays_closed_and_a_new_one_opens() {
+        let (_dir, root) = folder(&["docs/a.md", "docs/b.md", "src/a.rs"]);
+        let mut tree = changed_tree(&root, &["docs/a.md"], true);
+        tree.toggle(&root.join("docs"));
+        let more = changed_in(&root, &["docs/a.md", "docs/b.md", "src/a.rs"]);
+        tree.set_changed(changed_dirs(&root, &more));
+        assert_eq!(
+            shown(&tree),
+            [
+                row("docs", 0, false),
+                row("src", 0, true),
+                row("a.rs", 1, false),
+            ]
+        );
+        tree.open_all();
+        assert_eq!(shown(&tree)[0], row("docs", 0, true));
     }
 
     #[test]

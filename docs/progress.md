@@ -1980,6 +1980,16 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - The owner chose one more item: Edit in Browse in the right-click menu of a file in Review's list, below Open in Browse. It selects the file and does what ⌘E does. `file_on_disk` says for both which rows have a file to edit, so the item is off for a deleted file and for a repository inside the project.
 - Tests: `a_picked_line_fits_the_file_on_disk_only_while_both_are_the_same_file` and the ⌘E part of `each_shortcut_reaches_its_action` failed first, and so did `a_row_can_be_edited_while_its_file_is_on_disk`. Manual checks #283 and #284 (Edit in Browse and the conflict page) passed in a RAD Test copy.
 
+## Only the changed files in Browse (2026-12-18)
+
+- The owner asked for a filter in Browse that shows only the changes: a button next to Show, and View → Toggle Only Changed Files.
+- The changed files have a `FileTree` of their own (`ProjectBrowse::changed`). `git status` fills it, not the disk. So the full tree keeps its open folders and its scroll position, and compact rows and ⌃⌘↓ ⌃⌘↑ need no other code.
+- `changed_dirs` takes the files with a Git color that are on disk in the project folder. A deleted file has no row, because Browse cannot open it. A submodule and a repository inside the project are folders, so they have none either.
+- The switch belongs to one project in one window, and RAD does not save it.
+- A changed file shows also when Show hides its folder, so no change goes unseen.
+- Locate turns the switch off for a file without a change. Go to File does not, because it is for all files.
+- Tests: `changed_files_show_with_their_folders_open`, `only_changed_files_of_the_project_on_disk_show`, `the_changed_files_wait_for_git_and_can_be_none`, `a_closed_folder_of_changed_files_stays_closed_and_a_new_one_opens`, `the_file_tree_shows_only_changed_files_and_comes_back_as_it_was`, `only_changed_files_show_in_place_of_find_in_project`, `go_to_file_keeps_only_the_changed_files`, `a_file_that_the_tree_hides_can_be_located_among_the_changed_files`, `locate_shows_an_unchanged_file_among_all_files` and the test of the View menu failed first. Manual check #285 passed in a RAD Test copy.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

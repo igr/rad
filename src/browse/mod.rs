@@ -15,7 +15,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     clipboard::Clipboard,
@@ -42,8 +43,8 @@ use crate::app::{
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
     MoveTabLeft, MoveTabRight, MoveToTrash, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
     PreviousFile, PreviousTab, ReimportProject, ReplaceInFile, RestartLanguageServer,
-    RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview,
-    ZoomInPicture, ZoomOutPicture, step_index,
+    RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOnlyChangedFiles,
+    ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -141,6 +142,10 @@ pub struct ResultsPanel {
 struct ProjectBrowse {
     tree: FileTree,
     tree_scroll: UniformListScrollHandle,
+    /// The changed files and their folders: they show in place of `tree` while `only_changed` is on.
+    changed: FileTree,
+    changed_scroll: UniformListScrollHandle,
+    only_changed: bool,
     tabs: Vec<Tab>,
     active: Option<usize>,
     /// Files shown in a tab, newest first, as paths from the project folder (for Go to File).
@@ -159,9 +164,21 @@ struct ProjectBrowse {
     _git_task: Option<Task<()>>,
 }
 
+/// The options of the tree of changed files. A change in a hidden folder must not go unseen.
+fn changed_options(options: TreeOptions) -> TreeOptions {
+    TreeOptions {
+        show_build_folders: true,
+        show_hidden_files: true,
+        ..options
+    }
+}
+
 impl ProjectBrowse {
     fn new(tree: FileTree) -> Self {
         Self {
+            changed: FileTree::new(tree.root.clone(), [], changed_options(tree.options)),
+            changed_scroll: UniformListScrollHandle::new(),
+            only_changed: false,
             tree,
             tree_scroll: UniformListScrollHandle::new(),
             tabs: Vec::new(),
@@ -195,10 +212,72 @@ impl ProjectBrowse {
         self.nav_generation += 1;
     }
 
+    /// The tree whose rows show: all files, or only the changed ones.
+    fn shown_tree(&self) -> &FileTree {
+        if self.only_changed {
+            &self.changed
+        } else {
+            &self.tree
+        }
+    }
+
+    fn shown_tree_mut(&mut self) -> &mut FileTree {
+        if self.only_changed {
+            &mut self.changed
+        } else {
+            &mut self.tree
+        }
+    }
+
+    fn shown_scroll(&self) -> &UniformListScrollHandle {
+        if self.only_changed {
+            &self.changed_scroll
+        } else {
+            &self.tree_scroll
+        }
+    }
+
+    /// Whether the left side shows only the changed files. Find in Project covers them.
+    fn shows_only_changed(&self) -> bool {
+        self.only_changed && self.left == LeftMode::Files
+    }
+
+    /// Shows only the changed files, with all folders open, or all files again. Find in Project
+    /// gives way to the tree.
+    fn toggle_only_changed(&mut self) {
+        self.only_changed = !self.shows_only_changed();
+        self.left = LeftMode::Files;
+        if self.only_changed {
+            self.changed.open_all();
+        }
+    }
+
+    /// The file of `uri` when the file tree can show it: only such a file can be located.
+    fn tree_file<'a>(&self, uri: &'a DocUri) -> Option<&'a Path> {
+        let DocUri::File(path) = uri else { return None };
+        let shows = self.tree.shows_file(path) || (self.only_changed && self.changed.lists(path));
+        shows.then_some(path)
+    }
+
+    /// Shows all files again when `path` is not a changed file, so that it has a row.
+    fn show_all_for(&mut self, path: &Path) {
+        self.only_changed &= self.changed.lists(path);
+    }
+
+    /// Shows `path` in the file tree. Find in Project gives way to the tree. The changed files do
+    /// not wait for a file that is not one of them.
+    fn locate(&mut self, path: &Path) {
+        self.left = LeftMode::Files;
+        if !self.only_changed || self.changed.lists(path) {
+            self.shown_tree_mut().locate(path);
+        }
+    }
+
     /// Scrolls the file tree to the file being located, once its row shows.
     fn scroll_to_located(&mut self) {
-        if let Some(ix) = self.tree.located_row() {
-            self.tree_scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        if let Some(ix) = self.shown_tree_mut().located_row() {
+            self.shown_scroll()
+                .scroll_to_item(ix, ScrollStrategy::Center);
         }
     }
 }
@@ -306,6 +385,7 @@ impl BrowseView {
         for p in self.projects.values_mut() {
             p.tree.set_options(options);
             p.tree.invalidate(&[], true);
+            p.changed.set_options(changed_options(options));
         }
         self.load_tree_dirs(cx);
         cx.notify();
@@ -408,6 +488,20 @@ impl BrowseView {
         cx.notify();
     }
 
+    /// The button next to Show, and View → Toggle Only Changed Files.
+    fn toggle_only_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(p) = self.projects.get_mut(&id) else {
+            return;
+        };
+        let searching = p.left == LeftMode::Search;
+        p.toggle_only_changed();
+        if searching {
+            self.focus_main(window, cx);
+        }
+        cx.notify();
+    }
+
     fn selected(&self, cx: &App) -> Option<ProjectId> {
         self.session.read(cx).selected_project(cx)
     }
@@ -503,7 +597,8 @@ impl BrowseView {
         cx.notify();
     }
 
-    /// Reads `git status` of the project's worktree in the background, for the tree colors.
+    /// Reads `git status` of the project's worktree in the background, for the tree's colors and
+    /// the tree of changed files.
     fn refresh_git(&mut self, id: ProjectId, cx: &mut Context<Self>) {
         let worktree = self
             .session
@@ -514,7 +609,8 @@ impl BrowseView {
             return;
         };
         let Some(worktree) = worktree else {
-            if !p.git.is_empty() {
+            if p.only_changed || !p.git.is_empty() {
+                p.only_changed = false;
                 p.git.clear();
                 cx.notify();
             }
@@ -525,12 +621,16 @@ impl BrowseView {
             return;
         }
         p.git_refreshing = true;
+        let root = p.tree.root.clone();
         p._git_task = Some(
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
-                let states = cx
+                let read = cx
                     .background_spawn(async move {
-                        crate::review::git::status(&worktree)
-                            .map(|s| tree::git_states(&s, &worktree))
+                        crate::review::git::status(&worktree).map(|s| {
+                            let states = tree::git_states(&s, &worktree);
+                            let changed = tree::changed_dirs(&root, &states);
+                            (states, changed)
+                        })
                     })
                     .await;
                 let _ = this.update(cx, |this, cx| {
@@ -538,10 +638,19 @@ impl BrowseView {
                         return;
                     };
                     p.git_refreshing = false;
-                    if let Ok(states) = states
-                        && p.git != states
-                    {
-                        p.git = states;
+                    let mut redraw = p.only_changed;
+                    match read {
+                        Ok((states, changed)) => {
+                            p.changed.set_changed(changed);
+                            redraw |= p.git != states;
+                            p.git = states;
+                        }
+                        Err(e) => {
+                            let root = p.tree.root.clone();
+                            p.changed.finish_loading(root, Err(format!("{e:#}")));
+                        }
+                    }
+                    if redraw {
                         cx.notify();
                     }
                     if std::mem::take(&mut p.git_pending) {
@@ -829,6 +938,7 @@ impl BrowseView {
             && path.starts_with(&p.tree.root)
         {
             p.tree.reveal(path);
+            p.changed.reveal(path);
         }
         let place = {
             let tabs: Vec<(&DocUri, bool)> = p.tabs.iter().map(|t| (&t.uri, t.preview)).collect();
@@ -1140,7 +1250,7 @@ impl BrowseView {
         let Some(p) = self.projects.get(&id) else {
             return;
         };
-        let rows = p.tree.rows();
+        let rows = p.shown_tree().rows();
         let current = match p.active.and_then(|ix| p.tabs.get(ix)).map(|t| &t.uri) {
             Some(DocUri::File(path)) => Some(path.as_path()),
             _ => None,
@@ -1151,7 +1261,7 @@ impl BrowseView {
         let row = rows.iter().position(|r| r.entry.path == path);
         self.open_preview(id, DocUri::File(path), window, cx);
         if let (Some(p), Some(ix)) = (self.projects.get_mut(&id), row) {
-            p.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            p.shown_scroll().scroll_to_item(ix, ScrollStrategy::Nearest);
         }
     }
 
@@ -1505,7 +1615,7 @@ impl BrowseView {
     }
 
     /// Shows `path` in the file tree: the folders above it open, its row is selected, and the
-    /// tree scrolls to it once those folders are read. Find in Project gives way to the tree.
+    /// tree scrolls to it once those folders are read.
     fn locate(&mut self, project: ProjectId, path: &Path, cx: &mut Context<Self>) {
         let Some(p) = self.projects.get_mut(&project) else {
             return;
@@ -1513,8 +1623,7 @@ impl BrowseView {
         if !path.starts_with(&p.tree.root) {
             return;
         }
-        p.left = LeftMode::Files;
-        p.tree.locate(path);
+        p.locate(path);
         self.load_tree_dirs(cx);
         self.save_ui(cx);
         cx.notify();
@@ -1523,16 +1632,19 @@ impl BrowseView {
     /// The file of the active tab of `project`, when the file tree shows it.
     fn active_tree_file(&self, project: ProjectId) -> Option<&Path> {
         let p = self.projects.get(&project)?;
-        tree_file(&p.tabs.get(p.active?)?.uri, &p.tree)
+        p.tree_file(&p.tabs.get(p.active?)?.uri)
     }
 
     /// The Locate buttons and Navigate → Locate in Project Tree: shows the file of the active tab
-    /// in the file tree.
+    /// in the file tree, an unchanged file among all files.
     fn locate_active(&mut self, cx: &mut Context<Self>) {
         let Some(id) = self.selected(cx) else { return };
         let Some(path) = self.active_tree_file(id).map(Path::to_path_buf) else {
             return;
         };
+        if let Some(p) = self.projects.get_mut(&id) {
+            p.show_all_for(&path);
+        }
         self.locate(id, &path, cx);
     }
 
@@ -2562,14 +2674,6 @@ fn released_uris(closed: &[DocUri], still_shown: &[DocUri]) -> Vec<DocUri> {
     released
 }
 
-/// The file of `uri` when `tree` shows it: only such a file can be located.
-fn tree_file<'a>(uri: &'a DocUri, tree: &FileTree) -> Option<&'a Path> {
-    match uri {
-        DocUri::File(path) if tree.shows_file(path) => Some(path),
-        _ => None,
-    }
-}
-
 /// Makes `button` a Locate button: it shows the file of the active tab in the file tree.
 fn locate_button(button: Button, cx: &Context<BrowseView>) -> Button {
     button
@@ -2623,12 +2727,18 @@ impl BrowseView {
         let Some(p) = self.projects.get(&id) else {
             return div().into_any_element();
         };
-        let rows = p.tree.rows();
+        let rows = p.shown_tree().rows();
+        let muted = cx.theme().muted_foreground;
+        if p.only_changed && rows.is_empty() {
+            let note = Label::new("No changed files.").text_xs().text_color(muted);
+            return ui::list_line("no-changed-files")
+                .child(note)
+                .into_any_element();
+        }
         let root = p.tree.root.clone();
-        let selected = p.tree.selected.clone();
+        let selected = p.shown_tree().selected.clone();
         let dark = cx.theme().mode.is_dark();
         let view = cx.entity().downgrade();
-        let muted = cx.theme().muted_foreground;
         let danger = cx.theme().danger;
         let colors = crate::config::colors(cx);
         let row_colors = crate::config::row_colors(cx.theme());
@@ -2688,8 +2798,9 @@ impl BrowseView {
                                     let Some(id) = this.selected(cx) else { return };
                                     if is_dir {
                                         if let Some(p) = this.projects.get_mut(&id) {
-                                            p.tree.toggle(&path);
-                                            p.tree.selected = Some(path);
+                                            let tree = p.shown_tree_mut();
+                                            tree.toggle(&path);
+                                            tree.selected = Some(path);
                                         }
                                         this.load_tree_dirs(cx);
                                         this.save_ui(cx);
@@ -2729,7 +2840,7 @@ impl BrowseView {
                 })
                 .collect::<Vec<_>>()
         })
-        .track_scroll(&p.tree_scroll)
+        .track_scroll(p.shown_scroll())
         .size_full()
         .into_any_element()
     }
@@ -3104,7 +3215,7 @@ impl BrowseView {
                 .map(|project| (project.root.clone(), path.clone())),
             _ => None,
         };
-        let locatable = tree_file(&tab.uri, &p.tree).is_some();
+        let locatable = p.tree_file(&tab.uri).is_some();
         let zoom = picture
             .as_ref()
             .map(|path| (tab.zoom, self.picture_fit(path, window, cx)));
@@ -3329,7 +3440,7 @@ impl BrowseView {
     fn render_bottom_bar(&self, id: ProjectId, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = self.projects.get(&id)?;
         let tab = p.active.and_then(|ix| p.tabs.get(ix))?;
-        let locatable = tree_file(&tab.uri, &p.tree).is_some();
+        let locatable = p.tree_file(&tab.uri).is_some();
         let lang = self.language.read(cx).status_for(&tab.uri);
         let reference = self.tab_reference(id, tab, cx);
         let edit = document::edit_button_label(
@@ -3809,6 +3920,8 @@ impl Render for BrowseView {
             .projects
             .get(&id)
             .is_some_and(|p| p.left == LeftMode::Search);
+        let only_changed = (self.projects.get(&id)).is_some_and(ProjectBrowse::shows_only_changed);
+        let in_git = self.session.read(cx).worktree(id, cx).is_some();
         let fits = fit_sides(available, &sides);
         let (files_fit, outline_fit) = (fits[0], fits.get(1).copied());
         let state = self.panels.state(&fits[..1], cx);
@@ -3906,6 +4019,15 @@ impl Render for BrowseView {
             );
         let top_row = ui::top_row(cx)
             .child(self.render_show(cx))
+            .child(
+                ui::toggle_button("only-changed-files", only_changed)
+                    .icon(Icon::new(gpui_kit::assets::IconName::FileDiff))
+                    .tooltip("Show only the changed files")
+                    .disabled(!in_git)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.toggle_only_changed(window, cx)),
+                    ),
+            )
             .child(
                 ui::line_button("go-to-file")
                     .icon(IconName::Search)
@@ -4024,6 +4146,12 @@ impl Render for BrowseView {
             .on_action(cx.listener(|this, _: &CloseFindInProject, window, cx| {
                 this.close_find_in_project(window, cx)
             }))
+            // Without Git, View → Toggle Only Changed Files is off.
+            .when(in_git, |d| {
+                d.on_action(cx.listener(|this, _: &ToggleOnlyChangedFiles, window, cx| {
+                    this.toggle_only_changed(window, cx)
+                }))
+            })
             // Only a file that has an outline handles it, so View → Toggle Outline is off for
             // the others.
             .when(has_outline, |d| {
@@ -4081,13 +4209,13 @@ impl Render for BrowseView {
 
 #[cfg(test)]
 mod tests {
-    use super::tree::{Entry, FileTree, Row};
+    use super::tree::{Entry, FileTree, GitState, Row, changed_dirs, list_dir};
     use super::{
-        DocUri, DraggedFile, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES, ResultsPanel,
-        Reveal, RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, drop_place,
-        is_definition_click, language_label, leads_to_definition, move_tab, nav_reply_action,
-        released_uris, result_row_height, reveals_text, saved_active, tab_place, tab_title,
-        tab_tooltip, tabs_under, touch_recent, trash_question, tree_file, tree_row_icons,
+        DocUri, DraggedFile, LeftMode, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES,
+        ResultsPanel, Reveal, RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture,
+        drop_place, is_definition_click, language_label, leads_to_definition, move_tab,
+        nav_reply_action, released_uris, result_row_height, reveals_text, saved_active, tab_place,
+        tab_title, tab_tooltip, tabs_under, touch_recent, trash_question, tree_row_icons,
     };
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
@@ -4096,6 +4224,7 @@ mod tests {
         ChevronDown, ChevronRight, File, GitCommitHorizontal, GitFork, MapPin, UndoDot,
     };
     use gpui_kit::{ExternalDragPayload, FileDragPaths, Modifiers, MouseButton, px};
+    use std::collections::HashMap;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -4159,6 +4288,104 @@ mod tests {
         ));
         assert!(!leads(run, NavResult::Targets(Vec::new())));
         assert!(!leads(run, NavResult::Unavailable("starting".into())));
+    }
+
+    /// A project with an unchanged `a.txt`, and the changed files `b.txt`, `src/c.rs` and
+    /// `.ci/x.yml`. Its file tree hides the names that start with a dot.
+    fn project_with_changes() -> (tempfile::TempDir, ProjectBrowse) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let mut states = HashMap::new();
+        for file in ["a.txt", "b.txt", "src/c.rs", ".ci/x.yml"] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            if file != "a.txt" {
+                states.insert(path, GitState::Modified);
+            }
+        }
+        let options = TreeOptions {
+            show_hidden_files: false,
+            ..TreeOptions::default()
+        };
+        let mut p = ProjectBrowse::new(FileTree::new(root.clone(), [], options));
+        p.tree.finish_loading(root.clone(), list_dir(&root));
+        p.changed.set_changed(changed_dirs(&root, &states));
+        (dir, p)
+    }
+
+    /// The names in the rows of the file tree.
+    fn tree_names(p: &ProjectBrowse) -> Vec<String> {
+        (p.shown_tree().rows().into_iter())
+            .map(|r| r.entry.name)
+            .collect()
+    }
+
+    #[test]
+    fn the_file_tree_shows_only_changed_files_and_comes_back_as_it_was() {
+        let (_dir, mut p) = project_with_changes();
+        assert_eq!(tree_names(&p), ["src", "a.txt", "b.txt"]);
+        p.toggle_only_changed();
+        assert!(p.shows_only_changed());
+        // A change shows also when the tree hides its folder.
+        assert_eq!(tree_names(&p), [".ci", "x.yml", "src", "c.rs", "b.txt"]);
+        p.toggle_only_changed();
+        assert!(!p.shows_only_changed());
+        assert_eq!(tree_names(&p), ["src", "a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn only_changed_files_show_in_place_of_find_in_project() {
+        let (_dir, mut p) = project_with_changes();
+        p.left = LeftMode::Search;
+        p.toggle_only_changed();
+        assert!(p.left == LeftMode::Files && p.shows_only_changed());
+        // Find in Project covers the tree, so the next click shows the changed files again.
+        p.left = LeftMode::Search;
+        assert!(!p.shows_only_changed());
+        p.toggle_only_changed();
+        assert!(p.shows_only_changed());
+    }
+
+    #[test]
+    fn go_to_file_keeps_only_the_changed_files() {
+        let (dir, mut p) = project_with_changes();
+        p.toggle_only_changed();
+        p.locate(&dir.path().join("src/c.rs"));
+        assert_eq!(p.changed.located_row(), Some(3));
+        p.left = LeftMode::Search;
+        let unchanged = dir.path().join("docs/d.md");
+        std::fs::create_dir_all(unchanged.parent().unwrap()).unwrap();
+        std::fs::write(&unchanged, "").unwrap();
+        p.locate(&unchanged);
+        assert!(p.shows_only_changed());
+        assert_eq!(p.changed.located_row(), None);
+        // The tree does not jump to the file when it changes later.
+        let states = HashMap::from([(unchanged, GitState::Modified)]);
+        p.changed.set_changed(changed_dirs(dir.path(), &states));
+        assert_eq!(p.changed.located_row(), None);
+    }
+
+    #[test]
+    fn a_file_that_the_tree_hides_can_be_located_among_the_changed_files() {
+        let (dir, mut p) = project_with_changes();
+        let hidden = DocUri::File(dir.path().join(".ci/x.yml"));
+        assert_eq!(p.tree_file(&hidden), None);
+        p.toggle_only_changed();
+        assert!(p.tree_file(&hidden).is_some());
+    }
+
+    #[test]
+    fn locate_shows_an_unchanged_file_among_all_files() {
+        let (dir, mut p) = project_with_changes();
+        p.toggle_only_changed();
+        p.show_all_for(&dir.path().join("src/c.rs"));
+        assert!(p.shows_only_changed());
+        let unchanged = dir.path().join("a.txt");
+        p.show_all_for(&unchanged);
+        assert!(!p.shows_only_changed());
+        p.locate(&unchanged);
+        assert_eq!(p.tree.located_row(), Some(1));
     }
 
     #[test]
@@ -4632,10 +4859,11 @@ mod tests {
     #[test]
     fn only_a_file_in_the_project_folder_can_be_located_in_the_tree() {
         let tree = FileTree::new(PathBuf::from("/p"), Vec::new(), TreeOptions::default());
+        let p = ProjectBrowse::new(tree);
         let inside = DocUri::file("/p/src/a.rs");
-        assert_eq!(tree_file(&inside, &tree), Some(Path::new("/p/src/a.rs")));
-        assert_eq!(tree_file(&DocUri::file("/other/a.rs"), &tree), None);
-        assert_eq!(tree_file(&DocUri::Virtual("jdt://x".into()), &tree), None);
+        assert_eq!(p.tree_file(&inside), Some(Path::new("/p/src/a.rs")));
+        assert_eq!(p.tree_file(&DocUri::file("/other/a.rs")), None);
+        assert_eq!(p.tree_file(&DocUri::Virtual("jdt://x".into())), None);
     }
 
     #[test]
@@ -4644,10 +4872,10 @@ mod tests {
             show_build_folders: false,
             ..TreeOptions::default()
         };
-        let tree = FileTree::new(PathBuf::from("/p"), Vec::new(), options);
+        let p = ProjectBrowse::new(FileTree::new(PathBuf::from("/p"), Vec::new(), options));
         let shown = DocUri::file("/p/src/a.rs");
-        assert_eq!(tree_file(&shown, &tree), Some(Path::new("/p/src/a.rs")));
-        assert_eq!(tree_file(&DocUri::file("/p/target/a.rs"), &tree), None);
+        assert_eq!(p.tree_file(&shown), Some(Path::new("/p/src/a.rs")));
+        assert_eq!(p.tree_file(&DocUri::file("/p/target/a.rs")), None);
     }
 
     #[test]

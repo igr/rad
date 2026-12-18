@@ -13,6 +13,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Linux, Windows | Unsupported (first release) |
 | Themes (`default-light`, `default-dark`, own files) | Unit-tested; View → Theme: GUI unverified |
 | Git colors in the Browse file tree | Verified headless (status mapping); GUI unverified |
+| Only the changed files in the Browse file tree | Verified (UI and tests) |
 | Move to Trash for a file or folder in the Browse file tree | Verified headless in part (`move_to_trash_gives_the_reason_of_macos`, `only_the_tabs_of_the_trashed_path_close`, `a_compact_row_stands_for_its_last_folder`); UI: see #242 |
 | Hex colors, such as `#FFAE34`, on their own color in the Browse editor and the Review diff | Verified headless in part (`a_hash_or_0x_with_six_digits_is_a_color`, `eight_digits_have_the_transparency_first_after_0x_and_last_after_a_hash`, `a_diff_has_the_colors_of_its_lines_on_their_sides`, `a_number_in_the_selected_text_of_a_diff_is_plain`); UI: see #282 |
 | Code font (`theme.code_font`) for the Browse editor and the Review diff | Verified headless (reading the keys, fallback for a missing font); GUI unverified |
