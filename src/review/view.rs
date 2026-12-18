@@ -199,12 +199,14 @@ struct OpenOnGitHub {
     url: String,
 }
 
-/// List menu: opens the row's file in Browse, as a click on the row and Open in Browse do.
+/// List menu: opens the row's file in Browse, as a click on the row and Open in Browse do, or with
+/// `edit` as a click on the row and ⌘E do.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
 struct OpenRowInBrowse {
     worktree: PathBuf,
     change: Change,
+    edit: bool,
 }
 
 /// List menu: Add to Git of an Untracked row's files; `None` for all of them.
@@ -1489,6 +1491,11 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
             snapshot(rev, path, &change.old_blob)
         }
     }
+}
+
+/// The file on disk of a list row, which ⌘E and Edit in Browse open; `None` when no file is there.
+fn file_on_disk(worktree: &Path, change: &Change) -> Option<PathBuf> {
+    Some(worktree.join(change.path.as_path())).filter(|p| p.is_file())
 }
 
 /// Whether the line numbers of `side` are those of the file on disk: the side is that file, or the
@@ -3460,15 +3467,14 @@ impl ReviewView {
         ) else {
             return;
         };
-        let path = sel.worktree.join(change.path.as_path());
-        if !path.is_file() {
+        let Some(path) = file_on_disk(&sel.worktree, &change) else {
             let note = format!(
                 "There is no file {} on disk to edit.",
                 change.path.display()
             );
             window.push_notification(Notification::error(note), cx);
             return;
-        }
+        };
         let uncommitted = self
             .worktrees
             .iter()
@@ -3531,7 +3537,11 @@ impl ReviewView {
         if !selected {
             self.select(a.worktree.clone(), a.change.clone(), cx);
         }
-        self.open_in_browse(window, cx);
+        if a.edit {
+            self.edit_in_browse(window, cx);
+        } else {
+            self.open_in_browse(window, cx);
+        }
     }
 
     /// Collapses or expands a folder of a category's tree, or with `GROUP` the whole category.
@@ -4652,18 +4662,20 @@ impl ReviewView {
                                     let no_file =
                                         browse_target(worktree, change, DiffSide::Modified)
                                             .is_none();
-                                    let open = Box::new(OpenRowInBrowse {
-                                        worktree: worktree.clone(),
-                                        change: change.clone(),
-                                    });
+                                    let no_edit = file_on_disk(worktree, change).is_none();
+                                    let open = |edit| {
+                                        Box::new(OpenRowInBrowse {
+                                            worktree: worktree.clone(),
+                                            change: change.clone(),
+                                            edit,
+                                        })
+                                    };
                                     let busy = writing(view, cx);
                                     let off = busy || !discard::can_discard(change);
                                     let only = Some(vec![change.path.clone()]);
-                                    let mut items = NativeMenu::new().menu_with_disabled(
-                                        "Open in Browse",
-                                        no_file,
-                                        open,
-                                    );
+                                    let mut items = NativeMenu::new()
+                                        .menu_with_disabled("Open in Browse", no_file, open(false))
+                                        .menu_with_disabled("Edit in Browse", no_edit, open(true));
                                     items = write_items(items, worktree, category, only, off);
                                     if category == Category::Untracked {
                                         let ignore = Box::new(IgnoreFile {
@@ -6557,6 +6569,46 @@ mod tests {
         let mut added = change(Category::BranchCommits, ChangeKind::Added);
         added.old_blob = None;
         assert_eq!(browse_target(wt, &added, old), None);
+    }
+
+    #[test]
+    fn a_row_can_be_edited_while_its_file_is_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("nested/.git")).unwrap();
+        std::fs::write(root.join("src/A.java"), "class A {}\n").unwrap();
+        let row = |category, kind, path: &str| Change {
+            category,
+            path: GitPath(path.as_bytes().to_vec()),
+            orig_path: None,
+            kind,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: Some("old".into()),
+            new_blob: Some("new".into()),
+            lines: None,
+        };
+        let file = Some(root.join("src/A.java"));
+        // A row of a commit too: ⌘E edits the file on disk, not the snapshot.
+        for category in [
+            Category::Changes,
+            Category::Conflicted,
+            Category::BranchCommits,
+            Category::Commit,
+            Category::Branch,
+        ] {
+            let modified = row(category, ChangeKind::Modified, "src/A.java");
+            assert_eq!(file_on_disk(root, &modified), file, "{category:?}");
+        }
+        // A file that a commit deleted can be there again.
+        let back = row(Category::Commit, ChangeKind::Deleted, "src/A.java");
+        assert_eq!(file_on_disk(root, &back), file);
+        let gone = row(Category::Changes, ChangeKind::Deleted, "src/Gone.java");
+        assert_eq!(file_on_disk(root, &gone), None);
+        // A repository inside the project is a folder.
+        let nested = row(Category::Untracked, ChangeKind::Untracked, "nested/");
+        assert_eq!(file_on_disk(root, &nested), None);
     }
 
     #[test]

@@ -55,6 +55,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Linked worktrees, project in a repository subdirectory, two projects on one worktree | Verified (UI) |
 | Open in Browse from the HEAD side at the picked line | Verified (pick a line by clicking its number) |
 | ⌘E in Review opens the file on disk in Browse, in edit mode | Verified (UI and tests) |
+| Edit in Browse in the right-click menu of a file in Review's list | Verified (UI and tests) |
 | External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |

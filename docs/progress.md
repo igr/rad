@@ -1976,8 +1976,9 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - ⌘E opens the file on disk, also for a row of Branch Commits or of a commit in the Tree, because only the file on disk can be edited. Open in Browse (⌘↓) still opens the snapshot that the diff compares.
 - The picked line shows only when the file on disk has the same line numbers (`fits_disk`): on the right side of an uncommitted change, or on HEAD's side of a file without one. RAD does not look for the place of other lines.
 - A file that still has to load goes to edit mode once its text is there (`BrowseView::edit_when_loaded`), when its tab is still the active one. Opening another file drops the request. A tab that is in edit mode already stays in it.
-- The page that Review shows for a file in Conflicts now names ⌘E. It said that RAD shows conflicts read-only. This text changed after #283, so nobody has looked at it in the app.
-- Tests: `a_picked_line_fits_the_file_on_disk_only_while_both_are_the_same_file` and the ⌘E part of `each_shortcut_reaches_its_action` failed first. Manual check #283 passed in a RAD Test copy.
+- The page that Review shows for a file in Conflicts now names ⌘E. It said that RAD shows conflicts read-only. This text changed after #283; #284 looked at it in the app.
+- The owner chose one more item: Edit in Browse in the right-click menu of a file in Review's list, below Open in Browse. It selects the file and does what ⌘E does. `file_on_disk` says for both which rows have a file to edit, so the item is off for a deleted file and for a repository inside the project.
+- Tests: `a_picked_line_fits_the_file_on_disk_only_while_both_are_the_same_file` and the ⌘E part of `each_shortcut_reaches_its_action` failed first, and so did `a_row_can_be_edited_while_its_file_is_on_disk`. Manual checks #283 and #284 (Edit in Browse and the conflict page) passed in a RAD Test copy.
 
 ## Next
 
