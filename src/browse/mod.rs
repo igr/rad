@@ -31,6 +31,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::app::hex_colors::EditorColors;
 use crate::app::layout::{FittedLayout, fit_sides, view_width};
 use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
@@ -74,6 +75,7 @@ pub struct DocEntry {
 struct Tab {
     uri: DocUri,
     editor: Entity<EditorState>,
+    hex_colors: EditorColors,
     shown_revision: u64,
     pending: Option<Reveal>,
     /// A saved scroll position, set after `pending` once the text is shown.
@@ -1160,10 +1162,19 @@ impl BrowseView {
         let state = editor.read(cx);
         let saved = self.docs.get(&tab.uri).and_then(|d| d.content.text());
         tab.dirty = tab.editing && !saved.is_some_and(|t| *state.text() == **t);
+        let text = state.value();
         // A justfile's ▶ follow its recipes while they change.
         let is_just = matches!(&tab.uri, DocUri::File(path) if justfile::is_justfile(path));
         if tab.editing && is_just {
-            tab.recipes = justfile::recipes(&state.value());
+            tab.recipes = justfile::recipes(&text);
+        }
+        tab.hex_colors.show(&text, cx);
+    }
+
+    /// View → Show Hex Colors changed: every tab shows its hex colors or plain text.
+    pub fn hex_colors_changed(&mut self, cx: &mut Context<Self>) {
+        for tab in self.projects.values().flat_map(|p| &p.tabs) {
+            tab.hex_colors.show(&tab.editor.read(cx).value(), cx);
         }
     }
 
@@ -2075,6 +2086,7 @@ fn show_text(
             e.set_scroll_offset(scroll, cx);
         }
     });
+    tab.hex_colors.show(shown, cx);
     tab.recipes = recipes_of(&tab.uri, shown);
     tab.shown_revision = revision;
     tab.loaded = text.cloned();
@@ -2427,7 +2439,10 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
             .searchable(true)
             .soft_wrap(false)
     });
-    editor.update(cx, |e, cx| e.set_readonly(true, cx));
+    let hex_colors = editor.update(cx, |e, cx| {
+        e.set_readonly(true, cx);
+        EditorColors::new(e, cx)
+    });
     let sub = cx.subscribe_in(&editor, window, |this, editor, ev, window, cx| {
         match ev {
             InputEvent::Change => {
@@ -2451,6 +2466,7 @@ fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<Br
     Tab {
         uri: uri.clone(),
         editor,
+        hex_colors,
         shown_revision: 0,
         pending: None,
         pending_scroll: None,

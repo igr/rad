@@ -157,6 +157,9 @@ impl RadWindow {
         let (theme, theme_notes) = UiTheme::load(&dir, &config.theme);
         cx.set_global(crate::config::CommitMessage(config.commit_message.clone()));
         cx.set_global(crate::config::ShellCommands(config.shell_commands.clone()));
+        if config.show_hex_colors != crate::config::show_hex_colors(cx) {
+            crate::app::use_hex_colors(config.show_hex_colors, cx);
+        }
         if config.trim_edited_lines != crate::config::trim_edited_lines(cx) {
             crate::app::use_trim_edited_lines(config.trim_edited_lines, cx);
         }
@@ -207,6 +210,10 @@ impl RadWindow {
             }),
             cx.observe_global_in::<crate::config::TreeOptions>(window, |this, _, cx| {
                 this.tree_changed(cx)
+            }),
+            cx.observe_global_in::<crate::config::ShowHexColors>(window, |this, _, cx| {
+                this.browse.update(cx, |b, cx| b.hex_colors_changed(cx));
+                this.review.update(cx, |_, cx| cx.notify());
             }),
             cx.observe_global_in::<crate::config::Agents>(window, |this, _, cx| {
                 this.agents_changed(cx)
@@ -999,6 +1006,11 @@ impl Render for RadWindow {
             }))
             .on_action(cx.listener(|this, _: &ToggleCompactFolders, w, cx| {
                 this.flip_tree_option(|o| o.compact_folders = !o.compact_folders, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleHexColors, w, cx| {
+                let on = !crate::config::show_hex_colors(cx);
+                let dir = this.session.read(cx).config_dir.clone();
+                crate::app::save_hex_colors(&dir, on, w, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleTrimEditedLines, w, cx| {
                 let on = !crate::config::trim_edited_lines(cx);

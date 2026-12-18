@@ -42,6 +42,7 @@ use super::message;
 use super::model::{Change, ChangeKind, changes};
 use super::push::{self, BranchLists, BranchTip};
 use super::status::{BranchInfo, GitPath};
+use crate::app::hex_colors::{DiffColor, diff_colors, diff_highlights};
 use crate::app::layout::{FittedLayout, SIDE_MIN, fit_sides, view_width};
 use crate::app::picture::{
     PictureSource, Zoom, fit_scale, free_picture, picture_element, picture_size, zoom_buttons,
@@ -1450,6 +1451,7 @@ enum Loaded {
     Patch {
         text: String,
         files: Result<Vec<DiffFile>, String>,
+        hex_colors: Vec<DiffColor>,
     },
     /// The old and the new side of a picture change; a side without content is `None`.
     Pictures([Option<Result<Arc<Image>, String>>; 2]),
@@ -1736,6 +1738,8 @@ struct Shown {
     diff_size: Rc<Cell<Size<Pixels>>>,
     /// Selection and raw patch currently shown, to avoid resetting the view on refresh.
     patch: Option<(ReviewSelection, String)>,
+    /// The hex colors in the lines of the patch.
+    hex_colors: Vec<DiffColor>,
     /// Last line the user picked in the diff (side, 1-based line).
     picked: Option<DiffLineRange>,
     /// The zoom of a picture change's pictures: Fit for a new selection, kept on a refresh.
@@ -1777,6 +1781,7 @@ impl Shown {
             diff,
             diff_size: Rc::default(),
             patch: None,
+            hex_colors: Vec::new(),
             picked: None,
             picture_zoom: Zoom::Fit,
             list_scroll: UniformListScrollHandle::new(),
@@ -2253,6 +2258,7 @@ impl ReviewView {
 
     fn clear_diff(&mut self, cx: &mut Context<Self>) {
         self.shown.patch = None;
+        self.shown.hex_colors = Vec::new();
         self.shown.picked = None;
         self.shown
             .diff
@@ -2347,9 +2353,12 @@ impl ReviewView {
                             Ok(p) if p.too_large => Loaded::TooLarge,
                             Ok(p) => {
                                 let files = DiffFile::parse(&p.text).map_err(|e| format!("{e:?}"));
+                                let hex_colors =
+                                    diff_colors(&p.text, files.as_deref().unwrap_or_default());
                                 Loaded::Patch {
                                     text: p.text,
                                     files,
+                                    hex_colors,
                                 }
                             }
                         }
@@ -2381,6 +2390,7 @@ impl ReviewView {
                         Loaded::Patch {
                             text,
                             files: Ok(files),
+                            hex_colors,
                         } if !files.is_empty() => {
                             // A refresh with the same patch keeps the scroll position and selection.
                             if !same_patch(this.shown.patch.as_ref(), &sel, &text)
@@ -2390,6 +2400,7 @@ impl ReviewView {
                                 this.shown.picked = None;
                                 this.shown.diff.update(cx, |d, cx| d.set_files(files, cx));
                                 this.shown.patch = Some((sel.clone(), text));
+                                this.shown.hex_colors = hex_colors;
                             }
                             this.shown.preview = Preview::Diff;
                         }
@@ -2403,6 +2414,7 @@ impl ReviewView {
                         Loaded::Patch {
                             text,
                             files: Err(e),
+                            ..
                         } => {
                             let mut lines = vec![
                                 format!("This change cannot be shown as a diff ({e})."),
@@ -5272,11 +5284,28 @@ impl ReviewView {
             Preview::Diff => {
                 let (diff, size) = (self.shown.diff.clone(), self.shown.diff_size.clone());
                 let headers = file_headers(self.shown.diff.read(cx).files());
+                let hex_colors = if crate::config::show_hex_colors(cx) {
+                    let diff = self.shown.diff.read(cx);
+                    // The kit draws the colors of a picked line on top of its fill.
+                    let selected = match diff.selected_lines() {
+                        Some(_) => String::new(),
+                        None => diff.selected_text(cx),
+                    };
+                    diff_highlights(&self.shown.hex_colors, &selected)
+                } else {
+                    Vec::new()
+                };
                 div()
                     .size_full()
                     // No border of its own: the header, the bottom bar and the dividers draw its
                     // edges.
-                    .child(Diff::new(&self.shown.diff).size_full().border_0().header_visible(headers))
+                    .child(
+                        Diff::new(&self.shown.diff)
+                            .size_full()
+                            .border_0()
+                            .header_visible(headers)
+                            .span_highlights(hex_colors),
+                    )
                     .on_prepaint(move |bounds, window, cx| {
                         if size.replace(bounds.size) != bounds.size {
                             window.defer(cx, move |_, cx| diff.update(cx, |_, cx| cx.notify()));

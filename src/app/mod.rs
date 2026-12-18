@@ -1,4 +1,5 @@
 pub mod assets;
+pub mod hex_colors;
 pub mod layout;
 mod palette;
 pub mod picture;
@@ -81,6 +82,7 @@ actions!(
         ToggleBuildFolders,
         ToggleHiddenFiles,
         ToggleCompactFolders,
+        ToggleHexColors,
         ToggleTrimEditedLines,
         ToggleTree,
         ToggleProjects,
@@ -387,6 +389,25 @@ pub fn save_trim_edited_lines(dir: &std::path::Path, on: bool, window: &mut Wind
     use_trim_edited_lines(on, cx);
 }
 
+/// Draws hex colors on their own color, or as plain text, in every window, and marks View → Show
+/// Hex Colors.
+pub fn use_hex_colors(on: bool, cx: &mut App) {
+    cx.set_global(crate::config::ShowHexColors(on));
+    set_menus(cx);
+}
+
+/// View → Show Hex Colors: saves `on` in `config.json` and uses it. When the file cannot be saved,
+/// `window` says so; the setting applies anyway.
+pub fn save_hex_colors(dir: &std::path::Path, on: bool, window: &mut Window, cx: &mut App) {
+    if let Err(e) = crate::config::update_show_hex_colors(dir, on) {
+        window.push_notification(
+            Notification::error(format!("Could not save the hex color setting: {e}")),
+            cx,
+        );
+    }
+    use_hex_colors(on, cx);
+}
+
 /// Browse's Show popup and the View menu: save the file tree options in `config.json`
 /// and uses them. When the file cannot be saved, `window` says so; the options apply anyway.
 pub fn save_tree_options(
@@ -438,7 +459,11 @@ fn menus(cx: &App) -> Vec<Menu> {
             MenuItem::action("Close Window", CloseWindow),
         ]),
         edit_menu(crate::config::trim_edited_lines(cx)),
-        view_menu(themes, crate::config::tree_options(cx)),
+        view_menu(
+            themes,
+            crate::config::tree_options(cx),
+            crate::config::show_hex_colors(cx),
+        ),
         navigate_menu(),
         review_menu(),
         terminal_menu(),
@@ -491,8 +516,9 @@ fn edit_menu(trim: bool) -> Menu {
     ])
 }
 
-/// The View menu. Theme lists `themes`; each file tree option has a check mark while it is on.
-fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions) -> Menu {
+/// The View menu. Theme lists `themes`; each file tree option has a check mark while it is on, and
+/// so has Show Hex Colors.
+fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions, hex_colors: bool) -> Menu {
     Menu::new("View").items([
         MenuItem::action("Browse", ShowBrowse),
         MenuItem::action("Review", ShowReview),
@@ -508,6 +534,7 @@ fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions) -> Menu {
         MenuItem::action("Show Build Folders", ToggleBuildFolders).checked(tree.show_build_folders),
         MenuItem::action("Show Hidden Files", ToggleHiddenFiles).checked(tree.show_hidden_files),
         MenuItem::action("Compact Folders", ToggleCompactFolders).checked(tree.compact_folders),
+        MenuItem::action("Show Hex Colors", ToggleHexColors).checked(hex_colors),
         MenuItem::separator(),
         MenuItem::action("Increase Font Size", IncreaseFontSize),
         MenuItem::action("Decrease Font Size", DecreaseFontSize),
@@ -804,8 +831,8 @@ mod tests {
     }
 
     #[test]
-    fn the_view_menu_lists_the_file_tree_options_together() {
-        let menu = view_menu(Vec::new(), crate::config::TreeOptions::default());
+    fn the_view_menu_lists_its_options_together() {
+        let menu = view_menu(Vec::new(), crate::config::TreeOptions::default(), true);
         assert_eq!(menu.name, "View");
         let items: Vec<String> = menu.items.iter().map(menu_text).collect();
         assert_eq!(
@@ -825,6 +852,7 @@ mod tests {
                 "✓ Show Build Folders (rad::ToggleBuildFolders)",
                 "✓ Show Hidden Files (rad::ToggleHiddenFiles)",
                 "✓ Compact Folders (rad::ToggleCompactFolders)",
+                "✓ Show Hex Colors (rad::ToggleHexColors)",
                 "-",
                 "Increase Font Size (rad::IncreaseFontSize)",
                 "Decrease Font Size (rad::DecreaseFontSize)",
@@ -836,10 +864,10 @@ mod tests {
     }
 
     #[test]
-    fn each_file_tree_option_marks_its_own_view_menu_item() {
+    fn each_option_marks_its_own_view_menu_item() {
         use crate::config::TreeOptions;
-        let marked = |options| -> Vec<String> {
-            view_menu(Vec::new(), options)
+        let marked = |options, hex_colors| -> Vec<String> {
+            view_menu(Vec::new(), options, hex_colors)
                 .items
                 .iter()
                 .map(menu_text)
@@ -850,6 +878,7 @@ mod tests {
         let build = "Show Build Folders (rad::ToggleBuildFolders)";
         let hidden = "Show Hidden Files (rad::ToggleHiddenFiles)";
         let compact = "Compact Folders (rad::ToggleCompactFolders)";
+        let colors = "Show Hex Colors (rad::ToggleHexColors)";
         let no_build = TreeOptions {
             show_build_folders: false,
             ..on
@@ -862,9 +891,10 @@ mod tests {
             compact_folders: false,
             ..on
         };
-        assert_eq!(marked(no_build), [hidden, compact]);
-        assert_eq!(marked(no_hidden), [build, compact]);
-        assert_eq!(marked(no_compact), [build, hidden]);
+        assert_eq!(marked(no_build, true), [hidden, compact, colors]);
+        assert_eq!(marked(no_hidden, true), [build, compact, colors]);
+        assert_eq!(marked(no_compact, true), [build, hidden, colors]);
+        assert_eq!(marked(on, false), [build, hidden, compact]);
     }
 
     #[test]

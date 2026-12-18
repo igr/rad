@@ -30,6 +30,8 @@ pub struct AppConfig {
     /// Browse's file tree: three top-level keys.
     #[serde(flatten)]
     pub tree: TreeOptions,
+    /// Browse and Review draw each hex color, such as `#FFAE34`, on its own color.
+    pub show_hex_colors: bool,
     /// Browse trims the spaces and tabs at the end of edited lines when it saves them.
     pub trim_edited_lines: bool,
     /// Each agent: shown or not, and its command.
@@ -46,6 +48,7 @@ impl Default for AppConfig {
             commit_message: None,
             shell_commands: default_shell_commands(),
             tree: TreeOptions::default(),
+            show_hex_colors: true,
             trim_edited_lines: true,
             agents: Agents::default(),
         }
@@ -266,6 +269,16 @@ impl gpui_kit::Global for TreeOptions {}
 /// The file tree options in use; the defaults until a config is read.
 pub fn tree_options(cx: &gpui_kit::App) -> TreeOptions {
     cx.try_global::<TreeOptions>().copied().unwrap_or_default()
+}
+
+/// Whether Browse and Review draw each hex color on its own color.
+pub struct ShowHexColors(pub bool);
+
+impl gpui_kit::Global for ShowHexColors {}
+
+/// Whether hex colors show; on until a config is read.
+pub fn show_hex_colors(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<ShowHexColors>().is_none_or(|s| s.0)
 }
 
 /// Whether Browse trims the spaces at the end of edited lines when it saves them.
@@ -529,6 +542,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         show_build_folders: flag(value, "show_build_folders", &mut notes.tree),
         show_hidden_files: flag(value, "show_hidden_files", &mut notes.tree),
     };
+    let show_hex_colors = flag(value, "show_hex_colors", &mut notes.editor);
     let trim_edited_lines = flag(value, "trim_edited_lines", &mut notes.editor);
     let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
@@ -539,6 +553,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         commit_message,
         shell_commands,
         tree,
+        show_hex_colors,
         trim_edited_lines,
         agents,
     };
@@ -1057,12 +1072,21 @@ pub fn update_tree_options(dir: &Path, options: &TreeOptions) -> io::Result<()> 
     write_atomic(&path, &json)
 }
 
-/// Edit → Trim Trailing Spaces on Save: saves `trim_edited_lines` and keeps the rest of
-/// `config.json`.
+/// View → Show Hex Colors.
+pub fn update_show_hex_colors(dir: &Path, on: bool) -> io::Result<()> {
+    update_flag(dir, "show_hex_colors", on)
+}
+
+/// Edit → Trim Trailing Spaces on Save.
 pub fn update_trim_edited_lines(dir: &Path, on: bool) -> io::Result<()> {
+    update_flag(dir, "trim_edited_lines", on)
+}
+
+/// Saves the setting `key` and keeps the rest of `config.json`.
+fn update_flag(dir: &Path, key: &str, on: bool) -> io::Result<()> {
     let path = config_path(dir);
     let mut value = current_value(&path)?;
-    value["trim_edited_lines"] = on.into();
+    value[key] = on.into();
     let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
     write_atomic(&path, &json)
 }
@@ -1191,6 +1215,23 @@ mod tests {
     }
 
     #[test]
+    fn hex_colors_show_unless_the_file_says_false() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load(dir.path()).0.show_hex_colors);
+        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(written["show_hex_colors"], true);
+        fs::write(config_path(dir.path()), r#"{"show_hex_colors": false}"#).unwrap();
+        assert!(!load(dir.path()).0.show_hex_colors);
+        fs::write(config_path(dir.path()), r#"{"show_hex_colors": 0}"#).unwrap();
+        let (config, notes) = load(dir.path());
+        assert!(config.show_hex_colors);
+        assert_eq!(
+            notes.editor,
+            ["config.json show_hex_colors is not true or false; using true."]
+        );
+    }
+
+    #[test]
     fn saving_the_tree_settings_keeps_the_rest_of_the_file() {
         let dir = tempfile::tempdir().unwrap();
         let file = r#"{"theme": "default-dark", "shell_commands": []}"#;
@@ -1219,6 +1260,20 @@ mod tests {
         assert!(!config.tree.show_hidden_files);
         update_trim_edited_lines(dir.path(), true).unwrap();
         assert!(load(dir.path()).0.trim_edited_lines);
+    }
+
+    #[test]
+    fn saving_the_hex_color_setting_keeps_the_rest_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = r#"{"theme": "default-dark", "trim_edited_lines": false}"#;
+        fs::write(config_path(dir.path()), file).unwrap();
+        update_show_hex_colors(dir.path(), false).unwrap();
+        let (config, _) = load(dir.path());
+        assert!(!config.show_hex_colors);
+        assert_eq!(config.theme, "default-dark");
+        assert!(!config.trim_edited_lines);
+        update_show_hex_colors(dir.path(), true).unwrap();
+        assert!(load(dir.path()).0.show_hex_colors);
     }
 
     #[test]
@@ -1521,6 +1576,7 @@ mod tests {
                 "compact_folders",
                 "show_build_folders",
                 "show_hidden_files",
+                "show_hex_colors",
                 "trim_edited_lines",
                 "agents"
             ]
