@@ -30,7 +30,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::branch::{self, BranchOutcome, DEFAULT_BASES};
-use super::checks::{Checks, checkable, pick};
+use super::checks::{Checks, can_check, checkable, pick};
 use super::commit;
 use super::discard;
 use super::git::{self, Category, PATCH_LIMIT, WorktreeInfo};
@@ -195,6 +195,14 @@ struct OpenRowInBrowse {
     change: Change,
 }
 
+/// List menu: Add to Git of an Untracked row's files; `None` for all of them.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct AddRows {
+    worktree: PathBuf,
+    paths: Option<Vec<GitPath>>,
+}
+
 /// List menu: Discard of a row's files; `None` for all of the category.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -210,6 +218,16 @@ struct DiscardRows {
 struct IgnoreFile {
     worktree: PathBuf,
     path: GitPath,
+}
+
+/// The menu item that adds the files of a list row of `category` to Git. `group`: the row of the
+/// whole category.
+fn add_label(category: Category, group: bool) -> Option<&'static str> {
+    (category == Category::Untracked).then_some(if group {
+        "Add All to Git"
+    } else {
+        "Add to Git"
+    })
 }
 
 /// The menu item that discards the files of a list row of `category`. `group`: the row of the
@@ -1057,15 +1075,22 @@ fn writing(view: &WeakEntity<ReviewView>, cx: &App) -> bool {
     view.upgrade().is_some_and(|v| v.read(cx).writing.is_some())
 }
 
-/// Adds the item that discards the files of a list row (`discard_label`). `paths`: the row's
-/// files; `None` for the whole category.
-fn discard_item(
-    menu: NativeMenu,
+/// Adds the items that add the files of a list row to Git (`add_label`) and that discard them
+/// (`discard_label`). `paths`: the row's files; `None` for the whole category.
+fn write_items(
+    mut menu: NativeMenu,
     worktree: &Path,
     category: Category,
     paths: Option<Vec<GitPath>>,
     off: bool,
 ) -> NativeMenu {
+    if let Some(label) = add_label(category, paths.is_none()) {
+        let action = AddRows {
+            worktree: worktree.to_path_buf(),
+            paths: paths.clone(),
+        };
+        menu = menu.menu_with_disabled(label, off, Box::new(action));
+    }
     let Some(label) = discard_label(category, paths.is_none()) else {
         return menu;
     };
@@ -1221,6 +1246,15 @@ pub struct ReviewSelection {
     pub path: GitPath,
 }
 
+/// The row of `list` that `sel` selects. A file that moved to another group, such as from
+/// Untracked to Changes after `git add`, is still the selected one.
+fn selected_row<'a>(list: &'a [Change], sel: &ReviewSelection) -> Option<&'a Change> {
+    let same_path = |c: &&Change| c.path == sel.path;
+    list.iter()
+        .find(|c| c.category == sel.category && same_path(c))
+        .or_else(|| list.iter().find(same_path))
+}
+
 /// Rows shown per category before a "more" note (keeps huge untracked trees usable).
 const MAX_ROWS_PER_CATEGORY: usize = 2000;
 
@@ -1246,6 +1280,13 @@ fn tree_indent(depth: usize) -> Pixels {
 
 /// The key of a whole group in the collapsed folders: the root of its tree.
 const GROUP: &str = "";
+
+/// The folders of a path, and the name that its row shows. A repository inside this one keeps the
+/// `/` at its end.
+fn split_name(path: &str) -> (&str, &str) {
+    let name = path.strip_suffix('/').unwrap_or(path);
+    path.split_at(name.rfind('/').map_or(0, |at| at + 1))
+}
 
 /// `paths` (a change's index and its path) as a tree: folders first, then files, each by name.
 /// With `compact`, a folder whose only child is a folder shares its row, as in Browse. What is
@@ -1311,7 +1352,7 @@ fn change_tree(
     }
     let mut root = Dir::default();
     for (index, path) in paths {
-        let (folders, file) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
+        let (folders, file) = split_name(path);
         let mut dir = &mut root;
         for part in folders.split('/').filter(|p| !p.is_empty()) {
             dir = dir.dirs.entry(part).or_default();
@@ -1498,13 +1539,14 @@ fn load_picture(worktree: &Path, uri: &DocUri) -> Result<Arc<Image>, String> {
     Ok(Arc::new(Image::from_bytes(format, bytes)))
 }
 
-/// True when `text` is the patch already shown for `sel`.
+/// True when `text` is the patch already shown for the file of `sel`, also after the file moved to
+/// another group.
 fn same_patch(
     shown: Option<&(ReviewSelection, String)>,
     sel: &ReviewSelection,
     text: &str,
 ) -> bool {
-    shown.is_some_and(|(s, t)| s == sel && t == text)
+    shown.is_some_and(|(s, t)| s.worktree == sel.worktree && s.path == sel.path && t == text)
 }
 
 enum Preview {
@@ -2068,12 +2110,14 @@ impl ReviewView {
         let Some(list) = list else {
             return;
         };
-        match list
-            .iter()
-            .find(|c| c.category == sel.category && c.path == sel.path)
-        {
+        match selected_row(list, &sel) {
             Some(change) => {
                 let change = change.clone();
+                let sel = ReviewSelection {
+                    category: change.category,
+                    ..sel
+                };
+                self.selection = Some(sel.clone());
                 self.load_preview(sel, change, cx);
             }
             None => {
@@ -3395,11 +3439,13 @@ impl ReviewView {
         if items.is_empty() {
             return;
         }
-        let can_check = checkable(category);
-        let check = can_check.then(|| {
-            self.checks
-                .state(root, items.iter().map(|&i| &list[i].path))
-        });
+        // The checkbox of the group or of a folder; `None` when no file in it has one.
+        let check = |items: &[usize]| {
+            let files = items.iter().map(|&i| &list[i]).filter(|c| can_check(c));
+            let mut paths = files.map(|c| &c.path).peekable();
+            let any = paths.peek().is_some();
+            any.then(|| self.checks.state(root, paths))
+        };
         let collapsed = |path: &str| {
             self.collapsed
                 .contains(&(root.to_path_buf(), category, path.to_string()))
@@ -3409,7 +3455,7 @@ impl ReviewView {
             count: items.len(),
             worktree: root.to_path_buf(),
             collapsed: collapsed(GROUP),
-            check,
+            check: check(&items),
         });
         let paths: Vec<(usize, String)> = items
             .iter()
@@ -3430,7 +3476,7 @@ impl ReviewView {
                         worktree: root.to_path_buf(),
                         category,
                         collapsed: collapsed(&path),
-                        check: can_check.then(|| self.checks.state(root, files.iter())),
+                        check: check(&changes),
                         path,
                         name,
                         depth,
@@ -3449,7 +3495,8 @@ impl ReviewView {
                         index,
                         depth,
                         selected,
-                        checked: can_check.then(|| self.checks.is_checked(root, &change.path)),
+                        checked: can_check(change)
+                            .then(|| self.checks.is_checked(root, &change.path)),
                     });
                 }
             }
@@ -3868,8 +3915,8 @@ impl ReviewView {
         ));
     }
 
-    /// Runs `job` on the worktree `root` in the background, unless another write runs (Commit,
-    /// Discard, Add to .gitignore, Undo). Then `done` gets its result, and Review reads `root`
+    /// Runs `job` on the worktree `root` in the background, unless another write runs (Commit, Add
+    /// to Git, Discard, Add to .gitignore, Undo). Then `done` gets its result, and Review reads `root`
     /// again, also when another worktree is shown by then. False when another write runs.
     fn run_write<T: Send + 'static>(
         &mut self,
@@ -3967,6 +4014,30 @@ impl ReviewView {
             })
             .cloned()
             .collect()
+    }
+
+    /// List menu: Add to Git. A repository inside this one stays untracked: Git would add it as a
+    /// submodule that has no URL.
+    fn add_rows(&mut self, a: &AddRows, window: &mut Window, cx: &mut Context<Self>) {
+        let root = a.worktree.clone();
+        let name = self.worktree_name(&root);
+        let listed = self.listed(&root, Category::Untracked, a.paths.as_deref());
+        let paths = pick(listed.iter().filter(|c| !c.is_repository())).untracked;
+        if paths.is_empty() {
+            let nothing = done_note(&name, "Nothing to add.");
+            window.push_notification(Notification::success(nothing), cx);
+            return;
+        }
+        let text = format!("Added {} to Git.", files(paths.len()));
+        let r = root.clone();
+        self.run_write(
+            root,
+            "Adding…",
+            move || commit::add(&r, &paths).map(|()| text),
+            move |_, result, window, cx| report("Add to Git", &name, result, window, cx),
+            window,
+            cx,
+        );
     }
 
     /// List menu: Discard. Its note has Undo; nothing asks first.
@@ -4144,6 +4215,9 @@ impl ReviewView {
                     let clickable = |selected: bool| {
                         ui::list_row(("review-row", ix), selected, row_colors, cx).gap_2()
                     };
+                    // In a group with checkboxes, a row without one keeps the place of it empty.
+                    let no_checkbox =
+                        |category| checkable(category).then(|| div().size_4().flex_none());
                     match row {
                         Row::Worktree {
                             name,
@@ -4197,6 +4271,7 @@ impl ReviewView {
                             let menu = (view.clone(), worktree.clone());
                             clickable(false)
                                 .pl_3()
+                                .when(check.is_none(), |h| h.children(no_checkbox(category)))
                                 .when_some(check, |h, (all, some)| {
                                     let view = view.clone();
                                     h.child(
@@ -4240,7 +4315,7 @@ impl ReviewView {
                                         let off = writing(view, cx);
                                         let items = NativeMenu::new();
                                         let items =
-                                            discard_item(items, worktree, category, None, off);
+                                            write_items(items, worktree, category, None, off);
                                         show_row_menu(view, items, ev, window, cx);
                                     })
                                 })
@@ -4261,6 +4336,7 @@ impl ReviewView {
                                 (view.clone(), worktree.clone(), path.clone(), files.clone());
                             clickable(false)
                                 .pl(tree_indent(depth))
+                                .when(check.is_none(), |h| h.children(no_checkbox(category)))
                                 .when_some(check, |h, (all, some)| {
                                     let view = view.clone();
                                     h.child(
@@ -4309,7 +4385,7 @@ impl ReviewView {
                                     let paths = Some(files.clone());
                                     let off = writing(view, cx);
                                     let items = NativeMenu::new();
-                                    let items = discard_item(items, worktree, category, paths, off);
+                                    let items = write_items(items, worktree, category, paths, off);
                                     let items = if items.is_empty() {
                                         items
                                     } else {
@@ -4332,7 +4408,7 @@ impl ReviewView {
                             let change = &list[index];
                             // Its folder row holds the rest of the path.
                             let path = change.path.display();
-                            let name = path.rsplit('/').next().unwrap_or(&path);
+                            let (_, name) = split_name(&path);
                             let label = match &change.orig_path {
                                 Some(o) => format!("{} → {name}", o.display()),
                                 None => name.to_string(),
@@ -4349,6 +4425,9 @@ impl ReviewView {
                             let menu = (view.clone(), worktree.clone(), list.clone());
                             clickable(selected)
                                 .pl(tree_indent(depth))
+                                .when(checked.is_none(), |h| {
+                                    h.children(no_checkbox(change.category))
+                                })
                                 .when_some(checked, |h, on| {
                                     let (view, worktree) = (view.clone(), worktree.clone());
                                     let path = change.path.clone();
@@ -4447,7 +4526,7 @@ impl ReviewView {
                                         no_file,
                                         open,
                                     );
-                                    items = discard_item(items, worktree, category, only, off);
+                                    items = write_items(items, worktree, category, only, off);
                                     if category == Category::Untracked {
                                         let ignore = Box::new(IgnoreFile {
                                             worktree: worktree.clone(),
@@ -5465,6 +5544,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(|_, a: &CopyCommitMessage, _, cx| copy_message(a, cx)))
             .on_action(cx.listener(|_, a: &OpenOnGitHub, _, cx| cx.open_url(&a.url)))
             .on_action(cx.listener(Self::open_row_in_browse))
+            .on_action(cx.listener(Self::add_rows))
             .on_action(cx.listener(Self::discard_rows))
             .on_action(cx.listener(Self::ignore_file))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
@@ -6058,7 +6138,7 @@ mod tests {
                     ..
                 } => format!("{}{name}/ {changes:?}", "  ".repeat(depth)),
                 TreeItem::Change { index, depth } => {
-                    let name = paths[index].1.rsplit('/').next().unwrap();
+                    let (_, name) = split_name(&paths[index].1);
                     format!("{}{name}", "  ".repeat(depth))
                 }
             })
@@ -6112,6 +6192,29 @@ mod tests {
             ]
         );
         assert_eq!(tree_rows(true, &["src"]), ["src/ [0, 1, 2]", "README.md"]);
+    }
+
+    #[test]
+    fn a_repository_inside_this_one_is_one_row() {
+        let paths = ["nested/", "src/other/", "src/a.txt"].map(str::to_string);
+        let paths: Vec<(usize, String)> = paths.into_iter().enumerate().collect();
+        assert_eq!(
+            change_tree(&paths, true, &|_| false),
+            [
+                TreeItem::Folder {
+                    path: "src".into(),
+                    name: "src".into(),
+                    depth: 0,
+                    changes: vec![1, 2],
+                },
+                TreeItem::Change { index: 2, depth: 1 },
+                TreeItem::Change { index: 1, depth: 1 },
+                TreeItem::Change { index: 0, depth: 0 },
+            ]
+        );
+        assert_eq!(split_name("nested/"), ("", "nested/"));
+        assert_eq!(split_name("src/other/"), ("src/", "other/"));
+        assert_eq!(split_name("src/a.txt"), ("src/", "a.txt"));
     }
 
     #[test]
@@ -6334,13 +6437,14 @@ mod tests {
         assert!(same_patch(Some(&shown), &a, "patch-1"));
         assert!(!same_patch(Some(&shown), &a, "patch-2"));
         assert!(!same_patch(None, &a, "patch-1"));
-        // Same path in another worktree or category is a different identity.
+        // The same path in another worktree is another file.
         assert!(!same_patch(
             Some(&shown),
             &sel("/w2", Category::Changes, "src/A.java"),
             "patch-1"
         ));
-        assert!(!same_patch(
+        // A file that moved to another group is still the same one.
+        assert!(same_patch(
             Some(&shown),
             &sel("/w1", Category::Untracked, "src/A.java"),
             "patch-1"
@@ -6469,6 +6573,46 @@ mod tests {
         ] {
             assert_eq!(discard_label(category, false), None);
         }
+    }
+
+    #[test]
+    fn only_untracked_files_have_add_to_git() {
+        assert_eq!(add_label(Category::Untracked, false), Some("Add to Git"));
+        assert_eq!(add_label(Category::Untracked, true), Some("Add All to Git"));
+        for category in [
+            Category::Conflicted,
+            Category::Changes,
+            Category::BranchCommits,
+            Category::Commit,
+        ] {
+            assert_eq!(add_label(category, false), None);
+        }
+    }
+
+    #[test]
+    fn an_open_file_stays_open_when_it_moves_to_another_group() {
+        let tracked = picture_change(Category::Changes, ChangeKind::Added);
+        let untracked = picture_change(Category::Untracked, ChangeKind::Untracked);
+        let open = |category| ReviewSelection {
+            worktree: PathBuf::from("/w"),
+            category,
+            path: tracked.path.clone(),
+        };
+        let shown = |list: &[Change], category| {
+            selected_row(list, &open(category)).map(|change| change.category)
+        };
+        let (added, removed) = ([tracked.clone()], [untracked.clone()]);
+        assert_eq!(shown(&added, Category::Untracked), Some(Category::Changes));
+        assert_eq!(
+            shown(&removed, Category::Changes),
+            Some(Category::Untracked)
+        );
+        // After `git rm --cached`, a file is in both groups.
+        let both = [tracked.clone(), untracked.clone()];
+        for category in [Category::Changes, Category::Untracked] {
+            assert_eq!(shown(&both, category), Some(category));
+        }
+        assert_eq!(shown(&[], Category::Untracked), None);
     }
 
     #[test]

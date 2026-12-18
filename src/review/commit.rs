@@ -22,6 +22,12 @@ pub fn can_commit(busy: bool, some_checked: bool, blank: bool) -> bool {
     !busy && some_checked && !blank
 }
 
+/// Puts untracked files in the index: Git tracks them from then on, and Review lists them in
+/// Changes. Git adds all of them or none.
+pub fn add(worktree: &Path, untracked: &[GitPath]) -> Result<()> {
+    run(worktree, &["add"], untracked).map(|_| ())
+}
+
 /// Adds `untracked`, then commits exactly `paths` with `git commit --only`, which takes each path
 /// as it is on disk: other staged files stay staged, and a rejected commit leaves the rest of the
 /// index as it was (the added `untracked` files are taken out again). Returns the short id of the
@@ -50,7 +56,7 @@ pub fn commit(
         );
     }
     if !untracked.is_empty() {
-        run(worktree, &["add"], untracked)?;
+        add(worktree, untracked)?;
     }
     let committed = run(worktree, &["commit", "--only", "-m", message], paths);
     if committed.is_err() && !untracked.is_empty() {
@@ -258,6 +264,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn added_files_move_from_untracked_to_changes() {
+        let (_dir, root) = repo();
+        fs::create_dir(root.join("dir")).unwrap();
+        for name in ["*.txt", "dir/new file.txt", "n.txt"] {
+            fs::write(root.join(name), "new\n").unwrap();
+        }
+        let row = |name: &str, category| (name.to_string(), category);
+        let patch = |category| {
+            let patch = git::patch(&root, category, &p("*.txt"), None, git::PATCH_LIMIT);
+            patch.unwrap().text
+        };
+        let untracked = patch(Category::Untracked);
+        assert!(untracked.contains("+new"), "{untracked}");
+        // Git adds all the files or none.
+        let err = add(&root, &[p("n.txt"), p("gone.txt")]).unwrap_err();
+        assert!(err.to_string().contains("gone.txt"), "{err}");
+        add(&root, &[p("*.txt"), p("dir/new file.txt")]).unwrap();
+        assert_eq!(
+            rows(&root),
+            [
+                row("*.txt", Category::Changes),
+                row("dir/new file.txt", Category::Changes),
+                row("n.txt", Category::Untracked),
+            ]
+        );
+        // An open file keeps its diff.
+        assert_eq!(patch(Category::Changes), untracked);
+    }
+
+    #[test]
     fn commit_takes_exactly_the_checked_files() {
         let (_dir, root) = repo();
         fs::write(root.join("x.txt"), "x staged\n").unwrap();
@@ -279,6 +315,21 @@ pub(crate) mod tests {
         assert!(git_fails(&root, &["cat-file", "-e", "HEAD:c.txt"]));
         assert_eq!(git_ok(&root, &["status", "--short"]), "M  x.txt\n");
         assert_eq!(message(&root).trim_end(), "Add n\n\nBody");
+    }
+
+    #[test]
+    fn a_checked_repository_inside_this_one_is_not_committed() {
+        let (_dir, root) = repo();
+        fs::write(root.join("n.txt"), "new\n").unwrap();
+        let nested = root.join("nested");
+        fs::create_dir(&nested).unwrap();
+        git_ok(&nested, &["init", "-q"]);
+        let user = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+        let inner = ["commit", "-q", "--allow-empty", "-m", "inner"];
+        git_ok(&nested, &[&user[..], &inner[..]].concat());
+        commit_checked(&root, &["n.txt", "nested/"], "Add n").unwrap();
+        assert_eq!(show(&root, "HEAD:n.txt"), "new\n");
+        assert_eq!(rows(&root), [("nested/".to_string(), Category::Untracked)]);
     }
 
     #[test]

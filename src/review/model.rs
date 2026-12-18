@@ -74,6 +74,13 @@ pub struct Change {
     pub lines: Option<(u32, u32)>,
 }
 
+impl Change {
+    /// A repository inside this one. Git lists it as one untracked path that ends with `/`.
+    pub fn is_repository(&self) -> bool {
+        self.path.0.ends_with(b"/")
+    }
+}
+
 /// A blob id usable for a snapshot: not all zeros and not a submodule commit.
 pub(crate) fn blob(hash: &str, mode: &str) -> Option<String> {
     let usable = !hash.is_empty() && !hash.bytes().all(|b| b == b'0') && mode != "160000";

@@ -7,9 +7,15 @@ use super::git::Category;
 use super::model::{Change, ChangeKind};
 use super::status::GitPath;
 
-/// Rows with a checkbox. A commit of a conflicted file would mark the conflict as solved.
+/// Groups with checkboxes. A commit of a conflicted file would mark the conflict as solved.
 pub fn checkable(category: Category) -> bool {
     matches!(category, Category::Changes | Category::Untracked)
+}
+
+/// Rows with a checkbox. A commit of a repository inside this one would add it as a submodule that
+/// has no URL.
+pub fn can_check(change: &Change) -> bool {
+    checkable(change.category) && !change.is_repository()
 }
 
 #[derive(Default)]
@@ -111,7 +117,7 @@ impl Checks {
         set.into_iter().flat_map(move |set| {
             listed
                 .iter()
-                .filter(move |c| checkable(c.category) && set.contains(&c.path))
+                .filter(move |c| can_check(c) && set.contains(&c.path))
         })
     }
 
@@ -128,7 +134,7 @@ impl Checks {
         if let Some(set) = self.0.get_mut(worktree) {
             let listed: HashSet<&GitPath> = listed
                 .iter()
-                .filter(|c| checkable(c.category))
+                .filter(|c| can_check(c))
                 .map(|c| &c.path)
                 .collect();
             set.retain(|path| listed.contains(path));
@@ -263,6 +269,20 @@ mod tests {
         c.set(w(), &p("a"), true);
         assert!(c.any_checked(w(), &listed));
         assert!(!c.any_checked(Path::new("/other"), &listed));
+    }
+
+    #[test]
+    fn a_repository_inside_this_one_is_never_picked() {
+        let listed = ["a", "nested/"].map(|path| change(Category::Untracked, path, None));
+        assert_eq!(listed.each_ref().map(can_check), [true, false]);
+        // The checkbox of the group sets both.
+        let mut c = Checks::default();
+        c.set_all(w(), &[p("a"), p("nested/")], true);
+        assert_eq!(c.picked(w(), &listed).paths, [p("a")]);
+        c.set(w(), &p("a"), false);
+        assert!(!c.any_checked(w(), &listed));
+        c.retain_listed(w(), &listed);
+        assert!(!c.is_checked(w(), &p("nested/")));
     }
 
     #[test]

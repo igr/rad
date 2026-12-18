@@ -1919,6 +1919,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `dropped_paths_are_escaped_as_ghostty_escapes_them_with_a_space_between` and `a_file_dragged_out_of_the_window_is_the_file_itself` failed first. `shells_read_a_dropped_path_back_as_the_path` runs bash, zsh and fish on the escaped text; it failed with `$` taken out of the escaped signs, as it should.
 - Manual check #277 needs a real mouse and Finder, so the owner ran it in a RAD Test copy. All their steps passed: drops of one and of two files, a drop on the other half of a split tab, a picture dropped on Claude, drags from the tree to the desktop, into a Finder window and to the Trash, a click after a drag, and a drag onto a terminal of a second window.
 
+## Add to Git in Review (2026-12-18)
+
+- The owner asked for a way to move an untracked file to Changes, as IntelliJ's Add to VCS does. RAD had none: Commit adds a checked untracked file itself, and `git add` in the Terminal moves it.
+- The menu of an untracked file or folder now has Add to Git, and the row of Untracked has Add All to Git. They run `git add`, as Commit does (`commit::add`). `git add --intent-to-add` would leave the content out of the index, but then `git stash` fails, so RAD does not use it.
+- A repository inside this one is not added, because Git would take it as a submodule that has no URL. Its item is off, and Add All leaves it out, as Discard does.
+- When the open file moved to another group, Review showed "This change is no longer present". Now the selection follows the file (`selected_row`), also after `git add` or `git restore --staged` in a shell. Git gives the same diff before and after the move, so the diff keeps its place and its picked line (`same_patch`).
+- The way back is `git restore --staged <file>` in the Terminal.
+- Tests: `added_files_move_from_untracked_to_changes`, `only_untracked_files_have_add_to_git`, `an_open_file_stays_open_when_it_moves_to_another_group` and the changed `refresh_keeps_the_view_only_for_the_identical_patch` failed first.
+- Manual check #278 passed on 2026-12-18. It showed an older bug: a repository inside this one was a folder with a row that had no name, because its path ends with `/`. That row could be checked, also with the checkbox of its group, and Commit then added the repository as a submodule that has no URL. One without commits made the whole commit fail.
+- Such a repository now has one row (`split_name`) without a checkbox (`can_check`), and Commit leaves it out also when its whole group is checked. A linked worktree in the project's folder is the same case.
+- Tests for it: `a_repository_inside_this_one_is_one_row`, `a_repository_inside_this_one_is_never_picked` and `a_checked_repository_inside_this_one_is_not_committed` failed first. Manual check #279 passed on 2026-12-18.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

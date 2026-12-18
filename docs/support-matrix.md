@@ -55,7 +55,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
 | Commit of checked files (Uncommitted mode) | Verified headless (temporary repositories: new, changed, deleted and renamed files, a rejecting hook, a locked index, a first commit); GUI unverified |
 | Generate the commit message with a command (`commit_message`) | Verified headless (the diff of the checked files, the command's input and output, errors, the time limit with child processes); GUI and the Codex script unverified |
-| Staging, merges and solving conflicts | Unsupported by design; use the Terminal |
+| Add to Git for untracked files | Verified headless (temporary repositories); UI: see #278 |
+| Staging parts of a change, merges and solving conflicts | Unsupported by design; use the Terminal |
 
 ## Terminal
 

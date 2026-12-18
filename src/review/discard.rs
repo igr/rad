@@ -103,9 +103,9 @@ pub struct Discarded {
     pub failed: Option<String>,
 }
 
-/// Undo cannot keep a submodule or an untracked folder (another repository).
+/// Undo cannot keep a submodule or another repository.
 pub fn can_discard(change: &Change) -> bool {
-    change.kind != ChangeKind::Submodule && !change.path.0.ends_with(b"/")
+    change.kind != ChangeKind::Submodule && !change.is_repository()
 }
 
 /// Discards the changes of the `picked` files: a file of Changes goes back to the last commit
