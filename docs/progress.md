@@ -1970,6 +1970,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `"show_hex_colors": true` in `config.json` (the global `ShowHexColors`). Each window observes it.
 - Tests: `a_hash_or_0x_with_six_digits_is_a_color`, `eight_digits_have_the_transparency_first_after_0x_and_last_after_a_hash`, `other_numbers_and_words_are_not_colors`, `a_color_far_to_the_right_in_a_line_stays_plain`, `the_text_is_white_on_dark_colors_and_black_on_light_ones`, `a_diff_has_the_colors_of_its_lines_on_their_sides`, `each_file_of_a_diff_has_its_own_colors`, `a_number_in_the_selected_text_of_a_diff_is_plain`, `hex_colors_show_unless_the_file_says_false`, `saving_the_hex_color_setting_keeps_the_rest_of_the_file` and the two tests of the View menu failed first, except the one about other numbers. Manual check #282 passed in RAD Test copies in both themes.
 
+## Edit from Review (2026-12-18)
+
+- The owner asked that ⌘E in Review goes to Browse, opens the file when that is possible, and turns edit mode on. Review now handles the same action as Browse (`ToggleEditMode`), so Edit → Toggle Edit Mode is on there too while a file is selected.
+- ⌘E opens the file on disk, also for a row of Branch Commits or of a commit in the Tree, because only the file on disk can be edited. Open in Browse (⌘↓) still opens the snapshot that the diff compares.
+- The picked line shows only when the file on disk has the same line numbers (`fits_disk`): on the right side of an uncommitted change, or on HEAD's side of a file without one. RAD does not look for the place of other lines.
+- A file that still has to load goes to edit mode once its text is there (`BrowseView::edit_when_loaded`), when its tab is still the active one. Opening another file drops the request. A tab that is in edit mode already stays in it.
+- The page that Review shows for a file in Conflicts now names ⌘E. It said that RAD shows conflicts read-only. This text changed after #283, so nobody has looked at it in the app.
+- Tests: `a_picked_line_fits_the_file_on_disk_only_while_both_are_the_same_file` and the ⌘E part of `each_shortcut_reaches_its_action` failed first. Manual check #283 passed in a RAD Test copy.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

@@ -52,7 +52,7 @@ use crate::app::{
     CommitChecked, CopyPath, CreatePullRequest, FitPicture, ForcePushBranch, NewOrCheckout,
     NextChange, OpenInBrowse, PICTURE_CONTEXT, PreviousChange, PullBranch, PushBranch,
     REVIEW_CONTEXT, RevealInFinder, ShowBranchCommits, ShowUncommitted, ToggleDiffLayout,
-    ToggleTree, UpdateBranch, ZoomInPicture, ZoomOutPicture,
+    ToggleEditMode, ToggleTree, UpdateBranch, ZoomInPicture, ZoomOutPicture,
 };
 use crate::browse::document::{DocUri, GitRev, image_format, is_image, is_svg};
 use crate::browse::{BrowseView, Reveal};
@@ -1491,6 +1491,19 @@ fn browse_target(worktree: &std::path::Path, change: &Change, side: DiffSide) ->
     }
 }
 
+/// Whether the line numbers of `side` are those of the file on disk: the side is that file, or the
+/// HEAD version of a file that is not among the `uncommitted` changes (`None`: not known yet).
+fn fits_disk(change: &Change, side: DiffSide, uncommitted: Option<&[Change]>) -> bool {
+    side == DiffSide::Modified
+        && match change.category {
+            Category::Changes | Category::Untracked | Category::Conflicted => true,
+            Category::BranchCommits => {
+                uncommitted.is_some_and(|list| list.iter().all(|c| c.path != change.path))
+            }
+            Category::Commit | Category::Branch => false,
+        }
+}
+
 /// Whether the diff shows the kit's file headers (path, line counts and a button that collapses
 /// the file). Review shows one file, and the line above the diff names it, so only a patch in more
 /// parts gets them, such as a file that became a symlink.
@@ -2295,8 +2308,8 @@ impl ReviewView {
         if matches!(change.kind, ChangeKind::Unmerged { .. }) {
             self.shown.preview = Preview::Metadata(vec![
                 format!("Unmerged path ({}).", change.kind.describe()),
-                "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then mark it as resolved with `git add`.".into(),
-                "RAD shows conflicts read-only and has no merge editor.".into(),
+                "Git has conflict stages for this file. Press ⌘E to edit it in Browse, with its conflict markers, or resolve the conflict in the Terminal (for example with `git mergetool`). Then mark it as resolved with `git add` in the Terminal.".into(),
+                "RAD has no merge editor.".into(),
             ]);
             self.shown._preview_task = None;
             self.clear_diff(cx);
@@ -3426,19 +3439,6 @@ impl ReviewView {
             .map(|p| p.side())
             .unwrap_or(DiffSide::Modified);
         let line = picked.as_ref().map(|p| p.start().saturating_sub(1));
-        let project = self
-            .worktrees
-            .iter()
-            .find(|w| w.info.root == sel.worktree)
-            .and_then(|w| {
-                let selected = self.session.read(cx).selected_project(cx);
-                w.projects
-                    .iter()
-                    .copied()
-                    .find(|p| Some(*p) == selected)
-                    .or_else(|| w.projects.first().copied())
-            });
-        let Some(project) = project else { return };
         let Some(uri) = browse_target(&sel.worktree, &change, side) else {
             window.push_notification(
                 Notification::error(
@@ -3448,9 +3448,72 @@ impl ReviewView {
             );
             return;
         };
+        self.show_in_browse(&sel.worktree, uri, line, false, window, cx);
+    }
+
+    /// ⌘E: opens the file on disk of the selected row in Browse, in edit mode, also when the diff
+    /// compares commits. The picked line shows when it has the same number in that file.
+    fn edit_in_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(sel), Some(change)) = (
+            self.shown.selection.clone(),
+            self.shown.selected_change.clone(),
+        ) else {
+            return;
+        };
+        let path = sel.worktree.join(change.path.as_path());
+        if !path.is_file() {
+            let note = format!(
+                "There is no file {} on disk to edit.",
+                change.path.display()
+            );
+            window.push_notification(Notification::error(note), cx);
+            return;
+        }
+        let uncommitted = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == sel.worktree)
+            .and_then(|w| w.list_for(Category::Changes));
+        let line = self
+            .shown
+            .picked
+            .as_ref()
+            .filter(|p| fits_disk(&change, p.side(), uncommitted))
+            .map(|p| p.start().saturating_sub(1));
+        self.show_in_browse(&sel.worktree, DocUri::File(path), line, true, window, cx);
+    }
+
+    /// Opens `uri` in Browse, with `edit` in edit mode, and shows the Browse view. The tab goes to
+    /// the selected project when that is in `worktree`.
+    fn show_in_browse(
+        &mut self,
+        worktree: &Path,
+        uri: DocUri,
+        line: Option<usize>,
+        edit: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self
+            .worktrees
+            .iter()
+            .find(|w| w.info.root == worktree)
+            .and_then(|w| {
+                let selected = self.session.read(cx).selected_project(cx);
+                w.projects
+                    .iter()
+                    .copied()
+                    .find(|p| Some(*p) == selected)
+                    .or_else(|| w.projects.first().copied())
+            });
+        let Some(project) = project else { return };
         let reveal = line.map(Reveal::Line);
         self.browse.update(cx, |b, cx| {
-            b.open_location(project, uri, reveal, window, cx)
+            if edit {
+                b.open_for_edit(project, uri, reveal, window, cx)
+            } else {
+                b.open_location(project, uri, reveal, window, cx)
+            }
         });
         self.session
             .update(cx, |s, cx| s.set_active_view(ViewKind::Browse, cx));
@@ -5579,6 +5642,9 @@ impl Render for ReviewView {
                         this.open_in_browse(window, cx)
                     }),
                 )
+                .on_action(cx.listener(|this, _: &ToggleEditMode, window, cx| {
+                    this.edit_in_browse(window, cx)
+                }))
             })
             .when(shows_pictures, |d| {
                 d.on_action(cx.listener(|this, _: &ZoomInPicture, window, cx| {
@@ -6491,6 +6557,43 @@ mod tests {
         let mut added = change(Category::BranchCommits, ChangeKind::Added);
         added.old_blob = None;
         assert_eq!(browse_target(wt, &added, old), None);
+    }
+
+    #[test]
+    fn a_picked_line_fits_the_file_on_disk_only_while_both_are_the_same_file() {
+        let row = |category, path: &str| Change {
+            category,
+            path: GitPath(path.as_bytes().to_vec()),
+            orig_path: None,
+            kind: ChangeKind::Modified,
+            mode_change: None,
+            submodule_note: None,
+            old_blob: Some("old".into()),
+            new_blob: Some("new".into()),
+            lines: None,
+        };
+        let (new, old) = (DiffSide::Modified, DiffSide::Original);
+        let fits = |category, side, uncommitted: Option<&[Change]>| {
+            fits_disk(&row(category, "src/A.java"), side, uncommitted)
+        };
+        let edited = [row(Category::Changes, "src/A.java")];
+        let other = [row(Category::Changes, "src/B.java")];
+        // The right side of an uncommitted change is the file on disk.
+        for category in [Category::Changes, Category::Untracked, Category::Conflicted] {
+            assert!(fits(category, new, Some(&edited)), "{category:?}");
+            assert!(!fits(category, old, Some(&edited)), "{category:?}");
+        }
+        // The right side of Branch Commits is HEAD: the file on disk while it has no change.
+        assert!(fits(Category::BranchCommits, new, Some(&[])));
+        assert!(fits(Category::BranchCommits, new, Some(&other)));
+        assert!(!fits(Category::BranchCommits, new, Some(&edited)));
+        assert!(!fits(Category::BranchCommits, new, None));
+        assert!(!fits(Category::BranchCommits, old, Some(&[])));
+        // A commit or a branch of the Tree can be far from the file on disk.
+        for category in [Category::Commit, Category::Branch] {
+            assert!(!fits(category, new, Some(&[])), "{category:?}");
+            assert!(!fits(category, old, Some(&[])), "{category:?}");
+        }
     }
 
     #[test]

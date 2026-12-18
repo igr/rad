@@ -216,6 +216,8 @@ pub struct BrowseView {
     docs: HashMap<DocUri, DocEntry>,
     projects: HashMap<ProjectId, ProjectBrowse>,
     loading: HashMap<DocUri, Task<()>>,
+    /// The file that opens in edit mode (⌘E in Review), until it is loaded.
+    edit_when_loaded: Option<DocUri>,
     focus: FocusHandle,
     /// The file tree, and the rest of the view.
     panels: FittedLayout,
@@ -272,6 +274,7 @@ impl BrowseView {
             docs: HashMap::new(),
             projects: HashMap::new(),
             loading: HashMap::new(),
+            edit_when_loaded: None,
             focus: cx.focus_handle(),
             panels: FittedLayout::default(),
             outline_panels: FittedLayout::default(),
@@ -746,6 +749,37 @@ impl BrowseView {
         self.open_location_as(project, uri, reveal, false, window, cx);
     }
 
+    /// `open_location` in edit mode (⌘E in Review), also when the file has to load first.
+    pub fn open_for_edit(
+        &mut self,
+        project: ProjectId,
+        uri: DocUri,
+        reveal: Option<Reveal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_location(project, uri.clone(), reveal, window, cx);
+        self.edit_when_loaded = Some(uri);
+        self.edit_if_loaded(window, cx);
+    }
+
+    /// Starts the edit mode that `open_for_edit` asked for, once the file is loaded and while its
+    /// tab is the active one.
+    fn edit_if_loaded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(uri) = &self.edit_when_loaded else {
+            return;
+        };
+        let loading = |d: &DocEntry| matches!(d.content, Content::Loading);
+        if self.docs.get(uri).is_some_and(loading) {
+            return;
+        }
+        let active = self.active_tab(cx).is_some_and(|t| t.uri == *uri);
+        self.edit_when_loaded = None;
+        if active {
+            self.start_edit(window, cx);
+        }
+    }
+
     /// A single click on a file in the tree: shows it in the preview tab.
     fn open_preview(
         &mut self,
@@ -786,6 +820,7 @@ impl BrowseView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.edit_when_loaded = None;
         let Some(p) = self.projects.get_mut(&project) else {
             return;
         };
@@ -905,6 +940,7 @@ impl BrowseView {
             self.compute_outline(uri.clone(), cx);
         }
         self.sync_tabs(&uri, window, cx);
+        self.edit_if_loaded(window, cx);
         cx.notify();
     }
 
@@ -1194,6 +1230,15 @@ impl BrowseView {
             cx.notify();
             return;
         }
+        self.start_edit(window, cx);
+    }
+
+    /// Edit mode for the active tab, or a note that says why its file cannot be edited.
+    fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active_tab(cx) else {
+            return;
+        };
+        let editor = tab.editor.clone();
         let refusal = match self.docs.get(&tab.uri) {
             Some(entry) => {
                 let outside =

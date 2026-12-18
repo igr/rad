@@ -255,6 +255,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // In Review ⌘T opens and closes the Tree instead.
         KeyBinding::new("cmd-t", ToggleTree, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-down", OpenInBrowse, Some(REVIEW_CONTEXT)),
+        // In Review ⌘E opens the file of the selected row in Browse, in edit mode.
+        KeyBinding::new("cmd-e", ToggleEditMode, Some(REVIEW_CONTEXT)),
         KeyBinding::new("down", NextChange, Some(REVIEW_CONTEXT)),
         KeyBinding::new("up", PreviousChange, Some(REVIEW_CONTEXT)),
         KeyBinding::new("cmd-w", CloseTab, Some(WINDOW_CONTEXT)),
@@ -1212,9 +1214,15 @@ mod tests {
         // ⌘Enter in the commit message goes to the message field, which commits.
         let message = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, "Input"];
         assert!(found("cmd-enter", &message).is_none());
-        let browse: [(&'static str, &dyn Action); 11] = [
+        // ⌘E: edit mode in Browse. Review opens the file of the selected row there, in edit mode.
+        for names in [&editor[..], &browse_view[..], &review[..], &message[..]] {
+            assert!(does("cmd-e", names, &ToggleEditMode), "cmd-e in {names:?}");
+        }
+        for names in [&terminal[..], &terminal_view[..]] {
+            assert!(found("cmd-e", names).is_none(), "cmd-e in {names:?}");
+        }
+        let browse: [(&'static str, &dyn Action); 10] = [
             ("alt-cmd-c", &CopyReference),
-            ("cmd-e", &ToggleEditMode),
             ("cmd-s", &SaveFile),
             ("cmd-k", &QuickOpen),
             ("cmd-shift-f", &FindInProject),

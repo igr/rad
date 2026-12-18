@@ -50,10 +50,11 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | File changed before and after `git add` | Verified (tests): one row, with both edits in its diff; UI: see #274 |
 | Added, deleted, renamed with edits, mode-only, binary | Verified (UI and tests) |
 | Unborn branch | Verified (UI and tests) |
-| Conflicts (unmerged) | Verified (UI and tests); shown as an explanation, no merge editor |
+| Conflicts (unmerged) | Verified (UI and tests); shown as an explanation; ⌘E opens the file with its conflict markers; no merge editor |
 | Submodule pointer change | Verified (UI and tests) |
 | Linked worktrees, project in a repository subdirectory, two projects on one worktree | Verified (UI) |
 | Open in Browse from the HEAD side at the picked line | Verified (pick a line by clicking its number) |
+| ⌘E in Review opens the file on disk in Browse, in edit mode | Verified (UI and tests) |
 | External changes while a diff is open | Verified (list refreshes; diff keeps its scroll position) |
 | Diffs larger than 2 MB | Not shown; a message says so (no partial diff) |
 | Branch commits (merge base with the base branch → HEAD), base per worktree | Verified headless (fixture tests); GUI unverified |
