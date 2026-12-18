@@ -1,3 +1,4 @@
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -217,11 +218,9 @@ impl RadWindow {
                     if let SessionEvent::SelectionChanged = ev {
                         this.update_title(window, cx);
                         this.show_language_server(window, cx);
-                        // Also when another window or a closed project changed the selection,
-                        // typing goes to the tab that the project shows.
-                        if this.session.read(cx).ui(cx).active_view == ViewKind::Terminal
-                            && !window.has_active_dialog(cx)
-                        {
+                        // The project can show another view. Also when another window or a closed
+                        // project changed the selection, typing goes to that view.
+                        if !window.has_active_dialog(cx) {
                             this.focus_current_view(window, cx)
                         }
                     }
@@ -309,9 +308,7 @@ impl RadWindow {
 
     fn apply_view(&mut self, view: ViewKind, window: &mut Window, cx: &mut Context<Self>) {
         self.session.update(cx, |s, cx| s.set_active_view(view, cx));
-        let shown = view == ViewKind::Terminal;
-        self.terminal
-            .update(cx, |t, cx| t.set_shown(shown, window, cx));
+        self.terminal.update(cx, |t, cx| t.view_changed(cx));
         self.focus_current_view(window, cx);
         cx.notify();
     }
@@ -821,6 +818,8 @@ impl RadWindow {
                 .w_full()
                 .pr_2()
                 .gap_3()
+                // For the project chooser, as in the Projects bar.
+                .keep_text_selection("title-bar")
                 .child(
                     Button::new("toggle-projects")
                         .with_size(TITLE_ICON_BUTTON)
@@ -878,7 +877,11 @@ impl RadWindow {
                                     .dropdown_caret(true)
                                     .tooltip("Select Project (⇧⌘P)"),
                             )
-                            .content(move |_, _, _| div().children(menu.clone()))
+                            .content(move |_, _, _| {
+                                div()
+                                    .children(menu.clone())
+                                    .keep_text_selection("project-menu")
+                            })
                             .into_any_element()
                     }
                     None => Label::new("No project selected")

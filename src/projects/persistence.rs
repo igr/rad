@@ -268,6 +268,7 @@ mod tests {
         s.open_project(0, a);
         s.open_project(1, b);
         s.windows[0].ui.sidebar_width = 300.0;
+        s.windows[0].views.insert(b, ViewKind::Terminal);
         s.windows[1].bounds = Some(SavedBounds {
             display: Some(uuid::Uuid::new_v4()),
             x: 120.0,
@@ -310,6 +311,7 @@ mod tests {
         assert_eq!(w.ui.active_view, ViewKind::Review);
         assert_eq!(w.ui.selected_project, Some(b));
         assert_eq!(w.ui.sidebar_width, 300.0);
+        assert!(w.views.is_empty());
         assert_eq!(w.bounds, None);
         assert_eq!(s.review_base[Path::new("/w")], "develop");
         assert_eq!(s.project_ui[&a].expanded_dirs, vec![PathBuf::from("src")]);

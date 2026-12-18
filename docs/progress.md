@@ -1931,6 +1931,21 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Such a repository now has one row (`split_name`) without a checkbox (`can_check`), and Commit leaves it out also when its whole group is checked. A linked worktree in the project's folder is the same case.
 - Tests for it: `a_repository_inside_this_one_is_one_row`, `a_repository_inside_this_one_is_never_picked` and `a_checked_repository_inside_this_one_is_not_committed` failed first. Manual check #279 passed on 2026-12-18.
 
+## The view of each project (2026-12-18)
+
+- The owner asked that each project in a window keeps its view (Browse, Review or Terminal), so that a switch of the project goes to the view it had.
+- Before, a window had one view for all its projects. Now `WindowState` in `projects.json` also has `views`: the view of each project that is not selected. The selected project has `ui.active_view`, as before, so an older file loads as it is, and an older RAD ignores the new key.
+- Every change of the selection goes through `WindowState::select`: a click, the project chooser, Show Window in another window, opening, closing and removing a project, and Open Group. It keeps the view of the project that is left and takes the view of the new one.
+- A project that is new in the window takes the view that shows, as before. A closed project keeps its view for when it opens again in that window. A removed project leaves none.
+- The Terminal no longer has its own flag for "the view shows": it reads the window's view. After a change of the selection, the keyboard focus goes to the view of the project, not only in Terminal.
+- Tests: `each_project_keeps_its_view_in_a_window`, `a_closed_project_opens_again_in_its_view` and `a_removed_project_leaves_no_view` failed first. Manual check #280 passed on 2026-12-18.
+- The owner then asked that Review also keeps its open file for each project. Since 2026-11-29 an open diff closed when a project of another worktree was selected, and a shown commit or branch of the Tree went away.
+- `Shown` in `review/view.rs` has what Review shows of a worktree: the open file with its diff, picked line and zoom, the place in the list, and the commit or branch. `sync_shown` runs when the selected project or the list of worktrees changes: it puts the old one into `WorktreeReview::kept` and takes the one of the new worktree. Each has its own `DiffState`, because the kit keeps the place and the picked line there.
+- A worktree that shows again looks for its open file in its present rows and reads the patch again. The same patch keeps its place, and a file that is gone says so. A branch is read again. A commit that was still being read goes.
+- The mode is for the whole window, so a change of the mode drops the kept files of all its projects, and a new base those of its worktree. With the Tree closed, a kept commit or branch does not come back. Nothing of this is in `projects.json`.
+- Tests: `the_open_file_of_a_commit_is_one_of_its_rows`, `only_the_rows_of_a_commit_or_a_branch_are_read_apart_from_the_status` and `a_worktree_shows_its_commit_again_while_the_tree_is_open` failed first.
+- The first run of manual check #281 found two defects. A click on a project cleared the picked line before the project was left, because the kit clears a selection on every press outside it. Now the Projects bar, the title bar and the project chooser's menu keep it (`keep_text_selection`), as the buttons over the diff already did. The other one is older: when the open file changed on disk, the diff dropped its picked line, but the line over the diff still named it. Now both go. After the fixes, all steps of #281 passed on 2026-12-18.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

@@ -407,7 +407,6 @@ pub struct TerminalPanel {
     tab_scroll: ScrollHandle,
     /// The shown tab that the row scrolled to last.
     scrolled_to: Option<((ProjectId, Tab), Pixels)>,
-    shown: bool,
     next_id: u64,
     focus: FocusHandle,
     /// The Claude and Codex folders that are open, while RAD runs, with how many sessions each
@@ -485,7 +484,7 @@ impl TerminalPanel {
         });
         let sub = cx.subscribe(&session, |this, _, event, cx| {
             if let SessionEvent::SelectionChanged = event {
-                // The newly selected project shows its own row.
+                // The newly selected project shows its own view and row.
                 this.sync_visibility(cx);
                 this.load_past(cx);
                 cx.notify();
@@ -499,7 +498,6 @@ impl TerminalPanel {
             splits: Vec::new(),
             tab_scroll: ScrollHandle::new(),
             scrolled_to: None,
-            shown: false,
             next_id: 1,
             focus: cx.focus_handle(),
             open_folders: HashMap::new(),
@@ -583,12 +581,15 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Called when the Terminal view is shown or hidden. Processes keep running either way.
-    pub fn set_shown(&mut self, shown: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.shown = shown;
+    /// Whether the window shows the Terminal view.
+    fn view_shows(&self, cx: &App) -> bool {
+        self.session.read(cx).ui(cx).active_view == ViewKind::Terminal
+    }
+
+    /// Called when the window goes to another view. Processes keep running either way.
+    pub fn view_changed(&mut self, cx: &mut Context<Self>) {
         self.sync_visibility(cx);
-        if shown {
-            self.focus_active(window, cx);
+        if self.view_shows(cx) {
             self.load_past(cx);
         }
         cx.notify();
@@ -654,7 +655,10 @@ impl TerminalPanel {
     /// Only the shown tab's terminals are visible, while the Terminal view shows: its session's,
     /// and its second half's when the tab is split.
     fn sync_visibility(&mut self, cx: &mut Context<Self>) {
-        let shown = self.shown_session(cx).filter(|_| self.shown).map(|s| s.id);
+        let shown = self
+            .shown_session(cx)
+            .filter(|_| self.view_shows(cx))
+            .map(|s| s.id);
         let second = shown.and_then(|id| self.split_of(id)).map(|s| s.second);
         for s in &self.sessions {
             let visible = Some(s.id) == shown || Some(s.id) == second;
@@ -892,7 +896,7 @@ impl TerminalPanel {
             ),
         };
         let mut options = TerminalOptions::new(terminal_command(&spec), cwd.clone());
-        options.focus_on_spawn = self.shown;
+        options.focus_on_spawn = self.view_shows(cx);
         options.quiet_login = true;
         options.extra_config = PADDING_CONFIG.into();
         options.configuration = match theme_colors(cx) {

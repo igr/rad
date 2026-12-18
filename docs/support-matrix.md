@@ -17,6 +17,8 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌘P) | GUI unverified |
 | Projects bar: open projects, groups, right-click menus, drag and drop, Open Group and Close Group | GUI unverified |
+| The view (Browse, Review or Terminal) of each project in its window | Verified headless (`each_project_keeps_its_view_in_a_window`, `a_closed_project_opens_again_in_its_view`); UI: see #280 |
+| Review's open file of each project, with its place in the diff, and the shown commit or branch | Verified headless in part (`the_open_file_of_a_commit_is_one_of_its_rows`, `a_worktree_shows_its_commit_again_while_the_tree_is_open`); UI: see #281 |
 | `projects.json` and the move from workspace files on the first start | Verified headless (tests); GUI unverified |
 | Config folder `~/.config/rad/` and the first-start copy from the old folder | Verified headless |
 | Launch from Finder (`.app`) | Verified (launchd's minimal PATH; tools found through the login shell) |

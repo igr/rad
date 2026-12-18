@@ -200,6 +200,10 @@ pub struct WindowState {
     pub open: Vec<ProjectId>,
     #[serde(default)]
     pub ui: UiState,
+    /// The view that each project had when another one was selected here. The selected project has
+    /// `ui.active_view`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<ProjectId, ViewKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<SavedBounds>,
 }
@@ -217,7 +221,23 @@ impl WindowState {
         Self {
             open,
             ui,
+            views: BTreeMap::new(),
             bounds: None,
+        }
+    }
+
+    /// Selects a project and goes to the view that it had last in this window. A project that is
+    /// new here takes the view that shows.
+    fn select(&mut self, project: Option<ProjectId>) {
+        if self.ui.selected_project == project {
+            return;
+        }
+        if let Some(left) = self.ui.selected_project {
+            self.views.insert(left, self.ui.active_view);
+        }
+        self.ui.selected_project = project;
+        if let Some(view) = project.and_then(|id| self.views.get(&id)) {
+            self.ui.active_view = *view;
         }
     }
 
@@ -228,7 +248,7 @@ impl WindowState {
             .selected_project
             .is_some_and(|s| self.open.contains(&s))
         {
-            self.ui.selected_project = self.open.first().copied();
+            self.select(self.open.first().copied());
         }
     }
 }
@@ -416,6 +436,9 @@ impl ProjectStore {
         }
         let ix = self.projects.iter().position(|p| p.id == id)?;
         self.project_ui.remove(&id);
+        for w in &mut self.windows {
+            w.views.remove(&id);
+        }
         self.drop_from_order(id);
         Some(self.projects.remove(ix))
     }
@@ -451,8 +474,17 @@ impl ProjectStore {
             Some(_) => {}
             None => self.windows[w].open.push(id),
         }
-        self.windows[w].ui.selected_project = Some(id);
+        self.windows[w].select(Some(id));
         Opened::Here
+    }
+
+    /// Selects a project that is open in window `w`. Returns whether the selection changed.
+    pub fn select_project(&mut self, w: usize, id: ProjectId) -> bool {
+        if !self.is_open_in(w, id) || self.windows[w].ui.selected_project == Some(id) {
+            return false;
+        }
+        self.windows[w].select(Some(id));
+        true
     }
 
     /// Closes the project in window `w`. A selection on it moves to the next open project of the
@@ -466,11 +498,12 @@ impl ProjectStore {
         };
         window.open.remove(ix);
         if window.ui.selected_project == Some(id) {
-            window.ui.selected_project = window
+            let next = window
                 .open
                 .get(ix)
                 .or_else(|| ix.checked_sub(1).and_then(|i| window.open.get(i)))
                 .copied();
+            window.select(next);
         }
         true
     }
@@ -495,7 +528,7 @@ impl ProjectStore {
             .selected_project
             .is_some_and(|s| members.contains(&s));
         if !inside && let Some(first) = members.iter().find(|id| window.open.contains(id)) {
-            window.ui.selected_project = Some(*first);
+            window.select(Some(*first));
         }
         opened
     }
@@ -612,6 +645,7 @@ impl ProjectStore {
         for w in &mut self.windows {
             w.open.retain(|id| known.contains(id) && seen.insert(*id));
             w.fix_selection();
+            w.views.retain(|id, _| known.contains(id));
         }
         self.project_ui.retain(|id, _| known.contains(id));
         let groups: HashSet<GroupId> = self.groups.iter().map(|g| g.id).collect();
@@ -665,6 +699,10 @@ mod tests {
 
     fn selected(s: &ProjectStore, w: usize) -> Option<ProjectId> {
         s.windows[w].ui.selected_project
+    }
+
+    fn view(s: &ProjectStore, w: usize) -> ViewKind {
+        s.windows[w].ui.active_view
     }
 
     #[test]
@@ -803,6 +841,78 @@ mod tests {
         assert_eq!(selected(&s, 0), None);
         assert!(!s.close_project(0, c));
         assert_eq!(s.projects.len(), 3);
+    }
+
+    #[test]
+    fn each_project_keeps_its_view_in_a_window() {
+        let mut s = with_windows(2);
+        let [a, b, c] = ["a", "b", "c"].map(|n| s.add_project(format!("/p/{n}").into(), None));
+        s.open_project(0, a);
+        s.windows[0].ui.active_view = ViewKind::Review;
+        s.open_project(0, b);
+        assert_eq!(
+            view(&s, 0),
+            ViewKind::Review,
+            "new here: the view that shows"
+        );
+        s.windows[0].ui.active_view = ViewKind::Terminal;
+        assert!(s.select_project(0, a));
+        assert_eq!(view(&s, 0), ViewKind::Review);
+        assert!(s.select_project(0, b));
+        assert_eq!(view(&s, 0), ViewKind::Terminal);
+        assert!(!s.select_project(0, b), "selected already");
+        assert!(!s.select_project(0, c), "not open here");
+        assert_eq!(
+            (selected(&s, 0), view(&s, 0)),
+            (Some(b), ViewKind::Terminal)
+        );
+        assert_eq!(view(&s, 1), ViewKind::Browse, "the other window");
+    }
+
+    #[test]
+    fn a_closed_project_opens_again_in_its_view() {
+        let mut s = with_windows(2);
+        let g = s.new_group("Work").unwrap();
+        let a = s.add_project("/p/a".into(), None);
+        let b = s.add_project("/p/b".into(), Some(g));
+        s.open_project(0, a);
+        s.open_project(0, b);
+        s.windows[0].ui.active_view = ViewKind::Terminal;
+        s.close_project(0, b);
+        assert_eq!((selected(&s, 0), view(&s, 0)), (Some(a), ViewKind::Browse));
+        s.open_project(0, b);
+        assert_eq!(view(&s, 0), ViewKind::Terminal);
+        s.close_project(0, b);
+        s.open_group(0, g);
+        assert_eq!(
+            (selected(&s, 0), view(&s, 0)),
+            (Some(b), ViewKind::Terminal)
+        );
+        s.close_project(0, b);
+        s.open_project(1, b);
+        assert_eq!(view(&s, 1), ViewKind::Browse, "new in this window");
+    }
+
+    #[test]
+    fn a_removed_project_leaves_no_view() {
+        let mut s = with_windows(2);
+        let [a, b] = ["a", "b"].map(|n| s.add_project(format!("/p/{n}").into(), None));
+        for w in [1, 0] {
+            s.open_project(w, a);
+            s.open_project(w, b);
+            assert!(s.select_project(w, a));
+            assert!(s.windows[w].views.contains_key(&b));
+            s.close_project(w, b);
+            s.close_project(w, a);
+        }
+        s.remove_project(b);
+        assert!(s.windows.iter().all(|w| !w.views.contains_key(&b)));
+        assert!(s.windows.iter().all(|w| w.views.contains_key(&a)));
+        s.windows[0]
+            .views
+            .insert(ProjectId::new(), ViewKind::Review);
+        s.sanitize();
+        assert_eq!(s.windows[0].views.keys().collect::<Vec<_>>(), [&a]);
     }
 
     #[test]
@@ -1063,7 +1173,7 @@ mod tests {
                     selected_project: Some(a),
                     ..UiState::DEFAULT
                 },
-                bounds: None,
+                ..WindowState::default()
             },
         ];
         s.sanitize();

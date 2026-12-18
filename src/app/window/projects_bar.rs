@@ -64,6 +64,9 @@ impl RadWindow {
         v_flex()
             .size_full()
             .bg(colors.projects_background)
+            // A press on a project must not clear the line picked in Review's diff: Review keeps it
+            // with the project's open file.
+            .keep_text_selection("projects-bar")
             .child(ui::panel_title("Projects", cx))
             .child(
                 v_flex()

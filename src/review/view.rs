@@ -94,6 +94,17 @@ impl Load<BranchOutcome> {
     }
 }
 
+impl Load<CommitChanges> {
+    /// The files of a commit; none when reading them failed. `None` while it loads.
+    fn rows(&self) -> Option<&[Change]> {
+        match self {
+            Load::Loading => None,
+            Load::Ready(c) => Some(&c.changes[..]),
+            Load::Failed(_) => Some(&[]),
+        }
+    }
+}
+
 /// Review's Tree: the history of the shown worktree, or of its picked branch.
 struct TreeState {
     worktree: PathBuf,
@@ -898,6 +909,8 @@ struct WorktreeReview {
     /// Another refresh was requested while one was running.
     pending: bool,
     _task: Option<Task<()>>,
+    /// What Review showed of it when another project was selected, to show it again.
+    kept: Option<Shown>,
 }
 
 impl WorktreeReview {
@@ -978,6 +991,19 @@ fn step_change(rows: &[Row], forward: bool) -> Option<usize> {
 
 fn is_branch(category: Category) -> bool {
     category == Category::BranchCommits
+}
+
+/// Rows of a commit of the Tree or of a branch of the branch list, which are read apart from the
+/// status.
+fn is_snapshot(category: Category) -> bool {
+    matches!(category, Category::Commit | Category::Branch)
+}
+
+/// A worktree that is selected again shows its commit again (`None`: its branch, or the mode's
+/// rows), but not when the Tree was closed meanwhile, or when the commit was still being read: the
+/// result of that read is lost.
+fn shows_again(commit: Option<&ShownCommit>, tree_open: bool) -> bool {
+    tree_open && commit.is_none_or(|c| c.changes.rows().is_some())
 }
 
 /// Rows of a comparison between two commits (Branch commits, a commit of the Tree, a branch of the
@@ -1697,10 +1723,11 @@ fn pull_request_branch<'a>(upstream: Option<&'a str>, base: Option<&str>) -> Opt
     (base != Some(name) && !DEFAULT_BASES.contains(&name)).then_some(name)
 }
 
-pub struct ReviewView {
-    session: Entity<Session>,
-    browse: Entity<BrowseView>,
-    worktrees: Vec<WorktreeReview>,
+/// What Review shows of a worktree: the open file with its place in the diff, and the commit or
+/// branch whose files the list shows.
+struct Shown {
+    /// `None` while the selected project is not in a Git worktree.
+    worktree: Option<PathBuf>,
     selection: Option<ReviewSelection>,
     selected_change: Option<Change>,
     preview: Preview,
@@ -1708,11 +1735,72 @@ pub struct ReviewView {
     /// The diff's size in the last frame.
     diff_size: Rc<Cell<Size<Pixels>>>,
     /// Selection and raw patch currently shown, to avoid resetting the view on refresh.
-    shown_patch: Option<(ReviewSelection, String)>,
+    patch: Option<(ReviewSelection, String)>,
     /// Last line the user picked in the diff (side, 1-based line).
     picked: Option<DiffLineRange>,
     /// The zoom of a picture change's pictures: Fit for a new selection, kept on a refresh.
     picture_zoom: Zoom,
+    /// The list of changes, which ↓ and ↑ keep in view.
+    list_scroll: UniformListScrollHandle,
+    /// The commit the list shows instead of the mode's rows.
+    commit: Option<ShownCommit>,
+    /// The branch the list shows instead of the mode's rows; never together with a commit.
+    branch: Option<ShownBranch>,
+    _preview_task: Option<Task<()>>,
+    _diff_events: [Subscription; 2],
+}
+
+impl Shown {
+    fn new(worktree: Option<PathBuf>, mode: DiffMode, cx: &mut Context<ReviewView>) -> Self {
+        let diff = cx.new(|cx| DiffState::new(Vec::<DiffFile>::new(), cx).with_mode(mode));
+        let _diff_events = [
+            cx.subscribe(&diff, |this, diff, ev: &DiffEvent, cx| {
+                let picked = match ev {
+                    DiffEvent::SelectionChanged(range) => range.clone(),
+                    DiffEvent::SelectionEnded(range) => Some(range.clone()),
+                    _ => return,
+                };
+                // The kit drops the picked line of a diff that leaves the screen; a worktree that
+                // is not shown keeps it.
+                if this.shown.diff == diff {
+                    this.shown.picked = picked;
+                    cx.notify();
+                }
+            }),
+            cx.observe(&diff, |_, _, cx| cx.notify()),
+        ];
+        Self {
+            worktree,
+            selection: None,
+            selected_change: None,
+            preview: Preview::None,
+            diff,
+            diff_size: Rc::default(),
+            patch: None,
+            picked: None,
+            picture_zoom: Zoom::Fit,
+            list_scroll: UniformListScrollHandle::new(),
+            commit: None,
+            branch: None,
+            _preview_task: None,
+            _diff_events,
+        }
+    }
+}
+
+fn diff_mode(split: bool) -> DiffMode {
+    if split {
+        DiffMode::Split
+    } else {
+        DiffMode::Unified
+    }
+}
+
+pub struct ReviewView {
+    session: Entity<Session>,
+    browse: Entity<BrowseView>,
+    worktrees: Vec<WorktreeReview>,
+    shown: Shown,
     /// The size of a picture's area in the last frame, for the scale of Fit.
     picture_area: Rc<Cell<Size<Pixels>>>,
     /// The pictures take the keyboard focus on a click, so ⌘= ⌘+ ⌘− ⌘0 zoom them.
@@ -1733,23 +1821,16 @@ pub struct ReviewView {
     panels: FittedLayout,
     /// The diff and the Tree, above the bottom bar.
     tree_panels: FittedLayout,
-    _preview_task: Option<Task<()>>,
     _write_task: Option<Task<()>>,
     /// The worktree whose commit message the `commit_message` command is writing.
     generating: Option<PathBuf>,
     _generate_task: Option<Task<()>>,
     /// Redraws the open Tree, so that its ages keep up with the clock.
     _age_tick: Option<Task<()>>,
-    /// The list of changes, which ↓ and ↑ keep in view.
-    list_scroll: UniformListScrollHandle,
     /// The Tree, while it is open.
     tree: Option<TreeState>,
     /// The Tree's rows: a commit takes two lines, a graph-only line one.
     tree_list: ListState,
-    /// The commit the list shows instead of the mode's rows.
-    shown_commit: Option<ShownCommit>,
-    /// The branch the list shows instead of the mode's rows; never together with a commit.
-    shown_branch: Option<ShownBranch>,
     /// The branches of the Tree's branch list, while the Tree is open.
     branches: Option<BranchesState>,
     /// The worktree for which a `git fetch` runs.
@@ -1780,14 +1861,7 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let split = session.read(cx).ui(cx).review_split;
-        let diff = cx.new(|cx| {
-            DiffState::new(Vec::<DiffFile>::new(), cx).with_mode(if split {
-                DiffMode::Split
-            } else {
-                DiffMode::Unified
-            })
-        });
+        let mode = diff_mode(session.read(cx).ui(cx).review_split);
         let view = cx.weak_entity();
         let branch_list = cx.new(|cx| {
             kit_list::ListState::new(BranchRows::new(Vec::new(), view), window, cx).searchable(true)
@@ -1810,34 +1884,15 @@ impl ReviewView {
                     kit_list::ListEvent::Select(_) => {}
                 },
             ),
-            cx.subscribe(&diff, |this, _, ev: &DiffEvent, cx| match ev {
-                DiffEvent::SelectionChanged(range) => {
-                    this.picked = range.clone();
-                    cx.notify();
-                }
-                DiffEvent::SelectionEnded(range) => {
-                    this.picked = Some(range.clone());
-                    cx.notify();
-                }
-                _ => {}
-            }),
-            cx.observe(&diff, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             session,
             browse,
             worktrees: Vec::new(),
-            selection: None,
-            selected_change: None,
-            preview: Preview::None,
-            diff,
-            diff_size: Rc::default(),
-            picked: None,
-            picture_zoom: Zoom::Fit,
+            shown: Shown::new(None, mode, cx),
             picture_area: Rc::default(),
             picture_focus: cx.focus_handle(),
             drawn_pictures: Vec::new(),
-            shown_patch: None,
             focus: cx.focus_handle(),
             checks: Checks::default(),
             collapsed: HashSet::new(),
@@ -1845,16 +1900,12 @@ impl ReviewView {
             writing: None,
             panels: FittedLayout::default(),
             tree_panels: FittedLayout::default(),
-            _preview_task: None,
             _write_task: None,
             generating: None,
             _generate_task: None,
             _age_tick: None,
-            list_scroll: UniformListScrollHandle::new(),
             tree: None,
             tree_list: ListState::new(0, ListAlignment::Top, px(300.)),
-            shown_commit: None,
-            shown_branch: None,
             branches: None,
             fetching: None,
             _fetch: None,
@@ -1908,7 +1959,8 @@ impl ReviewView {
                     .as_ref()
                     .is_some_and(|b| git_changed(&b.worktree));
                 let shown_changed = self
-                    .shown_branch
+                    .shown
+                    .branch
                     .as_ref()
                     .is_some_and(|b| git_changed(&b.worktree));
                 for root in touched {
@@ -1931,15 +1983,7 @@ impl ReviewView {
                 }
             }
             SessionEvent::SelectionChanged => {
-                let selected = self.session.read(cx).selected_project(cx);
-                if let Some(sel) = &self.selection
-                    && !self
-                        .worktrees
-                        .iter()
-                        .any(|w| w.info.root == sel.worktree && w.shown_for(selected))
-                {
-                    self.clear_selection(cx);
-                }
+                self.sync_shown(cx);
                 self.sync_tree(cx);
                 self.sync_branches(cx);
                 cx.notify();
@@ -1986,21 +2030,57 @@ impl ReviewView {
                         refreshing: false,
                         pending: false,
                         _task: None,
+                        kept: None,
                     });
                 }
             }
         }
-        if let Some(sel) = &self.selection
-            && !self.worktrees.iter().any(|w| w.info.root == sel.worktree)
-        {
-            self.clear_selection(cx);
-        }
+        self.sync_shown(cx);
         for root in new_ones {
             self.refresh(&root, cx);
         }
         self.sync_tree(cx);
         self.sync_branches(cx);
         cx.notify();
+    }
+
+    /// Review follows the selected project. The worktree that is left keeps what Review showed of it
+    /// until its project closes, and Review shows it again when the project is selected.
+    fn sync_shown(&mut self, cx: &mut Context<Self>) {
+        let worktree = self.shown_worktree(cx);
+        if self.shown.worktree == worktree {
+            return;
+        }
+        let ui = self.session.read(cx).ui(cx);
+        let (mode, tree_open) = (diff_mode(ui.review_split), ui.review_tree);
+        let kept = self
+            .worktrees
+            .iter_mut()
+            .find(|w| Some(&w.info.root) == worktree.as_ref())
+            .and_then(|w| w.kept.take());
+        let next = kept.unwrap_or_else(|| Shown::new(worktree, mode, cx));
+        let left = std::mem::replace(&mut self.shown, next);
+        if let Some(w) = self
+            .worktrees
+            .iter_mut()
+            .find(|w| Some(&w.info.root) == left.worktree.as_ref())
+        {
+            w.kept = Some(left);
+        }
+        let picked = self.shown.picked.clone();
+        self.shown.diff.update(cx, |d, cx| {
+            d.set_mode(mode, cx);
+            d.set_selected_lines(picked, cx);
+        });
+        if !shows_again(self.shown.commit.as_ref(), tree_open) {
+            self.leave_shown(cx);
+        }
+        // The result of a read that still ran is lost, and the files can have changed meanwhile.
+        if let Some(b) = &mut self.shown.branch {
+            b.reading = false;
+        }
+        self.reload_shown_branch(cx);
+        self.revalidate_selection(cx);
     }
 
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
@@ -2070,10 +2150,9 @@ impl ReviewView {
                         Err(e) => w.status = Load::Failed(format!("{e:#}")),
                     }
                     let again = std::mem::take(&mut w.pending);
-                    // The rows of a shown branch are read apart from the status.
                     let status_row =
-                        |s: &ReviewSelection| s.worktree == root && s.category != Category::Branch;
-                    if this.selection.as_ref().is_some_and(status_row) {
+                        |s: &ReviewSelection| s.worktree == root && !is_snapshot(s.category);
+                    if this.shown.selection.as_ref().is_some_and(status_row) {
                         this.revalidate_selection(cx);
                     }
                     if again {
@@ -2086,26 +2165,20 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// After the rows were read again (the status, or a shown branch): keep the selection when it
-    /// still exists, reload its patch.
+    /// After the rows were read again (the status, or a shown branch), or their worktree shows
+    /// again: keep the selection when it still exists, reload its patch.
     fn revalidate_selection(&mut self, cx: &mut Context<Self>) {
-        let Some(sel) = self
-            .selection
-            .clone()
-            .filter(|s| s.category != Category::Commit)
-        else {
+        let Some(sel) = self.shown.selection.clone() else {
             return;
         };
-        let list = if sel.category == Category::Branch {
-            self.shown_branch
-                .as_ref()
-                .filter(|b| b.worktree == sel.worktree)
-                .and_then(|b| b.diff.rows())
-        } else {
-            self.worktrees
+        let list = match sel.category {
+            Category::Commit => self.shown.commit.as_ref().and_then(|c| c.changes.rows()),
+            Category::Branch => self.shown.branch.as_ref().and_then(|b| b.diff.rows()),
+            _ => self
+                .worktrees
                 .iter()
                 .find(|w| w.info.root == sel.worktree)
-                .and_then(|w| w.list_for(sel.category))
+                .and_then(|w| w.list_for(sel.category)),
         };
         let Some(list) = list else {
             return;
@@ -2117,30 +2190,28 @@ impl ReviewView {
                     category: change.category,
                     ..sel
                 };
-                self.selection = Some(sel.clone());
+                self.shown.selection = Some(sel.clone());
                 self.load_preview(sel, change, cx);
             }
             None => {
-                self.preview = Preview::Metadata(vec![
+                self.shown.preview = Preview::Metadata(vec![
                     "This change is no longer present.".into(),
                     "It was committed or reverted, or the file was removed.".into(),
                 ]);
-                self.selected_change = None;
-                self._preview_task = None;
-                self.diff
-                    .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+                self.shown.selected_change = None;
+                self.shown._preview_task = None;
+                self.clear_diff(cx);
                 cx.notify();
             }
         }
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.selection = None;
-        self.selected_change = None;
-        self.preview = Preview::None;
-        self._preview_task = None;
-        self.diff
-            .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+        self.shown.selection = None;
+        self.shown.selected_change = None;
+        self.shown.preview = Preview::None;
+        self.shown._preview_task = None;
+        self.clear_diff(cx);
     }
 
     fn select(&mut self, worktree: PathBuf, change: Change, cx: &mut Context<Self>) {
@@ -2149,16 +2220,13 @@ impl ReviewView {
             category: change.category,
             path: change.path.clone(),
         };
-        if self.selection.as_ref() != Some(&sel) {
+        if self.shown.selection.as_ref() != Some(&sel) {
             // Never show the previous file's diff (or its picked line) under the new header.
-            self.picked = None;
-            self.picture_zoom = Zoom::Fit;
-            self.shown_patch = None;
-            self.preview = Preview::Loading;
-            self.diff
-                .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
+            self.shown.picture_zoom = Zoom::Fit;
+            self.shown.preview = Preview::Loading;
+            self.clear_diff(cx);
         }
-        self.selection = Some(sel.clone());
+        self.shown.selection = Some(sel.clone());
         self.load_preview(sel, change, cx);
     }
 
@@ -2176,20 +2244,25 @@ impl ReviewView {
         } = &rows[ix]
         {
             self.select(worktree.clone(), list[*index].clone(), cx);
-            self.list_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+            self.shown
+                .list_scroll
+                .scroll_to_item(ix, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
 
     fn clear_diff(&mut self, cx: &mut Context<Self>) {
-        self.shown_patch = None;
-        self.diff
+        self.shown.patch = None;
+        self.shown.picked = None;
+        self.shown
+            .diff
             .update(cx, |d, cx| d.set_files(Vec::<DiffFile>::new(), cx));
     }
 
     /// The scale of Fit for the new picture, or for the old one when only it shows.
     fn picture_fit(&self, window: &mut Window, cx: &mut App) -> f32 {
-        self.preview
+        self.shown
+            .preview
             .pictures()
             .pop()
             .and_then(|picture| picture_size(&PictureSource::Bytes(picture), false, window, cx))
@@ -2205,35 +2278,35 @@ impl ReviewView {
         cx: &mut Context<Self>,
     ) {
         let fit = self.picture_fit(window, cx);
-        if let Some(zoom) = change(self.picture_zoom, fit) {
-            self.picture_zoom = zoom;
+        if let Some(zoom) = change(self.shown.picture_zoom, fit) {
+            self.shown.picture_zoom = zoom;
             cx.notify();
         }
     }
 
     fn load_preview(&mut self, sel: ReviewSelection, change: Change, cx: &mut Context<Self>) {
-        self.selected_change = Some(change.clone());
+        self.shown.selected_change = Some(change.clone());
         if matches!(change.kind, ChangeKind::Unmerged { .. }) {
-            self.preview = Preview::Metadata(vec![
+            self.shown.preview = Preview::Metadata(vec![
                 format!("Unmerged path ({}).", change.kind.describe()),
                 "Git has conflict stages for this file. Resolve the conflict in the Terminal (for example with your editor or `git mergetool`), then mark it as resolved with `git add`.".into(),
                 "RAD shows conflicts read-only and has no merge editor.".into(),
             ]);
-            self._preview_task = None;
+            self.shown._preview_task = None;
             self.clear_diff(cx);
             cx.notify();
             return;
         }
         if matches!(
-            self.preview,
+            self.shown.preview,
             Preview::None | Preview::Failed(_) | Preview::Metadata(_)
         ) {
-            self.preview = Preview::Loading;
+            self.shown.preview = Preview::Loading;
         }
         let worktree = sel.worktree.clone();
         let range = match change.category {
-            Category::Commit => self.shown_commit.as_ref().and_then(ShownCommit::range),
-            Category::Branch => self.shown_branch.as_ref().and_then(|b| b.diff.range()),
+            Category::Commit => self.shown.commit.as_ref().and_then(ShownCommit::range),
+            Category::Branch => self.shown.branch.as_ref().and_then(|b| b.diff.range()),
             _ => self
                 .worktrees
                 .iter()
@@ -2243,7 +2316,7 @@ impl ReviewView {
         let pictures = shows_as_pictures(change.path.as_path())
             .then(|| picture_targets(&worktree, &change))
             .filter(|sides| sides.iter().any(Option::is_some));
-        self._preview_task = Some(cx.spawn(
+        self.shown._preview_task = Some(cx.spawn(
             async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
                 let c = change.clone();
                 // Git and parsing both run off the UI thread.
@@ -2284,25 +2357,25 @@ impl ReviewView {
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // Drop replies for an older selection, category or worktree.
-                    if this.selection.as_ref() != Some(&sel) {
+                    if this.shown.selection.as_ref() != Some(&sel) {
                         return;
                     }
                     match loaded {
                         Loaded::Pictures([old, new]) => {
                             let (left, right) = sel.category.sides();
                             let side = |side, picture| PictureSide { side, picture };
-                            this.preview = Preview::Pictures([
+                            this.shown.preview = Preview::Pictures([
                                 old.map(|p| side(left, p)),
                                 new.map(|p| side(right, p)),
                             ]);
                             this.clear_diff(cx);
                         }
                         Loaded::Failed(e) => {
-                            this.preview = Preview::Failed(e);
+                            this.shown.preview = Preview::Failed(e);
                             this.clear_diff(cx);
                         }
                         Loaded::TooLarge => {
-                            this.preview = Preview::TooLarge;
+                            this.shown.preview = Preview::TooLarge;
                             this.clear_diff(cx);
                         }
                         Loaded::Patch {
@@ -2310,16 +2383,18 @@ impl ReviewView {
                             files: Ok(files),
                         } if !files.is_empty() => {
                             // A refresh with the same patch keeps the scroll position and selection.
-                            if !same_patch(this.shown_patch.as_ref(), &sel, &text)
-                                || !matches!(this.preview, Preview::Diff)
+                            if !same_patch(this.shown.patch.as_ref(), &sel, &text)
+                                || !matches!(this.shown.preview, Preview::Diff)
                             {
-                                this.diff.update(cx, |d, cx| d.set_files(files, cx));
-                                this.shown_patch = Some((sel.clone(), text));
+                                // The kit drops the picked line of the old patch without an event.
+                                this.shown.picked = None;
+                                this.shown.diff.update(cx, |d, cx| d.set_files(files, cx));
+                                this.shown.patch = Some((sel.clone(), text));
                             }
-                            this.preview = Preview::Diff;
+                            this.shown.preview = Preview::Diff;
                         }
                         Loaded::Patch { files: Ok(_), .. } => {
-                            this.preview = Preview::Metadata(vec![
+                            this.shown.preview = Preview::Metadata(vec![
                                 "Git reports this path as changed but produced no patch.".into(),
                                 format!("Change: {}", change.kind.describe()),
                             ]);
@@ -2334,7 +2409,7 @@ impl ReviewView {
                                 format!("Change: {}", change.kind.describe()),
                             ];
                             lines.extend(text.lines().take(40).map(str::to_string));
-                            this.preview = Preview::Metadata(lines);
+                            this.shown.preview = Preview::Metadata(lines);
                             this.clear_diff(cx);
                         }
                     }
@@ -2346,17 +2421,10 @@ impl ReviewView {
     }
 
     fn toggle_layout(&mut self, _: &ToggleDiffLayout, _: &mut Window, cx: &mut Context<Self>) {
-        let split = self.diff.read(cx).mode() == DiffMode::Unified;
-        self.diff.update(cx, |d, cx| {
-            d.set_mode(
-                if split {
-                    DiffMode::Split
-                } else {
-                    DiffMode::Unified
-                },
-                cx,
-            )
-        });
+        let split = self.shown.diff.read(cx).mode() == DiffMode::Unified;
+        self.shown
+            .diff
+            .update(cx, |d, cx| d.set_mode(diff_mode(split), cx));
         self.session
             .update(cx, |s, cx| s.update_ui(cx, |ui| ui.review_split = split));
     }
@@ -2370,6 +2438,7 @@ impl ReviewView {
         self.clear_selection(cx);
         for w in &mut self.worktrees {
             w.branch = Load::Loading;
+            w.kept = None;
         }
         self.refresh_all(cx);
         cx.notify();
@@ -2486,6 +2555,7 @@ impl ReviewView {
     fn base_changed(&mut self, worktree: &std::path::Path, cx: &mut Context<Self>) {
         let with_base = |c| matches!(c, Category::BranchCommits | Category::Branch);
         if self
+            .shown
             .selection
             .as_ref()
             .is_some_and(|s| s.worktree == worktree && with_base(s.category))
@@ -2494,10 +2564,12 @@ impl ReviewView {
         }
         if let Some(w) = self.worktrees.iter_mut().find(|w| w.info.root == worktree) {
             w.branch = Load::Loading;
+            w.kept = None;
             self.refresh(worktree, cx);
         }
         if let Some(b) = self
-            .shown_branch
+            .shown
+            .branch
             .as_mut()
             .filter(|b| b.worktree == worktree)
         {
@@ -2609,7 +2681,7 @@ impl ReviewView {
                         (Load::Ready(lists), Some(pick)) => !listed(pick, lists),
                         _ => false,
                     };
-                    let shown_gone = match (&b.lists, &this.shown_branch) {
+                    let shown_gone = match (&b.lists, &this.shown.branch) {
                         (Load::Ready(lists), Some(shown)) if shown.worktree == root => {
                             !listed(&TreePick::Branch(shown.name.clone()), lists)
                         }
@@ -2812,22 +2884,9 @@ impl ReviewView {
         cx.notify();
     }
 
-    /// The tree follows the shown worktree; a shown commit or branch of another worktree goes
-    /// away.
+    /// The tree follows the shown worktree.
     fn sync_tree(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_worktree(cx);
-        let other = |worktree: &PathBuf| Some(worktree) != shown.as_ref();
-        if self
-            .shown_commit
-            .as_ref()
-            .is_some_and(|c| other(&c.worktree))
-            || self
-                .shown_branch
-                .as_ref()
-                .is_some_and(|b| other(&b.worktree))
-        {
-            self.leave_shown(cx);
-        }
         let open = self.session.read(cx).ui(cx).review_tree;
         let current = self.tree.as_ref().map(|t| &t.worktree);
         if (open && current != shown.as_ref()) || (!open && self.tree.is_some()) {
@@ -2837,12 +2896,12 @@ impl ReviewView {
 
     /// Shows one commit's files in the list (a click in the Tree).
     fn show_commit(&mut self, worktree: PathBuf, commit: TreeCommit, cx: &mut Context<Self>) {
-        if let Some(c) = self.shown_commit.as_mut().filter(|c| c.id == commit.id) {
+        if let Some(c) = self.shown.commit.as_mut().filter(|c| c.id == commit.id) {
             c.details_closed = false;
             cx.notify();
             return;
         }
-        self.shown_branch = None;
+        self.shown.branch = None;
         self.clear_selection(cx);
         let (root, id) = (worktree.clone(), commit.id.clone());
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
@@ -2856,14 +2915,14 @@ impl ReviewView {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(c) = this.shown_commit.as_mut().filter(|c| c.id == id) {
+                if let Some(c) = this.shown.commit.as_mut().filter(|c| c.id == id) {
                     c.changes = Load::from_result(changes);
                     c.details = Load::from_result(details);
                     cx.notify();
                 }
             });
         });
-        self.shown_commit = Some(ShownCommit {
+        self.shown.commit = Some(ShownCommit {
             worktree,
             id: commit.id,
             changes: Load::Loading,
@@ -2879,17 +2938,17 @@ impl ReviewView {
     /// in the branch list). Nothing is checked out. A branch that shows already is read again: its
     /// rows and the selection stay meanwhile.
     fn show_branch(&mut self, worktree: PathBuf, name: String, cx: &mut Context<Self>) {
-        let diff = match self.shown_branch.take() {
+        let diff = match self.shown.branch.take() {
             Some(mut b) if b.worktree == worktree && b.name == name => {
                 if b.reading {
                     b.again = true;
-                    self.shown_branch = Some(b);
+                    self.shown.branch = Some(b);
                     return;
                 }
                 b.diff
             }
             _ => {
-                self.shown_commit = None;
+                self.shown.commit = None;
                 self.clear_selection(cx);
                 Load::Loading
             }
@@ -2909,7 +2968,8 @@ impl ReviewView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(b) = this
-                    .shown_branch
+                    .shown
+                    .branch
                     .as_mut()
                     .filter(|b| b.worktree == root && b.name == full)
                 else {
@@ -2922,7 +2982,7 @@ impl ReviewView {
                 if show {
                     b.diff = Load::from_result(read);
                     let branch_row = |s: &ReviewSelection| s.category == Category::Branch;
-                    if this.selection.as_ref().is_some_and(branch_row) {
+                    if this.shown.selection.as_ref().is_some_and(branch_row) {
                         this.revalidate_selection(cx);
                     }
                 }
@@ -2932,7 +2992,7 @@ impl ReviewView {
                 cx.notify();
             });
         });
-        self.shown_branch = Some(ShownBranch {
+        self.shown.branch = Some(ShownBranch {
             worktree,
             name,
             diff,
@@ -2945,24 +3005,23 @@ impl ReviewView {
 
     /// Reads the shown branch again: the Git folders or the base changed.
     fn reload_shown_branch(&mut self, cx: &mut Context<Self>) {
-        if let Some(b) = &self.shown_branch {
+        if let Some(b) = &self.shown.branch {
             self.show_branch(b.worktree.clone(), b.name.clone(), cx);
         }
     }
 
     /// The list shows a commit of the Tree or a branch of the branch list, not the mode's rows.
     fn shows_snapshot(&self) -> bool {
-        self.shown_commit.is_some() || self.shown_branch.is_some()
+        self.shown.commit.is_some() || self.shown.branch.is_some()
     }
 
     /// Goes back from a shown commit or branch to the mode's list.
     fn leave_shown(&mut self, cx: &mut Context<Self>) {
-        let commit = self.shown_commit.take().is_some();
-        let branch = self.shown_branch.take().is_some();
+        let commit = self.shown.commit.take().is_some();
+        let branch = self.shown.branch.take().is_some();
         if commit || branch {
-            let snapshot_row =
-                |s: &ReviewSelection| matches!(s.category, Category::Commit | Category::Branch);
-            if self.selection.as_ref().is_some_and(snapshot_row) {
+            let snapshot_row = |s: &ReviewSelection| is_snapshot(s.category);
+            if self.shown.selection.as_ref().is_some_and(snapshot_row) {
                 self.clear_selection(cx);
             }
             cx.notify();
@@ -3343,11 +3402,13 @@ impl ReviewView {
     /// Opens the picked line in Browse. A side that is in Git opens as a read-only snapshot, so an
     /// old-side line number is never applied to the current working file.
     fn open_in_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(sel), Some(change)) = (self.selection.clone(), self.selected_change.clone())
-        else {
+        let (Some(sel), Some(change)) = (
+            self.shown.selection.clone(),
+            self.shown.selected_change.clone(),
+        ) else {
             return;
         };
-        let picked = self.picked.clone();
+        let picked = self.shown.picked.clone();
         let side = picked
             .as_ref()
             .map(|p| p.side())
@@ -3389,7 +3450,7 @@ impl ReviewView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let selected = self.selection.as_ref().is_some_and(|s| {
+        let selected = self.shown.selection.as_ref().is_some_and(|s| {
             s.worktree == a.worktree && s.category == a.change.category && s.path == a.change.path
         });
         if !selected {
@@ -3486,7 +3547,7 @@ impl ReviewView {
                 TreeItem::Change { index, depth } => {
                     let change = &list[index];
                     // A row's own category: branch lists also hold Untracked rows.
-                    let selected = self.selection.as_ref().is_some_and(|s| {
+                    let selected = self.shown.selection.as_ref().is_some_and(|s| {
                         s.worktree == root && s.category == change.category && s.path == change.path
                     });
                     rows.push(Row::Change {
@@ -3571,7 +3632,8 @@ impl ReviewView {
                 refreshing: w.refreshing,
             });
             if let Some(c) = self
-                .shown_commit
+                .shown
+                .commit
                 .as_ref()
                 .filter(|c| c.worktree == w.info.root)
             {
@@ -3600,7 +3662,8 @@ impl ReviewView {
                 continue;
             }
             if let Some(b) = self
-                .shown_branch
+                .shown
+                .branch
                 .as_ref()
                 .filter(|b| b.worktree == w.info.root)
             {
@@ -4550,7 +4613,7 @@ impl ReviewView {
                 .collect::<Vec<_>>()
         })
         .size_full()
-        .track_scroll(&self.list_scroll)
+        .track_scroll(&self.shown.list_scroll)
         .into_any_element()
     }
 
@@ -4560,7 +4623,7 @@ impl ReviewView {
     /// closes the block until the commit is clicked in the Tree again. A tint and a thick line set
     /// it apart from the files. It grows up to half of the panel, then scrolls.
     fn render_commit_details(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let c = self.shown_commit.as_ref().filter(|c| !c.details_closed)?;
+        let c = self.shown.commit.as_ref().filter(|c| !c.details_closed)?;
         let theme = cx.theme().clone();
         let colors = crate::config::colors(cx);
         // A tint of the text color over the panel works in every theme.
@@ -4586,7 +4649,7 @@ impl ReviewView {
             .icon(Icon::new(IconName::X))
             .tooltip("Close the commit's details")
             .on_click(cx.listener(|this, _, _, cx| {
-                if let Some(c) = this.shown_commit.as_mut() {
+                if let Some(c) = this.shown.commit.as_mut() {
                     c.details_closed = true;
                     cx.notify();
                 }
@@ -4664,7 +4727,7 @@ impl ReviewView {
                 .icon(Icon::new(icon))
                 .label(label)
                 .on_click(cx.listener(|this, _, _, cx| {
-                    if let Some(c) = this.shown_commit.as_mut() {
+                    if let Some(c) = this.shown.commit.as_mut() {
                         c.message_expanded = !c.message_expanded;
                         cx.notify();
                     }
@@ -4691,7 +4754,7 @@ impl ReviewView {
     /// has since the base once they are counted. It has the tint and the line of the commit
     /// details.
     fn render_branch_block(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let b = self.shown_branch.as_ref()?;
+        let b = self.shown.branch.as_ref()?;
         let theme = cx.theme().clone();
         let colors = crate::config::colors(cx);
         let (name, kind) = branch_badge(&b.name);
@@ -4872,7 +4935,7 @@ impl ReviewView {
         };
         let lines: Arc<[TreeLine]> = history.lines.clone();
         let base_mark = history.base_mark.clone();
-        let shown = self.shown_commit.as_ref().map(|c| c.id.clone());
+        let shown = self.shown.commit.as_ref().map(|c| c.id.clone());
         let worktree = tree.worktree.clone();
         let current = self.checked_out_branch(&tree.worktree);
         let busy = self.remote_action.is_some();
@@ -5090,7 +5153,7 @@ impl ReviewView {
                         ),
                         PictureSource::Bytes(picture.clone()),
                         natural,
-                        self.picture_zoom,
+                        self.shown.picture_zoom,
                         // Both sides have the same size, so either one gives Fit its area.
                         self.picture_area.clone(),
                         cx,
@@ -5124,7 +5187,10 @@ impl ReviewView {
     }
 
     fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (Some(sel), change) = (self.selection.as_ref(), self.selected_change.as_ref()) else {
+        let (Some(sel), change) = (
+            self.shown.selection.as_ref(),
+            self.shown.selected_change.as_ref(),
+        ) else {
             return v_flex()
                 .size_full()
                 .items_center()
@@ -5141,7 +5207,7 @@ impl ReviewView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let picked = self.picked.as_ref().map(|p| {
+        let picked = self.shown.picked.as_ref().map(|p| {
             format!(
                 "{} line {}",
                 match p.side() {
@@ -5151,9 +5217,9 @@ impl ReviewView {
                 p.start()
             )
         });
-        let split = self.diff.read(cx).mode() == DiffMode::Split;
-        let zoom = (!self.preview.pictures().is_empty())
-            .then(|| (self.picture_zoom, self.picture_fit(window, cx)));
+        let split = self.shown.diff.read(cx).mode() == DiffMode::Split;
+        let zoom = (!self.shown.preview.pictures().is_empty())
+            .then(|| (self.shown.picture_zoom, self.picture_fit(window, cx)));
         let header = ui::header_line(cx)
             // Cut on the left, so the file name stays in sight.
             .child(Label::new(format!("{wt_name}: {}", sel.path.display())).text_xs().font_semibold().overflow_hidden().whitespace_nowrap().text_ellipsis_start())
@@ -5170,7 +5236,7 @@ impl ReviewView {
                     .keep_text_selection("review-actions")
                     .when_some(zoom, |h, (zoom, fit)| {
                         let set = cx.listener(|this, zoom: &Zoom, _, cx| {
-                            this.picture_zoom = *zoom;
+                            this.shown.picture_zoom = *zoom;
                             cx.notify();
                         });
                         h.child(zoom_buttons("review-picture-zoom", zoom, fit, move |zoom, window, cx| {
@@ -5191,7 +5257,7 @@ impl ReviewView {
                             .on_click(cx.listener(|this, _, window, cx| this.toggle_layout(&ToggleDiffLayout, window, cx))),
                     ),
             );
-        let body: AnyElement = match &self.preview {
+        let body: AnyElement = match &self.shown.preview {
             Preview::None => div().into_any_element(),
             Preview::Loading => Label::new(if shows_as_pictures(sel.path.as_path()) {
                 "Loading…"
@@ -5204,13 +5270,13 @@ impl ReviewView {
             // for then never comes, so its rows kept their old width: the first diff after the
             // start was narrow. When the diff's size changes, ask again once the frame is drawn.
             Preview::Diff => {
-                let (diff, size) = (self.diff.clone(), self.diff_size.clone());
-                let headers = file_headers(self.diff.read(cx).files());
+                let (diff, size) = (self.shown.diff.clone(), self.shown.diff_size.clone());
+                let headers = file_headers(self.shown.diff.read(cx).files());
                 div()
                     .size_full()
                     // No border of its own: the header, the bottom bar and the dividers draw its
                     // edges.
-                    .child(Diff::new(&self.diff).size_full().border_0().header_visible(headers))
+                    .child(Diff::new(&self.shown.diff).size_full().border_0().header_visible(headers))
                     .on_prepaint(move |bounds, window, cx| {
                         if size.replace(bounds.size) != bounds.size {
                             window.defer(cx, move |_, cx| diff.update(cx, |_, cx| cx.notify()));
@@ -5247,7 +5313,7 @@ impl ReviewView {
 
 impl Render for ReviewView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.preview.pictures();
+        let shown = self.shown.preview.pictures();
         for picture in stale_pictures(&self.drawn_pictures, &shown) {
             free_picture(&PictureSource::Bytes(picture), window, cx);
         }
@@ -5303,7 +5369,7 @@ impl Render for ReviewView {
             .iter()
             .find(|w| w.shown_for(selected))
             .and_then(|w| {
-                let shown = self.shown_branch.as_ref();
+                let shown = self.shown.branch.as_ref();
                 match shown.filter(|b| b.worktree == w.info.root) {
                     Some(b) => Some((w, &b.diff)),
                     None => (mode == ReviewMode::BranchCommits).then_some((w, &w.branch)),
@@ -5461,8 +5527,8 @@ impl Render for ReviewView {
             );
         let (can_commit, remote_ready) = (self.can_commit_now(cx), self.remote_ready(cx));
         let pull_request = self.pull_request_url(cx);
-        let can_open = self.selection.is_some() && self.selected_change.is_some();
-        let shows_pictures = !self.preview.pictures().is_empty();
+        let can_open = self.shown.selection.is_some() && self.shown.selected_change.is_some();
+        let shows_pictures = !self.shown.preview.pictures().is_empty();
         v_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -6428,6 +6494,68 @@ mod tests {
             .map(|i| format!("line {i}\n"))
             .collect();
         assert_eq!(message_view(&seven, false), (seven.clone(), None));
+    }
+
+    fn shown_commit(changes: Load<CommitChanges>) -> ShownCommit {
+        ShownCommit {
+            worktree: "/w1".into(),
+            id: "c1".into(),
+            changes,
+            details: Load::Loading,
+            message_expanded: false,
+            details_closed: false,
+            _task: None,
+        }
+    }
+
+    fn commit_files(paths: &[&str]) -> Load<CommitChanges> {
+        let file = |path: &&str| Change {
+            path: GitPath(path.as_bytes().to_vec()),
+            ..picture_change(Category::Commit, ChangeKind::Modified)
+        };
+        Load::Ready(CommitChanges {
+            parent: "c0".into(),
+            changes: paths.iter().map(file).collect(),
+        })
+    }
+
+    #[test]
+    fn the_open_file_of_a_commit_is_one_of_its_rows() {
+        let files = commit_files(&["a.txt", "b.txt"]);
+        let open = sel("/w1", Category::Commit, "b.txt");
+        let row = selected_row(files.rows().unwrap(), &open).unwrap();
+        assert_eq!(row.path.display(), "b.txt");
+        assert!(Load::<CommitChanges>::Loading.rows().is_none());
+        assert!(
+            Load::<CommitChanges>::Failed("x".into())
+                .rows()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn only_the_rows_of_a_commit_or_a_branch_are_read_apart_from_the_status() {
+        assert!(is_snapshot(Category::Commit) && is_snapshot(Category::Branch));
+        for category in [
+            Category::Conflicted,
+            Category::Changes,
+            Category::Untracked,
+            Category::BranchCommits,
+        ] {
+            assert!(!is_snapshot(category), "{category:?}");
+        }
+    }
+
+    #[test]
+    fn a_worktree_shows_its_commit_again_while_the_tree_is_open() {
+        let read = shown_commit(commit_files(&["a.txt"]));
+        assert!(shows_again(Some(&read), true));
+        assert!(!shows_again(Some(&read), false));
+        // A commit that was still read when the worktree was left would stay on "Reading…".
+        assert!(!shows_again(Some(&shown_commit(Load::Loading)), true));
+        assert!(shows_again(None, true));
+        assert!(!shows_again(None, false));
     }
 
     #[test]

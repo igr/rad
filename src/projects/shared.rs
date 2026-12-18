@@ -598,8 +598,7 @@ impl Projects {
         let Some(w) = self.index(key) else {
             return;
         };
-        if self.store.is_open_in(w, id) && self.store.windows[w].ui.selected_project != Some(id) {
-            self.store.windows[w].ui.selected_project = Some(id);
+        if self.store.select_project(w, id) {
             self.mark_dirty(cx);
             cx.emit(ProjectsEvent::SelectionChanged(key));
             cx.notify();
