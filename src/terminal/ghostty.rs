@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::ffi::{CString, c_void};
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::{Once, OnceLock};
@@ -570,7 +570,7 @@ unsafe extern "C-unwind" fn open_url(
     if catching && !url.is_null() && unsafe { msg_send![url, isFileURL] } {
         // The path as it was written, also when it is relative.
         // SAFETY: as above.
-        let path = unsafe { string(msg_send![url, relativePath]) };
+        let path = unsafe { crate::platform::ns_text(msg_send![url, relativePath]) };
         CAUGHT_LINK.with(|caught| *caught.borrow_mut() = Some(path));
         return Bool::YES;
     }
@@ -579,20 +579,6 @@ unsafe extern "C-unwind" fn open_url(
         Some(open) => unsafe { open(workspace, sel, url) },
         None => Bool::NO,
     }
-}
-
-/// The text of an `NSString`, which can be nil.
-unsafe fn string(text: *mut AnyObject) -> Option<String> {
-    if text.is_null() {
-        return None;
-    }
-    // SAFETY: `text` is an `NSString`; its UTF-8 lives while the string does.
-    let utf8: *const c_char = unsafe { msg_send![text, UTF8String] };
-    (!utf8.is_null()).then(|| {
-        unsafe { CStr::from_ptr(utf8) }
-            .to_string_lossy()
-            .into_owned()
-    })
 }
 
 /// The mouse buttons pressed in a terminal and not released yet.

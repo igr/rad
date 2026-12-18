@@ -138,6 +138,13 @@ pub struct OpenWithDefaultApp {
     pub path: std::path::PathBuf,
 }
 
+/// Browse's file tree: asks, then moves `path` to the Trash.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct MoveToTrash {
+    pub path: std::path::PathBuf,
+}
+
 /// Right-click menus of files and projects: copies `text`, a path.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = rad, no_json)]

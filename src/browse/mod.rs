@@ -39,7 +39,7 @@ use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
-    MoveTabLeft, MoveTabRight, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
+    MoveTabLeft, MoveTabRight, MoveToTrash, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
     PreviousFile, PreviousTab, ReimportProject, ReplaceInFile, RestartLanguageServer,
     RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOutline, TogglePreview,
     ZoomInPicture, ZoomOutPicture, step_index,
@@ -1114,6 +1114,41 @@ impl BrowseView {
         self.open_preview(id, DocUri::File(path), window, cx);
         if let (Some(p), Some(ix)) = (self.projects.get_mut(&id), row) {
             p.tree_scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
+        }
+    }
+
+    /// The file tree's Move to Trash: asks, then moves `path` to the Trash.
+    fn ask_move_to_trash(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+        let (title, text) = trash_question(&name, is_dir);
+        crate::app::confirm(
+            title,
+            text,
+            "Move to Trash",
+            move |this, window, cx| this.move_to_trash(&path, window, cx),
+            window,
+            cx,
+        );
+    }
+
+    /// Moves `path` to the Trash and closes the tabs of its files, or shows macOS's reason.
+    fn move_to_trash(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(reason) = crate::platform::move_to_trash(path) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let note = format!("Could not move {name} to the Trash: {reason}");
+            window.push_notification(Notification::error(note), cx);
+            return;
+        }
+        let ids: Vec<ProjectId> = self.projects.keys().copied().collect();
+        for id in ids {
+            let close = self.projects.get(&id).map_or_else(Vec::new, |p| {
+                let uris: Vec<&DocUri> = p.tabs.iter().map(|t| &t.uri).collect();
+                tabs_under(&uris, path)
+            });
+            for ix in close {
+                self.close_tab(id, ix, cx);
+            }
         }
     }
 
@@ -2361,6 +2396,27 @@ fn tab_tooltip(uri: &DocUri) -> String {
     }
 }
 
+/// The title and the text of the dialog of Move to Trash.
+fn trash_question(name: &str, is_dir: bool) -> (String, &'static str) {
+    let text = if is_dir {
+        "The folder and everything in it go to the Trash. You can get them back from there."
+    } else {
+        "You can get it back from the Trash."
+    };
+    (format!("Move “{name}” to the Trash?"), text)
+}
+
+/// The indexes of the tabs of the file `path` or of the files in the folder `path`, from the
+/// last to the first. Git snapshots are not files on disk, so their tabs stay.
+fn tabs_under(uris: &[&DocUri], path: &Path) -> Vec<usize> {
+    uris.iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, uri)| matches!(uri, DocUri::File(f) if f.starts_with(path)))
+        .map(|(ix, _)| ix)
+        .collect()
+}
+
 /// A tab for `uri`, read-only, with an empty editor until its text is loaded.
 fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<BrowseView>) -> Tab {
     let language = uri.language();
@@ -2534,9 +2590,9 @@ impl BrowseView {
                     let is_dir = row.entry.is_dir;
                     let is_selected = selected.as_ref() == Some(&path);
                     let (chevron, icon) = tree_row_icons(&row, dark);
-                    let menu_path = path.clone();
+                    let menu_path = row.target.clone();
                     let dragged = DraggedFile {
-                        path: path.clone(),
+                        path: row.target.clone(),
                         is_dir,
                     };
                     let el = ui::list_row(("tree-row", ix), is_selected, row_colors, cx)
@@ -2592,16 +2648,21 @@ impl BrowseView {
                     }
                     let copied = copy_reference(&menu_path, &root, "", 0..0);
                     el.context_menu(move |menu, _, _| {
-                        crate::app::path_items(menu, &menu_path, copied.clone()).when(
-                            !is_dir,
-                            |menu| {
+                        crate::app::path_items(menu, &menu_path, copied.clone())
+                            .when(!is_dir, |menu| {
                                 let path = menu_path.clone();
                                 menu.menu(
                                     "Open with Default App",
                                     Box::new(OpenWithDefaultApp { path }),
                                 )
-                            },
-                        )
+                            })
+                            .separator()
+                            .menu(
+                                "Move to Trash",
+                                Box::new(MoveToTrash {
+                                    path: menu_path.clone(),
+                                }),
+                            )
                     })
                     .into_any_element()
                 })
@@ -3931,6 +3992,9 @@ impl Render for BrowseView {
             .on_action(
                 cx.listener(|this, _: &NextFile, window, cx| this.step_file(true, window, cx)),
             )
+            .on_action(cx.listener(|this, a: &MoveToTrash, window, cx| {
+                this.ask_move_to_trash(a.path.clone(), window, cx)
+            }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.go_to_line(window, cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {
                 this.language
@@ -3962,7 +4026,7 @@ mod tests {
         Reveal, RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture, drop_place,
         is_definition_click, language_label, leads_to_definition, move_tab, nav_reply_action,
         released_uris, result_row_height, reveals_text, saved_active, tab_place, tab_title,
-        tab_tooltip, touch_recent, tree_file, tree_row_icons,
+        tab_tooltip, tabs_under, touch_recent, trash_question, tree_file, tree_row_icons,
     };
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
@@ -4223,6 +4287,46 @@ mod tests {
     }
 
     #[test]
+    fn the_trash_question_names_the_file_or_folder() {
+        assert_eq!(
+            trash_question("ž file.txt", false),
+            (
+                "Move “ž file.txt” to the Trash?".to_string(),
+                "You can get it back from the Trash."
+            )
+        );
+        assert_eq!(
+            trash_question("src", true),
+            (
+                "Move “src” to the Trash?".to_string(),
+                "The folder and everything in it go to the Trash. You can get them back from there."
+            )
+        );
+    }
+
+    #[test]
+    fn only_the_tabs_of_the_trashed_path_close() {
+        let file = |p: &str| DocUri::File(PathBuf::from(p));
+        let (a, b, c, d) = (
+            file("/p/src/a.rs"),
+            file("/p/src/x/b.rs"),
+            file("/p/src2/c.rs"),
+            file("/p/d.rs"),
+        );
+        let snapshot = DocUri::Git {
+            worktree: PathBuf::from("/p"),
+            rev: super::document::GitRev::Head,
+            path: crate::review::status::GitPath(b"src/a.rs".to_vec()),
+            blob: "abc".into(),
+        };
+        let uris = [&a, &snapshot, &b, &c, &d];
+        // From the last to the first, so that each close keeps the next index right.
+        assert_eq!(tabs_under(&uris, Path::new("/p/src")), vec![2, 0]);
+        assert_eq!(tabs_under(&uris, Path::new("/p/d.rs")), vec![4]);
+        assert_eq!(tabs_under(&uris, Path::new("/p/sr")), Vec::<usize>::new());
+    }
+
+    #[test]
     fn only_a_target_in_the_text_opens_an_svg_as_its_source() {
         assert!(reveals_text(&Reveal::Bytes(3..9)));
         assert!(reveals_text(&Reveal::Line(4)));
@@ -4268,6 +4372,7 @@ mod tests {
                 path: PathBuf::from("/p").join(name),
                 is_dir: false,
             },
+            target: PathBuf::from("/p").join(name),
             expanded: false,
             note: None,
         }
@@ -4397,6 +4502,7 @@ mod tests {
                 path: PathBuf::from("/p/src"),
                 is_dir,
             },
+            target: PathBuf::from("/p/src"),
             expanded,
             note: note.map(Into::into),
         }

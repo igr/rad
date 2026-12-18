@@ -1946,7 +1946,19 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `the_open_file_of_a_commit_is_one_of_its_rows`, `only_the_rows_of_a_commit_or_a_branch_are_read_apart_from_the_status` and `a_worktree_shows_its_commit_again_while_the_tree_is_open` failed first.
 - The first run of manual check #281 found two defects. A click on a project cleared the picked line before the project was left, because the kit clears a selection on every press outside it. Now the Projects bar, the title bar and the project chooser's menu keep it (`keep_text_selection`), as the buttons over the diff already did. The other one is older: when the open file changed on disk, the diff dropped its picked line, but the line over the diff still named it. Now both go. After the fixes, all steps of #281 passed on 2026-12-18.
 
+## Move to Trash in Browse (2026-12-18)
+
+- The owner asked for a Delete item in the right-click menu of the files and folders in Browse. It was built on 2026-12-10 on a branch that waited for its manual check. On 2026-12-18 the owner asked to finish it, and it came onto the main branch of that day.
+- The file tree's right-click menu now ends with Move to Trash, after a line, for files and folders. It asks first: “Move “name” to the Trash?”, with Move to Trash and Cancel. For a folder, the dialog says that everything in it goes to the Trash too.
+- RAD moves the item with `-[NSFileManager trashItemAtURL:resultingItemURL:error:]`, through `objc2`. This needs no new crate and no permission prompt. Finder's own way (AppleScript) gives Put Back for sure, but macOS then asks to let RAD control Finder. The owner chose the Trash over a delete for good, and a dialog over no dialog.
+- After the move, the tabs of the file, or of the files in the folder, close. Git snapshot tabs stay. The tree and Review update from the file watcher. When macOS cannot move the item, a popup with the red cross says why, and nothing changes. A link moves as a link, so the folder that it points to stays.
+- On a compact row such as `src/main/java`, the menu and a drag are now for the last folder, `java` (`Row::target`), and the dialog names it. Before, Copy Path, Reveal in Finder and a drag used the first folder, `src`. For Move to Trash that would take files that the tree does not show, such as hidden files in `src` or `src/main`.
+- The reason of macOS goes through `platform::ns_text`, which the links in the terminal also use. It takes a missing string, so a failed move without a reason does not crash RAD.
+- Manual check #242 ran on a small disk image, so nothing went to the owner's Trash. That volume's Trash had a Put Back record for each item, with its folder and its name, so Finder should offer Put Back. Nobody tried it in Finder yet.
+- The check found one defect: the popup for a refused move named the file twice (“Could not move file.txt to the Trash: “file.txt” couldn’t be moved to the trash because…”). RAD now uses macOS's short reason (`localizedFailureReason`): “Could not move file.txt to the Trash: You don’t have permission.”
+- Tests: `a_compact_row_stands_for_its_last_folder`, `move_to_trash_gives_the_reason_of_macos`, `a_missing_string_of_macos_has_no_text`, `the_trash_question_names_the_file_or_folder` and `only_the_tabs_of_the_trashed_path_close` are new. The platform test only tries a path that does not exist, so tests put nothing in the Trash. Manual check #242 passed in the light and the dark theme, except Put Back in Finder.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
 2. Optional: IME support in the terminal component (upstream).

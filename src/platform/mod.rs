@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use objc2::runtime::AnyObject;
+use objc2::{class, msg_send};
+
 /// The user's configured login shell from the password database, then `$SHELL`.
 pub fn user_login_shell() -> PathBuf {
     // SAFETY: getpwuid returns a pointer into static storage or null; we copy the string at once.
@@ -259,9 +262,81 @@ pub fn peek_exit(pid: i32) -> Option<String> {
     })
 }
 
+/// The text of an `NSString`, which can be nil.
+///
+/// # Safety
+/// `text` is nil or a live `NSString`.
+pub unsafe fn ns_text(text: *mut AnyObject) -> Option<String> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: `text` is an `NSString`; its UTF-8 lives while the string does.
+    let utf8: *const std::ffi::c_char = unsafe { msg_send![text, UTF8String] };
+    (!utf8.is_null()).then(|| {
+        unsafe { CStr::from_ptr(utf8) }
+            .to_string_lossy()
+            .into_owned()
+    })
+}
+
+/// Moves `path` to the macOS Trash (`-[NSFileManager trashItemAtURL:resultingItemURL:error:]`).
+/// A symbolic link moves as a link. The error is macOS's reason.
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let bytes = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
+    // Not `is_dir`, which follows a link: a folder URL of a link could move the folder it points to.
+    let is_dir = path.symlink_metadata().is_ok_and(|m| m.is_dir());
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: the arguments match the selectors, and the objects live in this pool.
+        unsafe {
+            let url: *mut AnyObject = msg_send![
+                class!(NSURL),
+                fileURLWithFileSystemRepresentation: bytes.as_ptr(),
+                isDirectory: is_dir,
+                relativeToURL: std::ptr::null_mut::<AnyObject>()
+            ];
+            let manager: *mut AnyObject = msg_send![class!(NSFileManager), defaultManager];
+            let mut error: *mut AnyObject = std::ptr::null_mut();
+            let moved: bool = msg_send![
+                manager,
+                trashItemAtURL: url,
+                resultingItemURL: std::ptr::null_mut::<*mut AnyObject>(),
+                error: &mut error
+            ];
+            if moved {
+                return Ok(());
+            }
+            let reason = if error.is_null() {
+                None
+            } else {
+                ns_text(msg_send![error, localizedFailureReason])
+                    .or_else(|| ns_text(msg_send![error, localizedDescription]))
+            };
+            Err(reason.unwrap_or_else(|| "macOS gave no reason".into()))
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn move_to_trash_gives_the_reason_of_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("ž file.txt");
+        let reason = move_to_trash(&missing).unwrap_err();
+        assert_ne!(reason, "macOS gave no reason");
+        // The popup names the file before the reason.
+        assert!(!reason.contains("ž file.txt"), "{reason}");
+    }
+
+    #[test]
+    fn a_missing_string_of_macos_has_no_text() {
+        // SAFETY: nil is allowed.
+        assert_eq!(unsafe { ns_text(std::ptr::null_mut()) }, None);
+    }
 
     #[test]
     fn home_folder_is_shown_as_tilde() {

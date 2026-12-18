@@ -13,6 +13,7 @@ Test Mac: Apple M4 Max, macOS 27.2.1. Date: 2026-11-26.
 | Linux, Windows | Unsupported (first release) |
 | Themes (`default-light`, `default-dark`, own files) | Unit-tested; View → Theme: GUI unverified |
 | Git colors in the Browse file tree | Verified headless (status mapping); GUI unverified |
+| Move to Trash for a file or folder in the Browse file tree | Verified headless in part (`move_to_trash_gives_the_reason_of_macos`, `only_the_tabs_of_the_trashed_path_close`, `a_compact_row_stands_for_its_last_folder`); UI: see #242 |
 | Code font (`theme.code_font`) for the Browse editor and the Review diff | Verified headless (reading the keys, fallback for a missing font); GUI unverified |
 | `config.json` theme (appearance, Projects bar colors), reload on window activation | Verified headless (file handling and color parsing); GUI unverified |
 | Projects bar toggle (button, menu, ⌘P) | GUI unverified |

@@ -24,6 +24,9 @@ pub enum DirState {
 pub struct Row {
     pub depth: usize,
     pub entry: Entry,
+    /// What the row's name leads to: the entry, or the last folder of a compact row. The row's
+    /// menu and a drag of it are for this path.
+    pub target: PathBuf,
     pub expanded: bool,
     /// Set for placeholder rows such as "Loading…" or an error.
     pub note: Option<String>,
@@ -388,6 +391,7 @@ impl FileTree {
                     path: dir.join("\u{0}loading"),
                     is_dir: false,
                 },
+                target: dir.to_path_buf(),
                 expanded: false,
                 note: Some("Loading…".into()),
             }),
@@ -398,6 +402,7 @@ impl FileTree {
                     path: dir.join("\u{0}error"),
                     is_dir: false,
                 },
+                target: dir.to_path_buf(),
                 expanded: false,
                 note: Some(format!("Cannot list folder: {e}")),
             }),
@@ -407,6 +412,7 @@ impl FileTree {
                         rows.push(Row {
                             depth,
                             entry: e.clone(),
+                            target: e.path.clone(),
                             expanded: false,
                             note: None,
                         });
@@ -424,6 +430,7 @@ impl FileTree {
                         .collect::<Vec<_>>()
                         .join("/");
                     let expanded = self.expanded.contains(&e.path);
+                    let last = chain.last().expect("a chain has a head");
                     rows.push(Row {
                         depth,
                         entry: Entry {
@@ -431,11 +438,11 @@ impl FileTree {
                             path: e.path.clone(),
                             is_dir: true,
                         },
+                        target: last.clone(),
                         expanded,
                         note: None,
                     });
                     if expanded {
-                        let last = chain.last().expect("a chain has a head");
                         self.push_rows(last, depth + 1, rows);
                     }
                 }
@@ -650,6 +657,23 @@ mod tests {
             ]
         );
         assert_eq!(tree.rows()[0].entry.path, root.join("src"));
+    }
+
+    #[test]
+    fn a_compact_row_stands_for_its_last_folder() {
+        let (_dir, root, mut tree) = src_open(true);
+        let targets = |tree: &FileTree| -> Vec<PathBuf> {
+            tree.rows().into_iter().map(|r| r.target).collect()
+        };
+        let java = root.join("src/main/java");
+        let inside = [java.join("com"), java.join("Main.java")];
+        let readme = root.join("README.md");
+        assert_eq!(targets(&tree)[0], java);
+        assert_eq!(targets(&tree)[1..3], inside);
+        assert_eq!(targets(&tree)[3], readme);
+        // Closed, the row keeps its name, so it still stands for the last folder.
+        tree.toggle(&root.join("src"));
+        assert_eq!(targets(&tree), [java, readme]);
     }
 
     #[test]
@@ -1119,6 +1143,7 @@ mod tests {
                 path: PathBuf::from(path),
                 is_dir: false,
             },
+            target: PathBuf::from(path),
             expanded: false,
             note: None,
         }
