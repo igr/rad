@@ -2001,6 +2001,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Codex shows the sign for work also while it starts its MCP servers. So the dot of a new session can take the warning color before the first prompt. RAD cannot tell this from work, and a rule for sessions without a name could miss the end of a review that is the first command.
 - Tests, each failed first: `rad_icons_are_found_by_name`, `codexs_title_names_its_session`, `codexs_title_ends_with_the_repositorys_folder_cut_at_24_letters` and `a_session_waits_once_codex_stops_working`. `only_codexs_sessions_take_codexs_title` fails without the check for Codex. Manual check #286 passed on 2026-12-21 in a RAD Test copy, in both themes. The owner tried the real Codex there, and it worked.
 
+## The Terminal view without a top row (2026-12-21)
+
+- The ▷ buttons in the Terminal view's top row were too noisy for the owner, who thought of one ▷ New… in their place. The + beside the tabs already opens the New Session page, which has the same buttons and the past sessions. From a drawing of three versions, the owner chose the one without a top row.
+- The tabs are now at the top of the Terminal view. Split Right and Split Down are icons at the right end of the tabs, with their old tooltips, and grey where they do nothing. Rename stays on a double-click on the tab and in the tab's right-click menu. This replaces the top row of 2026-12-09.
+- A new session takes two clicks from another session: +, then its button on the page. The terminal is 29 pt higher.
+- `render_top_row` and `rename_target`, with its test, are gone. No new unit test: only the layout changed. Manual check #287 passed in RAD Test copies, in both themes.
+- Not changed: the site's two Terminal pictures still show the top row.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

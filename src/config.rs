@@ -168,7 +168,7 @@ impl Agents {
     }
 
     /// The agents that are on, in the order of `Agent::ALL`, each with the command that starts
-    /// it: the New Session page and the Terminal top row show a button for each.
+    /// it: the New Session page shows a button for each.
     pub fn enabled_commands(&self) -> Vec<(Agent, ShellCommand)> {
         Agent::ALL
             .into_iter()

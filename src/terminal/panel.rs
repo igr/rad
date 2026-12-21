@@ -137,9 +137,8 @@ impl ProjectTabs {
         self.selected = Some(Tab::New);
     }
 
-    /// Session `id` started and shows. `from_page`: it started from the New Session page, or from
-    /// the top row while the New Session tab showed; that tab closes. Any other start leaves an
-    /// open New Session tab open.
+    /// Session `id` started and shows. `from_page`: it started from the New Session page, whose tab
+    /// closes. Any other start leaves an open New Session tab open.
     fn started(&mut self, id: TerminalSessionId, from_page: bool) {
         if from_page {
             self.new_open = false;
@@ -230,20 +229,6 @@ fn split_target(shown: Tab, splits: &[Split]) -> Option<TerminalSessionId> {
     match shown {
         Tab::Session(id) if !splits.iter().any(|s| s.has(id)) => Some(id),
         _ => None,
-    }
-}
-
-/// The session that Rename renames: the half of the shown tab that has the focus. `None` for the
-/// New Session tab.
-fn rename_target(shown: Tab, splits: &[Split]) -> Option<TerminalSessionId> {
-    match shown {
-        Tab::Session(id) => Some(
-            splits
-                .iter()
-                .find(|s| s.first == id)
-                .map_or(id, Split::focused),
-        ),
-        Tab::New => None,
     }
 }
 
@@ -842,8 +827,8 @@ impl TerminalPanel {
         self.start_in(project, command, false, window, cx);
     }
 
-    /// Starts a session and shows its tab. `from_page`: from the New Session page, or from the top
-    /// row while the New Session tab shows; that tab closes then.
+    /// Starts a session and shows its tab. `from_page`: from the New Session page, whose tab closes
+    /// then.
     fn start_in(
         &mut self,
         project: ProjectId,
@@ -1321,7 +1306,8 @@ impl TerminalPanel {
         rows
     }
 
-    /// The selected project's row: a tab for each session, the New Session tab, then +.
+    /// The selected project's row: a tab for each session, the New Session tab, then +. At the right
+    /// end, the icons of Split Right and Split Down, grey where they do nothing.
     fn render_tabs(
         &self,
         project: ProjectId,
@@ -1332,6 +1318,24 @@ impl TerminalPanel {
     ) -> impl IntoElement {
         let has_sessions = self.has_sessions(project);
         let session_tabs = row.iter().filter(|t| matches!(t, Tab::Session(_))).count();
+        let cannot_split = split_target(shown, &self.splits).is_none();
+        let splits = [
+            (
+                "Split Right",
+                "⌘D",
+                IconName::Columns2,
+                SplitDirection::Right,
+            ),
+            ("Split Down", "⇧⌘D", IconName::Rows2, SplitDirection::Down),
+        ]
+        .map(|(name, keys, icon, direction)| {
+            ui::line_button(name)
+                .accessibility_label(name)
+                .icon(Icon::new(icon))
+                .tooltip(format!("{name} ({keys})"))
+                .disabled(cannot_split)
+                .on_click(cx.listener(move |this, _, window, cx| this.split(direction, window, cx)))
+        });
         let mut tabs = h_flex()
             .id("terminal-tabs")
             .min_w_0()
@@ -1457,72 +1461,7 @@ impl TerminalPanel {
                         this.drop_session(project, d, None, window, cx)
                     })),
             )
-    }
-
-    /// The row at the top, as in Browse and Review. At the left end, Terminal and a button for each
-    /// agent that is on start a session in a new tab, as the New Session page does; the page's tab
-    /// closes when it shows. Each has the ▶ of Start Again, not its command's icon, and the
-    /// tooltip "Start new <name> session". At the right end, Rename, Split Right and Split Down,
-    /// each grey where its action does nothing.
-    fn render_top_row(
-        &self,
-        project: ProjectId,
-        shown: Tab,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let rename = rename_target(shown, &self.splits);
-        let cannot_split = split_target(shown, &self.splits).is_none();
-        let agents = crate::config::agents(cx).enabled_commands();
-        let commands = std::iter::once(None).chain(agents.into_iter().map(|(_, c)| Some(c)));
-        let starts = commands.enumerate().map(|(ix, command)| {
-            let name = command
-                .as_ref()
-                .map_or("Terminal", |c| c.name.as_str())
-                .to_string();
-            ui::line_button(("terminal-start", ix))
-                .accessibility_label(name.clone())
-                .icon(Icon::new(IconName::Play))
-                .tooltip(format!("Start new {name} session"))
-                .label(name)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_in(project, command.clone(), shown == Tab::New, window, cx)
-                }))
-        });
-        ui::top_row(cx)
-            .children(starts)
-            .child(div().flex_1())
-            .child(
-                ui::line_button("terminal-rename")
-                    .icon(Icon::new(IconName::Pencil))
-                    .label("Rename")
-                    .tooltip("Or double-click the session's tab")
-                    .disabled(rename.is_none())
-                    .on_click(move |_, window, cx| {
-                        if let Some(id) = rename {
-                            window.dispatch_action(Box::new(RenameSession { id }), cx)
-                        }
-                    }),
-            )
-            .child(
-                ui::line_button("terminal-split-right")
-                    .icon(Icon::new(IconName::Columns2))
-                    .label("Split Right")
-                    .tooltip("Split Right (⌘D)")
-                    .disabled(cannot_split)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split(SplitDirection::Right, window, cx)
-                    })),
-            )
-            .child(
-                ui::line_button("terminal-split-down")
-                    .icon(Icon::new(IconName::Rows2))
-                    .label("Split Down")
-                    .tooltip("Split Down (⇧⌘D)")
-                    .disabled(cannot_split)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.split(SplitDirection::Down, window, cx)
-                    })),
-            )
+            .child(h_flex().flex_none().px_2().gap_1().children(splits))
     }
 
     /// The New Session page: the start buttons, with the Claude and Codex folders.
@@ -1824,7 +1763,6 @@ impl Render for TerminalPanel {
                 };
                 v_flex()
                     .size_full()
-                    .child(self.render_top_row(project, shown, cx))
                     .child(self.render_tabs(project, &row, shown, dark, cx))
                     .child(div().flex_1().min_h_0().child(main))
             }
@@ -1944,8 +1882,8 @@ mod tests {
     use super::{
         ProjectTabs, SessionState, Split, SplitDirection, Tab, TerminalSessionId, claude_title,
         clicked_path, codex_title, command_line, drop_target, half_focused, is_second, move_target,
-        moved_sessions, neighbor_tab, not_found_note, rename_target, row, share_at, split_closed,
-        split_restarted, split_target, tab_session, terminate_question,
+        moved_sessions, neighbor_tab, not_found_note, row, share_at, split_closed, split_restarted,
+        split_target, tab_session, terminate_question,
     };
     use crate::config::ShellCommand;
     use crate::projects::model::ProjectId;
@@ -2452,21 +2390,6 @@ mod tests {
         // Codex ended, and the shell runs.
         assert_eq!(after(Waiting, "/Users/me/prj/rad"), Running);
         assert_eq!(after(Exited, "⠋ Fix the login | rad"), Exited);
-    }
-
-    #[test]
-    fn rename_renames_the_half_of_the_shown_tab_that_has_the_focus() {
-        assert_eq!(rename_target(Tab::Session(s(3)), &[split()]), Some(s(3)));
-        assert_eq!(rename_target(Tab::Session(s(1)), &[split()]), Some(s(2)));
-        let first_focused = Split {
-            second_focused: false,
-            ..split()
-        };
-        assert_eq!(
-            rename_target(Tab::Session(s(1)), &[first_focused]),
-            Some(s(1))
-        );
-        assert_eq!(rename_target(Tab::New, &[split()]), None);
     }
 
     #[test]
