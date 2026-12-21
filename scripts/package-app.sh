@@ -6,6 +6,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
 
 "$ROOT/scripts/bootstrap-zig.sh" >/dev/null
+# rustup's cargo reads rust-toolchain.toml. Homebrew's does not.
+export PATH="$HOME/.cargo/bin:$PATH"
 cargo build --release --locked
 
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

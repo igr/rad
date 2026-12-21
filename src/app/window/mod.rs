@@ -660,9 +660,12 @@ impl RadWindow {
 
     /// About RAD: the app icon, what the name stands for, the version and a link to the website.
     fn show_about(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        window.open_dialog(cx, |dialog, _, cx| {
+        let focus = cx.focus_handle();
+        let content = focus.clone();
+        window.open_dialog(cx, move |dialog, _, cx| {
             dialog.w(px(300.)).child(
                 v_flex()
+                    .track_focus(&content)
                     .items_center()
                     .gap_3()
                     .py_4()
@@ -681,6 +684,8 @@ impl RadWindow {
                     ),
             )
         });
+        // A dialog focuses its first control, the link, and Enter would open the website.
+        focus.focus(window, cx);
     }
 
     fn set_build_root(&mut self, _: &SetBuildRoot, _: &mut Window, cx: &mut Context<Self>) {
@@ -779,7 +784,9 @@ impl RadWindow {
                 .title("Language Settings")
                 .w(px(620.))
                 .child(view.clone())
-                .footer(ok_cancel_footer("Save and Restart Servers", false))
+                .footer(ok_cancel_footer(
+                    Button::new("ok").label("Save and Restart Servers"),
+                ))
                 .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
         });
     }
@@ -798,7 +805,7 @@ impl RadWindow {
                 .title("Agent Settings")
                 .w(px(480.))
                 .child(view.clone())
-                .footer(ok_cancel_footer("Save", false))
+                .footer(ok_cancel_footer(Button::new("ok").label("Save")))
                 .on_ok(move |_, _, cx| v.update(cx, |v, cx| v.save(cx)))
         });
     }

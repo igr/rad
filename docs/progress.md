@@ -2009,7 +2009,24 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `render_top_row` and `rename_target`, with its test, are gone. No new unit test: only the layout changed. Manual check #287 passed in RAD Test copies, in both themes.
 - Not changed: the site's two Terminal pictures still show the top row.
 
+## GPUI Kit 1.1.0 (2026-12-21)
+
+- The owner asked for the update of GPUI Kit, from 0.11.0 to 1.1.0. It uses the official `gpui` 0.3.0, not the snapshot `gpui-pre` 0.3.14, and it needs Rust 1.100.
+- The library now does some things in another way. RAD's code changed so that these stay as they were:
+  - Terminal: a native view takes the mouse input from what is over it, unless that blocks the mouse. Such a layer hears only the press, no moves and no scrolling. So the terminal's layer for the mouse now blocks it (`occlude`).
+  - Questions: a dialog now focuses its first button, Cancel, and Enter takes the focused button. `confirm` focuses its OK button. Delete Branch and Force Push now use `confirm` too.
+  - Agent Settings and Language Settings: a focused check box or button takes Enter for itself, so Enter has a key binding there (`SETTINGS_CONTEXT`) that saves.
+  - About: the text has the focus, not the link, so Enter closes the dialog and does not open the website.
+  - Selected text: the library no longer limits `selection.background` to 30% opacity. The two built-in themes give that opacity now. A user's own theme needs it too.
+- `open_window` now returns a task. RAD registers the window while it opens, and forgets it when it cannot open.
+- One thing is different now: when an editor becomes read-only, the library clears its undo history. So after ⌘E, and ⌘E again, ⌘Z has nothing to undo. The library has no option for it. ⌘S in edit mode keeps the history.
+- What looks different: an empty check box has a darker border, because the library now draws it with `muted_foreground`. There is no theme value for the border alone; the owner keeps the darker border. The main button of a question, and the first check box of Agent Settings, show a focus ring. The focus ring of a text field in a dialog is no longer cut off at the top. Force Push and Delete Branch have two wide buttons, as RAD's other questions.
+- The comments and docs called the terminal's native view gpui-fast's. It is GPUI's own; RAD's macOS build has no gpui-fast.
+- Not used: `gpui_kit::test` can test views, dialogs and keys without a window on the screen. It needs more crates.
+- Tests: `selected_text_shows_in_the_editor_the_panels_and_the_commits_details` and `each_shortcut_reaches_its_action` failed first. The focus of the dialogs and the terminal's mouse have no unit test. Manual check #288 passed in RAD Test copies in both themes, except the drop of a file from Finder, which was not run.
+- At each start the library writes one warning about the font `gpui-kit-font-that-is-not-installed`. It is a probe of the library (`theme/mono_font.rs`), not a problem in RAD.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the pointer's shape over the line of a split tab (#270), and the drop of a file from Finder on the terminal with GPUI Kit 1.1.0 (#288).
 2. Optional: IME support in the terminal component (upstream).

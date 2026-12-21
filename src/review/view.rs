@@ -3242,27 +3242,18 @@ impl ReviewView {
                             return show_failure(title, format!("{e:#}"), window, cx);
                         }
                     };
-                    let weak = cx.entity().downgrade();
-                    let title = SharedString::from(format!("Delete Branch {name}?"));
-                    let note = SharedString::from(delete_note(&name, own));
-                    window.open_alert_dialog(cx, move |alert, _, _| {
-                        let (weak, worktree, name) = (weak.clone(), worktree.clone(), name.clone());
-                        alert
-                            .title(title.clone())
-                            .description(note.clone())
-                            .confirm()
-                            .ok_text("Delete Branch")
-                            .cancel_text("Cancel")
-                            .on_ok(move |_, window, cx| {
-                                let name = name.clone();
-                                let action = RemoteAction::DeleteBranch { name, own };
-                                let worktree = worktree.clone();
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.run_remote_in(worktree, action, window, cx)
-                                });
-                                true
-                            })
-                    });
+                    crate::app::confirm(
+                        format!("Delete Branch {name}?"),
+                        delete_note(&name, own),
+                        "Delete Branch",
+                        move |this, window, cx| {
+                            let name = name.clone();
+                            let action = RemoteAction::DeleteBranch { name, own };
+                            this.run_remote_in(worktree.clone(), action, window, cx)
+                        },
+                        window,
+                        cx,
+                    );
                 });
             },
         )
@@ -3271,26 +3262,16 @@ impl ReviewView {
 
     /// Force Push replaces the remote branch: ask first.
     fn confirm_force_push(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let weak = cx.entity().downgrade();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let weak = weak.clone();
-            alert
-                .title("Force Push?")
-                .description(
-                    "Force Push replaces the remote branch with this branch. Commits that are \
-                     only on the remote branch are lost. Git refuses the push when the remote \
-                     branch changed after your last fetch (--force-with-lease).",
-                )
-                .confirm()
-                .ok_text("Force Push")
-                .cancel_text("Cancel")
-                .on_ok(move |_, window, cx| {
-                    let _ = weak.update(cx, |this, cx| {
-                        this.run_remote(RemoteAction::ForcePush, window, cx)
-                    });
-                    true
-                })
-        });
+        crate::app::confirm(
+            "Force Push?",
+            "Force Push replaces the remote branch with this branch. Commits that are only on the \
+             remote branch are lost. Git refuses the push when the remote branch changed after \
+             your last fetch (--force-with-lease).",
+            "Force Push",
+            |this, window, cx| this.run_remote(RemoteAction::ForcePush, window, cx),
+            window,
+            cx,
+        );
     }
 
     /// Review's bottom bar, under the diff and the Tree as Browse's is under the editor and the

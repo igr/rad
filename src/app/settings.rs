@@ -15,6 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::app::SETTINGS_CONTEXT;
 use crate::config::{AgentSettings, Agents};
 use crate::language::LanguageManager;
 use crate::language::launch::{JDT_MIN_JAVA, java_major};
@@ -291,6 +292,7 @@ impl Render for LanguageSettingsView {
                 .children(rows)
         };
         v_flex()
+            .key_context(SETTINGS_CONTEXT)
             .gap_4()
             .w(px(560.))
             .child(group(
@@ -411,6 +413,7 @@ impl Render for AgentSettingsView {
             })
             .collect();
         v_flex()
+            .key_context(SETTINGS_CONTEXT)
             .gap_4()
             .w(px(420.))
             .children(blocks)

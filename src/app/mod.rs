@@ -12,7 +12,7 @@ pub mod windows;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, WindowExt as _,
     button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogClose, DialogFooter},
+    dialog::{Confirm, DialogAction, DialogClose, DialogFooter},
     input::{Input, InputState},
     label::Label,
     notification::Notification,
@@ -219,6 +219,9 @@ pub const TERMINAL_CONTEXT: &str = "Terminal";
 /// A picture in Browse or Review, while it has the keyboard focus: ⌘= ⌘+ ⌘- ⌘0 zoom it.
 pub const PICTURE_CONTEXT: &str = "RadPicture";
 
+/// The content of Language Settings and Agent Settings, where Enter saves.
+pub const SETTINGS_CONTEXT: &str = "RadSettings";
+
 /// Keys that GPUI Kit binds at the window root but that a focused terminal must receive:
 /// Tab/Shift-Tab (completion, Claude Code mode switching) and Cmd-C (copy selection).
 pub fn terminal_passthrough_bindings() -> Vec<KeyBinding> {
@@ -305,6 +308,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-]", SwitchHalf, Some(TERMINAL_VIEW_CONTEXT)),
         KeyBinding::new("cmd-l", GoToLine, Some(BROWSE_CONTEXT)),
         KeyBinding::new("escape", CloseFindInProject, Some(FIND_IN_PROJECT_CONTEXT)),
+        // A focused check box or button would take Enter for itself.
+        KeyBinding::new(
+            "enter",
+            Confirm { secondary: false },
+            Some(SETTINGS_CONTEXT),
+        ),
         // The code font, from every view.
         KeyBinding::new("cmd-=", IncreaseFontSize, Some(WINDOW_CONTEXT)),
         KeyBinding::new("cmd-+", IncreaseFontSize, Some(WINDOW_CONTEXT)),
@@ -609,7 +618,7 @@ fn terminal_menu() -> Menu {
     ])
 }
 
-/// An alert with Cancel and `ok`; `on_ok` runs on the entity of `cx`.
+/// An alert with Cancel and `ok`, which Enter takes too; `on_ok` runs on the entity of `cx`.
 pub fn confirm<T: 'static>(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
@@ -621,19 +630,23 @@ pub fn confirm<T: 'static>(
     let (title, text) = (title.into(), text.into());
     let this = cx.entity().downgrade();
     let on_ok = std::rc::Rc::new(on_ok);
+    let focus = cx.focus_handle();
+    let ok_focus = focus.clone();
     window.open_alert_dialog(cx, move |alert, _, _| {
         let (this, on_ok) = (this.clone(), on_ok.clone());
         alert
             .title(title.clone())
             .description(text.clone())
-            .confirm()
-            .ok_text(ok)
-            .cancel_text("Cancel")
+            .footer(ok_cancel_footer(
+                Button::new("ok").label(ok).track_focus(&ok_focus),
+            ))
             .on_ok(move |_, window, cx| {
                 let _ = this.update(cx, |this, cx| on_ok(this, window, cx));
                 true
             })
     });
+    // A dialog focuses its first button, Cancel, and Enter would take that one.
+    focus.focus(window, cx);
 }
 
 /// A dialog with one name field, its text selected; `on_ok` gets the name as typed and runs on
@@ -665,7 +678,9 @@ pub fn name_dialog<T: 'static>(
                         .text_color(cx.theme().muted_foreground),
                 )
             }))
-            .footer(ok_cancel_footer(ok, blank))
+            .footer(ok_cancel_footer(
+                Button::new("ok").label(ok).disabled(blank),
+            ))
             .on_ok(move |_, _, cx| {
                 let text = input2.read(cx).value().to_string();
                 let Some(name) = group_name(&text).map(str::to_string) else {
@@ -682,10 +697,11 @@ pub fn name_dialog<T: 'static>(
     });
 }
 
-pub fn ok_cancel_footer(ok: impl Into<SharedString>, disabled: bool) -> DialogFooter {
+/// Cancel, and `ok` as the main button.
+pub fn ok_cancel_footer(ok: Button) -> DialogFooter {
     DialogFooter::new()
-        .child(DialogClose::new().child(Button::new("cancel").label("Cancel").outline()))
-        .child(DialogAction::new().child(Button::new("ok").label(ok).primary().disabled(disabled)))
+        .child(DialogClose::new().trigger(|cancel| cancel.label("Cancel")))
+        .child(DialogAction::new().child(ok.primary()))
 }
 
 /// The version as About shows it. Releases are numbered 1, 2, 3…; Cargo needs three parts, so
@@ -1217,6 +1233,9 @@ mod tests {
         // ⌘Enter in the commit message goes to the message field, which commits.
         let message = ["Root", WINDOW_CONTEXT, REVIEW_CONTEXT, "Input"];
         assert!(found("cmd-enter", &message).is_none());
+        // Enter in Language Settings and Agent Settings saves, also on a check box or a button.
+        let settings = ["Root", "Dialog", "DialogContent", SETTINGS_CONTEXT];
+        assert!(does("enter", &settings, &Confirm { secondary: false }));
         // ⌘E: edit mode in Browse. Review opens the file of the selected row there, in edit mode.
         for names in [&editor[..], &browse_view[..], &review[..], &message[..]] {
             assert!(does("cmd-e", names, &ToggleEditMode), "cmd-e in {names:?}");

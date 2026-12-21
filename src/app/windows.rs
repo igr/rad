@@ -71,22 +71,28 @@ fn open(
     options.display_id = display;
     options.window_min_size = Some(size(px(720.), px(480.)));
     options.app_id = Some("dev.oblac.rad".into());
-    match gpui_kit::open_window(options, cx, |window, cx| {
-        cx.new(|cx| RadWindow::new(key, notices, window, cx))
-    }) {
-        Ok((handle, view)) => cx.default_global::<OpenWindows>().0.push(OpenWindow {
+    let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+        let view = cx.new(|cx| RadWindow::new(key, notices, window, cx));
+        cx.default_global::<OpenWindows>().0.push(OpenWindow {
             key,
-            handle,
+            handle: window.window_handle(),
             view: view.downgrade(),
-        }),
-        Err(e) => {
-            log::error!("cannot open window: {e:#}");
+        });
+        view
+    });
+    cx.spawn(async move |cx| {
+        let Err(e) = opened.await else {
+            return;
+        };
+        log::error!("cannot open window: {e:#}");
+        cx.update(|cx| {
             projects(cx).update(cx, |p, cx| p.forget_window(key, cx));
             if count(cx) == 0 {
                 cx.quit();
             }
-        }
-    }
+        });
+    })
+    .detach();
 }
 
 /// Opens the windows that were open at quit, from back to front, each at its place. With none,

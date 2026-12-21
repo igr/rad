@@ -56,7 +56,7 @@
     "secondary.active.background": "#2B2D30",
     "secondary.foreground": "#D1D3D9",
     "secondary.hover.background": "#40434A",
-    "selection.background": "#3871E1",
+    "selection.background": "#3871E14D",
     "sidebar.background": "#26282C",
     "sidebar.accent.background": "#33353B",
     "sidebar.accent.foreground": "#D1D3D9",

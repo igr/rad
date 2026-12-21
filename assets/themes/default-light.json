@@ -48,7 +48,7 @@
     "secondary.active.background": "neutral-300",
     "secondary.foreground": "neutral-900",
     "secondary.hover.background": "#d4d4d4",
-    "selection.background": "#55a0fc",
+    "selection.background": "#55a0fc4d",
     "sidebar.background": "#fafafa",
     "sidebar.accent.background": "#e5e5e5",
     "sidebar.accent.foreground": "#171717",

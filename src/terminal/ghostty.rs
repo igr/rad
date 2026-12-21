@@ -1,8 +1,8 @@
-//! The terminal: gpui-libghostty's Ghostty surface, shown through a gpui-fast native view.
+//! The terminal: gpui-libghostty's Ghostty surface, shown through a GPUI native view.
 //!
 //! gpui-libghostty's own adapter (`bind_gpui!`) puts the surface's view on top of GPUI's view,
 //! over every menu and dialog GPUI draws. Here the surface's view sits in a view of RAD's that
-//! gpui-fast shows under GPUI's drawing, so menus and dialogs cover the live terminal. The rest
+//! GPUI shows under its own drawing, so menus and dialogs cover the live terminal. The rest
 //! follows that adapter (gpui-libghostty, MIT; see `THIRD_PARTY_NOTICES.md`).
 
 use std::cell::RefCell;
@@ -36,9 +36,9 @@ use raw_window_handle::{
 pub struct Terminal {
     // Dropped before `view` and `holder`: the surface's view is a child of `holder`.
     surface: NativeSurface,
-    /// `holder` as gpui-fast shows it.
+    /// `holder` as GPUI shows it.
     view: NativeView,
-    /// The view the surface's view fills. gpui-fast gives it the element's bounds.
+    /// The view the surface's view fills. GPUI gives it the element's bounds.
     holder: Retained<AnyObject>,
     theme: TerminalThemeState,
     focus: FocusHandle,
@@ -81,7 +81,7 @@ impl Terminal {
         // SAFETY: a new view, made on the main thread.
         let holder: Retained<AnyObject> = unsafe { msg_send![class!(NSView), new] };
         let parent = NonNull::from(&*holder).cast::<c_void>();
-        // SAFETY: `holder` is a live NSView in no view hierarchy. gpui-fast puts it in the
+        // SAFETY: `holder` is a live NSView in no view hierarchy. GPUI puts it in the
         // window, so the surface starts in a window, as with gpui-libghostty's adapter.
         let view = unsafe { NativeView::new(parent, window, cx) }
             .map_err(|error| format!("show the terminal: {error}"))?;
@@ -220,7 +220,7 @@ impl Terminal {
         }
     }
 
-    /// Gives the surface the holder's size, once gpui-fast has given the holder `bounds`.
+    /// Gives the surface the holder's size, once GPUI has given the holder `bounds`.
     /// Returns whether it had.
     fn update_frame(&mut self, bounds: Bounds<Pixels>, scale_factor: f64) -> bool {
         super::scale::sync_layer_scale(&self.holder, scale_factor);
@@ -327,12 +327,15 @@ impl Render for Terminal {
         self.sync_focus(window);
         self.start_ticking(cx);
         let terminal = cx.entity().downgrade();
-        // Over the native view, which takes the mouse input of what is behind it.
-        let mut input = div().absolute().inset_0().on_mouse_move(cx.listener(
-            |terminal, event: &MouseMoveEvent, _, _| {
+        // Over the native view, which takes the mouse input of what is behind it, and of what is
+        // over it without blocking the mouse.
+        let mut input = div()
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_move(cx.listener(|terminal, event: &MouseMoveEvent, _, _| {
                 terminal.mouse_position(event.position, event.modifiers);
-            },
-        ));
+            }));
         for button in [
             gpui::MouseButton::Left,
             gpui::MouseButton::Middle,
@@ -342,8 +345,6 @@ impl Render for Terminal {
                 .on_mouse_down(
                     button,
                     cx.listener(|terminal, event, window, cx| {
-                        // The native view's element would take the focus otherwise.
-                        window.prevent_default();
                         terminal.mouse_down(event, window, cx)
                     }),
                 )
@@ -467,7 +468,7 @@ unsafe impl Encode for Rect {
     );
 }
 
-/// Whether gpui-fast has given the holder, `holder` points wide and high, the element's size
+/// Whether GPUI has given the holder, `holder` points wide and high, the element's size
 /// `bounds`.
 fn fills(holder: [f64; 2], bounds: gpui::Size<Pixels>) -> bool {
     (holder[0] - f64::from(f32::from(bounds.width))).abs() < 1.
@@ -677,7 +678,7 @@ mod tests {
         // The holder still has the size from before a resize.
         assert!(!fills([800., 500.], bounds));
         assert!(fills([800., 600.], bounds));
-        // gpui-fast rounds frames to device pixels.
+        // GPUI rounds frames to device pixels.
         assert!(fills([800.5, 599.5], bounds));
     }
 

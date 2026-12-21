@@ -2167,6 +2167,9 @@ mod tests {
                 let ratio = contrast(shown, color);
                 assert!(ratio >= 1.25, "selection on {under}, {name}: {ratio}");
             }
+            // The kit draws it as it is, and the text must stay readable through it.
+            let opacity = kit.selection.a;
+            assert!((opacity - 0.3).abs() < 0.01, "selection, {name}: {opacity}");
         }
     }
 
