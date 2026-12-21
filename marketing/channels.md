@@ -1,10 +1,11 @@
 # Where to share RAD
 
-Checked on 2026-12-18. Rules change, so read them on the page before you post. Reddit does not let scripts read its pages, so its rules here come from third-party guides. More texts and facts: [about.md](about.md).
+Checked on 2026-12-18, and Reddit and Product Hunt again on 2026-12-21. Rules change, so read them on the page before you post. Reddit does not let scripts read its pages, so its rules here come from guides that quote them. More texts and facts: [about.md](about.md).
 
 ## For every post
 
 - Say that you made RAD, and that you build it with Claude Code.
+- Use your own words. Hacker News and Product Hunt forbid comments made by AI, and several subreddits remove AI text.
 - Never ask for votes. Hacker News and Product Hunt both forbid it.
 - Post in one place at a time, on a day when you can answer comments.
 
@@ -13,11 +14,10 @@ Checked on 2026-12-18. Rules change, so read them on the page before you post. R
 Start where a mistake costs little. Keep Hacker News and Product Hunt for later: a second try there is hard.
 
 1. GitHub lists
-2. r/ClaudeCode, and Claude's own form
-3. r/macapps
-4. Hacker News
-5. Product Hunt and DevHunt
-6. Newsletters, and your own accounts (the note in [about.md](about.md))
+2. Reddit, in the order of the table below, and Claude's own form
+3. Hacker News
+4. Product Hunt and DevHunt
+5. Newsletters, and your own accounts (the note in [about.md](about.md))
 
 ## GitHub lists
 
@@ -35,9 +35,21 @@ A native macOS app to browse code, run AI coding agents in terminals, and review
 | [awesome-mac](https://github.com/jaywcjlove/awesome-mac) | 121,000 | Pull request: one line under "AI Tools", in all four README files |
 | [awesome-claude-code](https://github.com/hesreallyhim/awesome-claude-code) | 60,000 | Only [their web form](https://github.com/hesreallyhim/awesome-claude-code/issues/new?template=recommend-resource.yml), and you must write it yourself. A project must be 14 days old, which RAD is |
 
+## Reddit
+
+| Order | Where | Members | What they want |
+| --- | --- | --- | --- |
+| 1 | r/ClaudeCode | 546,000 | A detailed post (see below) |
+| 2 | r/codex | 242,000 | A showcase with real detail about Codex. The Codex tabs in RAD 37 fit well ([guide](https://rankhog.com/subreddits/codex)) |
+| 3 | r/SideProject | 920,000 | No written rules. Say what RAD does and ask for feedback on one thing ([guide](https://rankhog.com/subreddits/sideproject)) |
+| 4 | r/coolgithubprojects | 145,000 | No written rules. Link the repository, not the website ([guide](https://rankhog.com/subreddits/coolgithubprojects)) |
+| 5 | r/macapps | 269,000 | Karma, an older account and their approval (see below) |
+| 6 | r/ClaudeAI | 1.3 million | More than 100 karma, and a post that explains how Claude helped ([guide](https://rankhog.com/subreddits/claudeai)). In December their bot still moved such a post to the megathread ([one developer's report](https://github.com/alecldarlow-cell/dailynoodle/issues/242)) |
+| 7 | r/opencodeCLI | 66,000 | A post about OpenCode in RAD, not only about RAD ([guide](https://rankhog.com/subreddits/opencodecli)) |
+
 ## r/ClaudeCode
 
-A simple share goes into the weekly showcase thread. A post of its own must explain what you built, how you used Claude Code, and what you learned ([guide](https://rankhog.com/subreddits/claudecode)).
+A simple share goes into the weekly showcase thread. A post of its own must explain what you built, how you used Claude Code, and what you learned ([guide](https://rankhog.com/subreddits/claudecode)). Do one of the two, because their rules forbid repeated promotion. Choose a flair. A good picture is `site/images/review-dark.png`.
 
 For the thread:
 
@@ -47,7 +59,12 @@ I built RAD with Claude Code: a free, open source Mac app for working with Claud
 https://igr.github.io/rad/
 ```
 
-For a post of its own, you have good material: 33 releases since 2026-12-01, 588 automatic tests, and 276 manual checks in `docs/manual-checks.md`. Only you can write what you learned.
+For a post of its own, these are the facts on 2026-12-21. Only you can say what you learned from them.
+
+- The first commit was on 2026-11-26. There are 37 releases since 2026-12-01, and 632 automatic tests.
+- `docs/manual-checks.md` has 289 manual checks. 25 of them found a bug that the tests had missed. In #201, for example, a click beside the tabs took the focus from the terminal.
+- On the first day, one of Claude's test keystrokes went to another app. Now Claude tests a copy of RAD, and only when you are away.
+- You asked Claude to remove things too: the step to stage, the top row of the Terminal view, and Back and Forward.
 
 ## Claude's own form
 
@@ -89,7 +106,9 @@ Hi, I'm the developer.
 
 ## Product Hunt
 
-You need a personal account, and a new account must get access before it can post ([help](https://help.producthunt.com/posting/how-to-post-a-product)). Add at least two pictures. The recommended size is 1270 × 760, so crop the ones in `site/images/`.
+- You need a personal account with your real name and photo. A new account must wait one week, or subscribe to their newsletter ([access](https://help.producthunt.com/en/articles/481909-how-can-i-get-access-to-post)).
+- Launch in January, because their guide says to avoid holidays. You can schedule up to 30 days ahead, and a launch starts at 12:01 AM Pacific Time ([date](https://help.producthunt.com/en/articles/17734355-3-set-your-goals-and-pick-your-launch-date)).
+- The limits below come from [their guide to the form](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page).
 
 Tagline (60 characters at most):
 
@@ -97,21 +116,31 @@ Tagline (60 characters at most):
 Read code, run AI agents, review every change
 ```
 
-Description (keep it under 260 characters):
+Description (500 characters at most):
 
 ```text
-A native Mac app for coding with AI agents. Read the code, run Claude, Codex, OpenCode or Antigravity in real terminals, and review every change before you commit it. Free and open source, with no account and no telemetry.
+AI agents write a lot of code, and somebody has to read it. RAD is a native Mac app for developers who work with them. Browse the code with Go to Definition. Run Claude, Codex, OpenCode or Antigravity in real terminals. The tab shows when Claude or Codex is finished or needs you. Then review every change as a diff, check the files you want, and commit them. Free and open source, with no account and no telemetry. It needs a Mac with Apple Silicon.
 ```
 
-First comment, from you:
+| Field | Value |
+| --- | --- |
+| Link | https://igr.github.io/rad/ |
+| Extra link, and the open source field | https://github.com/igr/rad |
+| Logo | `site/icon.png` |
+| Pricing | Free |
+| Launch tags (3 at most) | Developer Tools, Artificial Intelligence, Mac |
+| Role | I made this |
+| Pictures (1 at least, 3 or more are better) | 1270 × 760. The ones in `site/images/` are higher: add a border at the sides, because a crop cuts the title bar. Use the dark ones, in the order Review, Browse, Terminal |
 
-```text
-Hi, I'm Igor. I built RAD for myself: AI agents write a lot of code, and I want to read it before I commit it.
+**Write the first comment yourself.** Product Hunt forbids comments made by AI ([rule](https://help.producthunt.com/en/articles/10030102-commenting-guidelines)), so there is no text to copy here. Answer these questions:
 
-It has three views for each project. Browse is for reading the code, Terminal is for running the agents, and Review is for checking the changes and committing them. There are no plugins and few settings.
-
-It needs a Mac with Apple Silicon. What would you miss first in Review?
-```
+- Who are you, in one line?
+- What annoyed you when you checked an agent's work before RAD?
+- What do Browse, Terminal and Review do? One line each.
+- Who is it for?
+- What is different? Review has its own view beside the agents' terminals, and there are no plugins and few settings.
+- What is missing? There is no Intel version and no merge editor, and you install the agents yourself.
+- What feedback do you want? For example, what would people miss first in Review?
 
 ## DevHunt
 
@@ -133,6 +162,10 @@ https://github.com/igr/rad
 | Place | Why |
 | --- | --- |
 | r/opensource | Bans projects that are built with AI or made for AI. It also asks for a year of maintenance and about three contributors ([report](https://www.theregister.com/a/5305392)) |
-| r/rust | You must confirm that the project has no significant AI-generated content ([one developer's report](https://dev.to/madsendev/i-built-something-good-with-ai-now-some-developer-communities-dont-want-to-see-it-20mo)) |
+| r/rust | An app that is only written in Rust is off-topic ([guide](https://rankhog.com/subreddits/rust)). You must also confirm that the project has no significant AI-generated content ([one developer's report](https://dev.to/madsendev/i-built-something-good-with-ai-now-some-developer-communities-dont-want-to-see-it-20mo)) |
+| r/commandline | No apps without a command line, and no projects around AI ([guide](https://rankhog.com/subreddits/commandline)) |
+| r/MacOS | App posts only on Saturdays (UTC), and only from established repositories. RAD's is new ([guide](https://rankhog.com/subreddits/macos)) |
+| r/vibecoding | Developer tools need approval through their community on X first ([guide](https://rankhog.com/subreddits/vibecoding)) |
+| r/ChatGPTCoding | Free projects go into a weekly thread. A post of its own needs approval ([guide](https://rankhog.com/subreddits/chatgptcoding)) |
 | Lobsters | By invitation only. New users cannot share their own work for 70 days ([rules](https://lobste.rs/about)) |
 | This Week in Rust | Takes no more project news ([notice](https://github.com/rust-lang/this-week-in-rust/issues/8575)) |
