@@ -2026,6 +2026,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: `selected_text_shows_in_the_editor_the_panels_and_the_commits_details` and `each_shortcut_reaches_its_action` failed first. The focus of the dialogs and the terminal's mouse have no unit test. Manual check #288 passed in RAD Test copies in both themes, except the drop of a file from Finder, which was not run.
 - At each start the library writes one warning about the font `gpui-kit-font-that-is-not-installed`. It is a probe of the library (`theme/mono_font.rs`), not a problem in RAD.
 
+## Long notes in Language Settings (2026-12-21)
+
+- Found in the run of #288, and also in RAD 36: with a long path in the note "Automatic: …", the row "Java runtime for JDT LS" was wider than the dialog. Its field started further to the left than the others, and its Choose… button was cut off.
+- GPUI takes the whole length of a text, without line breaks, as the smallest width of a flex item. So the column with the field and the note grew. It now has `min_w_0`, and the note wraps. All rows of the dialog use this column.
+- No new unit test: only the layout changed. Manual check #289 passed in RAD Test copies, in both themes.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the pointer's shape over the line of a split tab (#270), and the drop of a file from Finder on the terminal with GPUI Kit 1.1.0 (#288).
