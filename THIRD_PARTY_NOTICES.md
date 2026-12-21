@@ -9,6 +9,7 @@ RAD is built from the components below. Each keeps its own license; full texts a
 | Ghostty terminal core and renderer | 1.4.0 (commit 83fb956) | MIT | statically linked through `gpui-libghostty` |
 | Lucide icons | 1.43.0 | ISC | embedded SVGs through `gpui-kit-assets` |
 | Material Icon Theme (file icons) | 5.40.0 | MIT, Copyright (c) 2025 Material Extensions | 86 SVG files in `assets/icons` (file icons, the folder icon, and the Claude, OpenCode and Antigravity icons; Antigravity's is the theme's `gemini-ai.svg`), embedded; license text in `assets/icons/LICENSE-material-icon-theme` |
+| Lobe Icons (Codex icon) | 1.107.0 | MIT, Copyright (c) 2023 LobeHub | `assets/icons/codex.svg`, embedded; license text in `assets/icons/LICENSE-lobe-icons` |
 | Tree-sitter grammars | see crates below | MIT | statically linked |
 
 Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.98.1. External programs RAD runs but does not ship: Git, the user's shell, JDT LS (EPL-2.0), Kotlin LSP (Apache-2.0).

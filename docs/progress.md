@@ -1990,6 +1990,17 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Locate turns the switch off for a file without a change. Go to File does not, because it is for all files.
 - Tests: `changed_files_show_with_their_folders_open`, `only_changed_files_of_the_project_on_disk_show`, `the_changed_files_wait_for_git_and_can_be_none`, `a_closed_folder_of_changed_files_stays_closed_and_a_new_one_opens`, `the_file_tree_shows_only_changed_files_and_comes_back_as_it_was`, `only_changed_files_show_in_place_of_find_in_project`, `go_to_file_keeps_only_the_changed_files`, `a_file_that_the_tree_hides_can_be_located_among_the_changed_files`, `locate_shows_an_unchanged_file_among_all_files` and the test of the View menu failed first. Manual check #285 passed in a RAD Test copy.
 
+## Codex's icon, and the name and the dot of its tab (2026-12-21)
+
+- The owner asked for a Codex icon, and for the name of Codex's session on its tab, as a Claude tab has it.
+- The icon is `assets/icons/codex.svg`, so `rad_icon("codex", …)` finds it again and no other code changed. Its shape and its colors come from the Codex icon of Lobe Icons (MIT), without the white tile of its color version. One file fits light and dark themes. The picture that RAD had before 2026-12-09 was OpenAI's app artwork, without a license to publish it. The license text is next to the icon, and `scripts/notices.py` writes its row.
+- Codex writes the terminal's title too. By default it is a sign, the session's name and the project: `⠋ Fix the login | rad`. This comes from the source of Codex 0.179.0, the version on the owner's Mac; Codex 0.150 did not write the name yet. Codex names a session by itself after the first prompt, and `/rename` changes the name.
+- `codex_title` takes only a title that ends with the name of the session's folder, or of a folder above it, because Codex writes the repository's folder. So a shell that shows `git log | head` as its title does not rename the tab. Codex cuts a project's name to 24 letters, with "..." at its end.
+- Without a name Codex writes only the project. The tab then has the command's name, so the old name goes after `/new`.
+- The owner then chose the dot too. While Codex works, the sign is a moving Braille character; when it asks the user, the title starts with "[ ! ] Action Required", and the "!" blinks. So the tab's dot follows Codex with the same `SessionState` as for Claude.
+- Codex shows the sign for work also while it starts its MCP servers. So the dot of a new session can take the warning color before the first prompt. RAD cannot tell this from work, and a rule for sessions without a name could miss the end of a review that is the first command.
+- Tests, each failed first: `rad_icons_are_found_by_name`, `codexs_title_names_its_session`, `codexs_title_ends_with_the_repositorys_folder_cut_at_24_letters` and `a_session_waits_once_codex_stops_working`. `only_codexs_sessions_take_codexs_title` fails without the check for Codex. Manual check #286 passed on 2026-12-21 in a RAD Test copy, in both themes. The owner tried the real Codex there, and it worked.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

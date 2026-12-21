@@ -42,17 +42,17 @@ pub struct TerminalSessionId(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SessionState {
     Running,
-    /// Claude works, as its title shows.
+    /// Claude or Codex works, as its title shows.
     Working,
-    /// Claude stopped working: it is finished or needs the user.
+    /// Claude or Codex stopped working: it is finished or needs the user.
     Waiting,
     Exited,
 }
 
 impl SessionState {
-    /// The state after a new terminal title. `works`: whether Claude works, when the title is
-    /// Claude's. A session waits only after Claude worked, so it does not wait when the user turned
-    /// off the sign for work in Claude's titles.
+    /// The state after a new terminal title. `works`: whether the agent works, when the title is
+    /// Claude's or Codex's. A session waits only after the agent worked, so it does not wait when
+    /// the user turned off the sign for work in the agent's titles.
     fn titled(self, works: Option<bool>) -> Self {
         match (self, works) {
             (Self::Exited, _) => Self::Exited,
@@ -1022,11 +1022,14 @@ impl TerminalPanel {
         let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) else {
             return;
         };
-        let (works, name) = claude_title(s.command.as_ref(), title).unzip();
+        let command = s.command.as_ref();
+        let (works, name) = claude_title(command, title)
+            .or_else(|| codex_title(command, &s.cwd, title))
+            .unzip();
         let state = s.state.titled(works);
         let name = name.filter(|name| !s.renamed && *name != s.title);
-        // Claude's symbol changes about each second while it works: only a new state or name draws
-        // again.
+        // The sign for work in the title changes each second in Claude and ten times a second in
+        // Codex: only a new state or name draws again.
         if state == s.state && name.is_none() {
             return;
         }
@@ -1723,6 +1726,42 @@ fn claude_title(command: Option<&ShellCommand>, title: &str) -> Option<(bool, St
     Some((works, name))
 }
 
+/// As [`claude_title`], for a session of Codex in `folder`. Its titles are `<name> | <project>`,
+/// after a sign while Codex works or asks the user. The project is the folder's name, or the name
+/// of the repository's folder above it: a shell's titles, before and after Codex runs, do not end
+/// that way. Without a name Codex writes only the project.
+fn codex_title(
+    command: Option<&ShellCommand>,
+    folder: &Path,
+    title: &str,
+) -> Option<(bool, String)> {
+    let command = command.filter(|c| c.icon.as_deref() == Some(Agent::Codex.program()))?;
+    // ● shows that Codex's microphone is on.
+    let title = title.trim_start_matches("● ");
+    // The dots (⠋ ⠙) move while Codex works.
+    let working = title.strip_prefix(|c| matches!(c, '\u{2800}'..='\u{28ff}'));
+    let title = working.map_or(title, str::trim_start);
+    let title = ["[ ! ] Action Required | ", "[ . ] Action Required | "]
+        .iter()
+        .find_map(|sign| title.strip_prefix(sign))
+        .unwrap_or(title);
+    let (name, project) = title.rsplit_once(" | ").unwrap_or(("", title));
+    // Codex cuts a long name and ends it with "...".
+    let is_project = |folder: &str| match project.strip_suffix("...") {
+        Some(start) => folder.starts_with(start),
+        None => folder == project,
+    };
+    folder
+        .ancestors()
+        .filter_map(|f| f.file_name()?.to_str())
+        .any(is_project)
+        .then(|| match name {
+            "" => command.name.clone(),
+            name => name.into(),
+        })
+        .map(|name| (working.is_some(), name))
+}
+
 /// The icon of a command and of its sessions: the command's own icon, or the terminal icon.
 /// `dark`: the theme is dark.
 fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
@@ -1736,7 +1775,7 @@ fn command_icon(command: Option<&ShellCommand>, dark: bool) -> AnyElement {
 }
 
 /// The color of a session's state, in the session's tab: while it runs, the green of the
-/// Projects bar's open mark; while Claude waits for the user, orange; once it exited, red.
+/// Projects bar's open mark; while its agent waits for the user, orange; once it exited, red.
 fn state_color(state: SessionState, cx: &App) -> Hsla {
     match state {
         SessionState::Running | SessionState::Working => {
@@ -1904,7 +1943,7 @@ mod tests {
 
     use super::{
         ProjectTabs, SessionState, Split, SplitDirection, Tab, TerminalSessionId, claude_title,
-        clicked_path, command_line, drop_target, half_focused, is_second, move_target,
+        clicked_path, codex_title, command_line, drop_target, half_focused, is_second, move_target,
         moved_sessions, neighbor_tab, not_found_note, rename_target, row, share_at, split_closed,
         split_restarted, split_target, tab_session, terminate_question,
     };
@@ -2304,6 +2343,69 @@ mod tests {
     }
 
     #[test]
+    fn codexs_title_names_its_session() {
+        let codex = agent_command("Codex", "codex");
+        let folder = Path::new("/Users/me/prj/rad");
+        let name = |title: &str| codex_title(Some(&codex), folder, title).map(|(_, name)| name);
+        for title in [
+            "Fix the login | rad",
+            // Codex works. The second title is with its microphone on.
+            "⠋ Fix the login | rad",
+            "● ⠙ Fix the login | rad",
+            // Codex asks the user, with a sign that blinks.
+            "[ ! ] Action Required | Fix the login | rad",
+            "[ . ] Action Required | Fix the login | rad",
+        ] {
+            assert_eq!(name(title).as_deref(), Some("Fix the login"), "{title}");
+        }
+        assert_eq!(name("a | b | rad").as_deref(), Some("a | b"));
+        // A session without a name yet, also after /new.
+        for title in ["rad", "⠋ rad", "[ ! ] Action Required | rad"] {
+            assert_eq!(name(title).as_deref(), Some("Codex"), "{title}");
+        }
+        // The shell's titles, before Codex starts and after it ends.
+        for title in [
+            "codex ~/prj/rad",
+            "~/prj/rad",
+            "/Users/me/prj/rad",
+            "git log | head",
+            "",
+        ] {
+            assert_eq!(name(title), None, "{title}");
+        }
+    }
+
+    #[test]
+    fn codexs_title_ends_with_the_repositorys_folder_cut_at_24_letters() {
+        let codex = agent_command("Codex", "codex");
+        let name = |folder: &str, title: &str| {
+            codex_title(Some(&codex), Path::new(folder), title).map(|(_, name)| name)
+        };
+        // The project is a folder of the repository.
+        let inside = "/Users/me/prj/rad/site";
+        let named = Some("Fix the login".to_string());
+        assert_eq!(name(inside, "Fix the login | rad"), named);
+        assert_eq!(name(inside, "Fix the login | radio"), None);
+        let long = "/Users/me/prj/a-folder-with-a-very-long-name";
+        assert_eq!(
+            name(long, "Fix the login | a-folder-with-a-very-..."),
+            named
+        );
+        assert_eq!(name(long, "Fix the login | another-folder-with-a..."), None);
+    }
+
+    #[test]
+    fn only_codexs_sessions_take_codexs_title() {
+        let folder = Path::new("/Users/me/prj/rad");
+        let claude = agent_command("Claude", "claude");
+        assert_eq!(
+            codex_title(Some(&claude), folder, "Fix the login | rad"),
+            None
+        );
+        assert_eq!(codex_title(None, folder, "Fix the login | rad"), None);
+    }
+
+    #[test]
     fn a_session_waits_once_claude_stops_working() {
         use SessionState::{Exited, Running, Waiting, Working};
         let claude = agent_command("Claude", "claude");
@@ -2323,6 +2425,33 @@ mod tests {
         assert_eq!(after(Working, "~/prj/rad"), Running);
         // The last title of a session that ended.
         assert_eq!(after(Exited, "✳ Fix the login"), Exited);
+    }
+
+    #[test]
+    fn a_session_waits_once_codex_stops_working() {
+        use SessionState::{Exited, Running, Waiting, Working};
+        let codex = agent_command("Codex", "codex");
+        let after = |state: SessionState, title: &str| {
+            let title = codex_title(Some(&codex), Path::new("/Users/me/prj/rad"), title);
+            state.titled(title.map(|(works, _)| works))
+        };
+        assert_eq!(after(Running, "⠋ Fix the login | rad"), Working);
+        assert_eq!(after(Working, "⠙ Fix the login | rad"), Working);
+        assert_eq!(after(Working, "Fix the login | rad"), Waiting);
+        // Codex asks the user, with a sign that blinks.
+        let asks = "[ ! ] Action Required | Fix the login | rad";
+        assert_eq!(after(Working, asks), Waiting);
+        assert_eq!(after(Waiting, &asks.replace('!', ".")), Waiting);
+        assert_eq!(after(Waiting, "● ⠹ Fix the login | rad"), Working);
+        // A session without a name.
+        assert_eq!(after(Running, "⠋ rad"), Working);
+        assert_eq!(after(Working, "rad"), Waiting);
+        // Before the first prompt. Also when the user turned off Codex's animations.
+        assert_eq!(after(Running, "rad"), Running);
+        assert_eq!(after(Running, "Fix the login | rad"), Running);
+        // Codex ended, and the shell runs.
+        assert_eq!(after(Waiting, "/Users/me/prj/rad"), Running);
+        assert_eq!(after(Exited, "⠋ Fix the login | rad"), Exited);
     }
 
     #[test]

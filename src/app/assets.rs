@@ -144,9 +144,8 @@ mod tests {
             icon("claude", false).as_deref(),
             Some("rad/icons/claude.svg")
         );
-        // Codex has no icon of its own, so it shows the plain terminal icon.
-        assert_eq!(icon("codex", true), None);
-        assert_eq!(icon("codex", false), None);
+        assert_eq!(icon("codex", true).as_deref(), Some("rad/icons/codex.svg"));
+        assert_eq!(icon("codex", false).as_deref(), Some("rad/icons/codex.svg"));
         assert_eq!(
             icon("opencode", true).as_deref(),
             Some("rad/icons/opencode.svg")
