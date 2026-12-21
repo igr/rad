@@ -4,7 +4,7 @@ version = "37.0.0"
 edition = "2024"
 rust-version = "1.100"
 description = "RAD: browse code, run an AI CLI, and review its changes"
-license = "UNLICENSED"
+license = "BSD-2-Clause"
 publish = false
 
 [[bin]]

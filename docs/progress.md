@@ -2023,7 +2023,7 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - What looks different: an empty check box has a darker border, because the library now draws it with `muted_foreground`. There is no theme value for the border alone; the owner keeps the darker border. The main button of a question, and the first check box of Agent Settings, show a focus ring. The focus ring of a text field in a dialog is no longer cut off at the top. Force Push and Delete Branch have two wide buttons, as RAD's other questions.
 - The comments and docs called the terminal's native view gpui-fast's. It is GPUI's own; RAD's macOS build has no gpui-fast.
 - Not used: `gpui_kit::test` can test views, dialogs and keys without a window on the screen. It needs more crates.
-- Tests: `selected_text_shows_in_the_editor_the_panels_and_the_commits_details` and `each_shortcut_reaches_its_action` failed first. The focus of the dialogs and the terminal's mouse have no unit test. Manual check #288 passed in RAD Test copies in both themes, except the drop of a file from Finder, which was not run.
+- Tests: `selected_text_shows_in_the_editor_the_panels_and_the_commits_details` and `each_shortcut_reaches_its_action` failed first. The focus of the dialogs and the terminal's mouse have no unit test. Manual check #288 passed in RAD Test copies in both themes. The owner did the drop of a file from Finder on the terminal by hand, in a RAD Test copy of the build for release 37.
 - At each start the library writes one warning about the font `gpui-kit-font-that-is-not-installed`. It is a probe of the library (`theme/mono_font.rs`), not a problem in RAD.
 
 ## Long notes in Language Settings (2026-12-21)
@@ -2043,5 +2043,5 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the pointer's shape over the line of a split tab (#270), and the drop of a file from Finder on the terminal with GPUI Kit 1.1.0 (#288).
+1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
 2. Optional: IME support in the terminal component (upstream).
