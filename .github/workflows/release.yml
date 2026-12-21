@@ -67,7 +67,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      # In release mode, so the tests and the app share one build of the dependencies.
+      # In release mode, so the tests and the app share the build of most dependencies. GPUI is
+      # built twice, because only the tests use its test mode.
       - name: Test
         run: cargo test --release --locked
 

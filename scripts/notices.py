@@ -1,21 +1,13 @@
-"""Writes THIRD_PARTY_NOTICES.md from `cargo metadata` (runtime dependencies of the rad binary)."""
-import json, subprocess, sys
-meta = json.loads(subprocess.run(["cargo", "metadata", "--format-version", "1", "--locked"], capture_output=True, check=True, text=True).stdout)
-pkgs = {p["id"]: p for p in meta["packages"]}
-nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-root = meta["resolve"]["root"]
-seen, stack = set(), [root]
-while stack:
-    pid = stack.pop()
-    if pid in seen:
-        continue
-    seen.add(pid)
-    for dep in nodes[pid]["deps"]:
-        kinds = {k["kind"] for k in dep["dep_kinds"]}
-        if kinds & {None, "build"}:
-            stack.append(dep["pkg"])
-seen.discard(root)
-rows = sorted((pkgs[i]["name"], pkgs[i]["version"], pkgs[i].get("license") or "see crate", pkgs[i].get("repository") or "") for i in seen)
+"""Writes THIRD_PARTY_NOTICES.md from `cargo tree` (the crates that the rad binary is built from)."""
+import subprocess
+# Not from `cargo metadata`: it also lists the crates that only the tests need.
+tree = subprocess.run(["cargo", "tree", "--locked", "--edges", "normal,build", "--target", "all", "--prefix", "none", "--format", "{p}\t{l}\t{r}"], capture_output=True, check=True, text=True).stdout
+rows = set()
+for line in tree.splitlines()[1:]:  # The first line is RAD.
+    crate, license, repository = line.removesuffix(" (*)").split("\t")
+    name, version = crate.split()[:2]
+    rows.add((name, version.removeprefix("v"), license or "see crate", repository))
+rows = sorted(rows)
 by_license = {}
 for r in rows:
     by_license[r[2]] = by_license.get(r[2], 0) + 1

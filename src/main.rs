@@ -30,8 +30,11 @@ fn main() {
             config::apply_theme(&theme, cx);
             cx.set_global(theme);
             config::apply_code_font(&config.code_font, cx);
-            let projects = cx.new(projects::shared::Projects::load);
-            let language = cx.new(|cx| language::LanguageManager::new(projects.clone(), cx));
+            let projects = cx.new(|cx| projects::shared::Projects::load(dir, cx));
+            projects.update(cx, |p, cx| p.read_login_env(cx));
+            let data_dir = projects::persistence::data_dir();
+            let language =
+                cx.new(|cx| language::LanguageManager::new(projects.clone(), &data_dir, cx));
             cx.set_global(projects::shared::AppProjects(projects));
             cx.set_global(language::AppLanguage(language));
             app::init(cx);

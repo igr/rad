@@ -192,15 +192,13 @@ pub struct Projects {
     fs_tx: smol::channel::Sender<notify::Result<notify::Event>>,
     fs_overflow: Arc<AtomicBool>,
     _fs_task: Task<()>,
-    _env_task: Task<()>,
 }
 
 impl EventEmitter<ProjectsEvent> for Projects {}
 
 impl Projects {
-    /// Reads `projects.json`, with one key for each saved window.
-    pub fn load(cx: &mut Context<Self>) -> Self {
-        let config_dir = persistence::config_dir();
+    /// Reads `projects.json` in `config_dir`, with one key for each saved window.
+    pub fn load(config_dir: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut notices = Vec::new();
         let mut save_blocked = false;
         let store = match persistence::load_projects(&config_dir) {
@@ -221,9 +219,39 @@ impl Projects {
         let fs_task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             Self::run_fs_events(this, fs_rx, overflowed, cx).await;
         });
-        let login_shell = platform::user_login_shell();
-        let shell = login_shell.clone();
-        let env_task = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+        let windows = store.windows.len();
+        let mut this = Self {
+            store,
+            keys: Vec::new(),
+            next_key: 0,
+            config_dir,
+            notices,
+            runtime: HashMap::new(),
+            login_shell: platform::user_login_shell(),
+            login_env: None,
+            save_task: None,
+            save_blocked,
+            watcher: None,
+            watched: HashSet::new(),
+            watched_parents: HashSet::new(),
+            fs_tx,
+            fs_overflow,
+            _fs_task: fs_task,
+        };
+        for _ in 0..windows {
+            let key = this.new_key();
+            this.keys.push(key);
+        }
+        this.ensure_watcher();
+        this.open_changed(cx);
+        this.save_now();
+        this
+    }
+
+    /// Runs the login shell in the background, for its environment (PATH).
+    pub fn read_login_env(&mut self, cx: &mut Context<Self>) {
+        let shell = self.login_shell.clone();
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let env = cx
                 .background_spawn(async move {
                     platform::resolve_login_environment(&shell, Duration::from_secs(15))
@@ -243,35 +271,8 @@ impl Projects {
                 this.login_env = Some(Arc::new(env));
                 cx.notify();
             });
-        });
-        let windows = store.windows.len();
-        let mut this = Self {
-            store,
-            keys: Vec::new(),
-            next_key: 0,
-            config_dir,
-            notices,
-            runtime: HashMap::new(),
-            login_shell,
-            login_env: None,
-            save_task: None,
-            save_blocked,
-            watcher: None,
-            watched: HashSet::new(),
-            watched_parents: HashSet::new(),
-            fs_tx,
-            fs_overflow,
-            _fs_task: fs_task,
-            _env_task: env_task,
-        };
-        for _ in 0..windows {
-            let key = this.new_key();
-            this.keys.push(key);
-        }
-        this.ensure_watcher();
-        this.open_changed(cx);
-        this.save_now();
-        this
+        })
+        .detach();
     }
 
     async fn run_fs_events(

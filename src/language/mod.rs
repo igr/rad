@@ -399,8 +399,7 @@ pub fn kill_all_server_groups() {
 }
 
 impl LanguageManager {
-    pub fn new(projects: Entity<Projects>, cx: &mut Context<Self>) -> Self {
-        let data_dir = crate::projects::persistence::data_dir();
+    pub fn new(projects: Entity<Projects>, data_dir: &Path, cx: &mut Context<Self>) -> Self {
         let config_dir = projects.read(cx).config_dir.clone();
         let (settings, settings_note) = LanguageSettings::load(&config_dir);
         let log_dir = data_dir.join("logs");

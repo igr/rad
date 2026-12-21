@@ -2032,6 +2032,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - GPUI takes the whole length of a text, without line breaks, as the smallest width of a flex item. So the column with the field and the note grew. It now has `min_w_0`, and the note wraps. All rows of the dialog use this column.
 - No new unit test: only the layout changed. Manual check #289 passed in RAD Test copies, in both themes.
 
+## Tests of the window and its dialogs (2026-12-21)
+
+- The owner asked for the first UI tests in `cargo test`, with GPUI Kit's test mode (`gpui_kit::test`). A test opens RAD's own window, presses keys, and reads which control has the focus and where the controls are. Nothing shows on the screen.
+- Three things from #288 and #289 that had only a manual check: `enter_takes_the_main_button_of_a_question_and_esc_takes_none`, `enter_on_a_check_box_saves_agent_settings` and `a_long_note_keeps_the_choose_buttons_in_line`. Each test failed when its fix was taken out of the code.
+- `open_rad` in the tests of `src/app/mod.rs` opens the window with its config and its data in a temporary folder. For this, `main` now gives `Projects::load` and `LanguageManager::new` their folders, and it starts the login shell (`read_login_env`). So a test never touches the user's folders and never starts the shell. It does not call `app::init`, which also adds the macOS key monitor for the double Shift.
+- The tests need 14 more crates. The app does not get them: `cargo tree -e normal,build` is the same as before. `Cargo.lock` has 49 new packages, because cargo also writes down crates behind features that are off: it downloads 29 that it never compiles, and 6 are only for Windows or Linux.
+- `scripts/notices.py` now takes the crates from `cargo tree`. `cargo metadata` puts the features of the tests and of the app together, so it would list all 49 as crates of the app. `THIRD_PARTY_NOTICES.md` now has 730 crates, not 837: 107 that RAD compiles on no platform are gone. All crates of the release build are in it.
+- A test cannot see real fonts, colors, macOS menus, Finder or the terminal's native view. These stay manual checks.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), the pointer's shape over the line of a split tab (#270), and the drop of a file from Finder on the terminal with GPUI Kit 1.1.0 (#288).

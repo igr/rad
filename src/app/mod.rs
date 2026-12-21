@@ -721,7 +721,12 @@ pub fn plural(n: usize, word: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{DEFAULT_THEME, UiTheme};
+    use crate::language::{AppLanguage, LanguageManager};
+    use crate::projects::shared::Projects;
     use core::prelude::v1::test;
+    use gpui_kit::test::TestWindowExt as _;
+    use std::path::Path;
 
     #[test]
     fn the_font_keys_are_the_keys_that_change_the_font_size() {
@@ -1355,5 +1360,92 @@ mod tests {
         let (found, _) =
             keymap.bindings_for_input(&[Keystroke::parse("cmd-3").unwrap()], &in_terminal);
         assert_eq!(found.len(), 1);
+    }
+
+    /// RAD's window, but not on the screen. Its config and its data are in `dir`.
+    fn open_rad(dir: &Path, cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            cx.bind_keys(key_bindings());
+            cx.set_global(UiTheme::load(dir, DEFAULT_THEME).0);
+            let projects = cx.new(|cx| Projects::load(dir.into(), cx));
+            let language = cx.new(|cx| LanguageManager::new(projects.clone(), dir, cx));
+            cx.set_global(AppProjects(projects));
+            cx.set_global(AppLanguage(language));
+            windows::open_saved(cx);
+        });
+        cx.run_until_parked();
+        cx.windows()[0]
+    }
+
+    fn dialog_is_open(window: AnyWindowHandle, cx: &mut TestAppContext) -> bool {
+        cx.update_window(window, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn enter_takes_the_main_button_of_a_question_and_esc_takes_none(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = open_rad(dir.path(), cx);
+        for (key, times) in [("enter", 1), ("escape", 0)] {
+            let deleted = cx.update(|cx| cx.new(|_| 0));
+            cx.update_window(window, |_, window, cx| {
+                deleted.update(cx, |_, cx| {
+                    confirm("Delete?", "", "Delete", |n, _, _| *n += 1, window, cx)
+                })
+            })
+            .unwrap();
+            assert!(dialog_is_open(window, cx));
+            cx.update_window(window, |_, window, cx| window.press(key, cx))
+                .unwrap();
+            assert!(!dialog_is_open(window, cx), "{key} closes the question");
+            assert_eq!(cx.read(|cx| *deleted.read(cx)), times, "{key}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_check_box_saves_agent_settings(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let window = open_rad(dir.path(), cx);
+        cx.dispatch_action(window, OpenAgentSettings);
+        cx.update_window(window, |_, window, cx| {
+            let claude = ("agent-enabled", 0usize);
+            assert_eq!(window.find(claude).focused(), Some(true));
+            window.press("space", cx);
+            assert_eq!(window.find(claude).checked(), Some(false));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        let saved = std::fs::read(dir.path().join("config.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert_eq!(saved["agents"]["claude"]["enabled"], false);
+        assert!(!dialog_is_open(window, cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_long_note_keeps_the_choose_buttons_in_line(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        // The note under the first field, "… was not found", is longer than the dialog is wide.
+        let command = "/no-such-folder".repeat(10);
+        let config = serde_json::json!({"language_servers": {"java": {"command": command}}});
+        std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+        let window = open_rad(dir.path(), cx);
+        cx.dispatch_action(window, OpenLanguageSettings);
+        cx.update_window(window, |_, window, _| {
+            let dialog = window.within("dialog").find("surface").bounds().right();
+            let first = window.find("choose-jdtls").bounds().right();
+            assert!(first < dialog, "{first} is not inside the dialog, {dialog}");
+            for id in [
+                "choose-java-home",
+                "choose-kotlin",
+                "choose-kotlin-home",
+                "choose-typescript",
+                "choose-rust-analyzer",
+            ] {
+                assert_eq!(window.find(id).bounds().right(), first, "{id}");
+            }
+        })
+        .unwrap();
     }
 }
