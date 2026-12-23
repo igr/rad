@@ -43,7 +43,7 @@ gh workflow run release
 
 On an Apple Silicon runner it sets the next number (`scripts/bump-version.sh`), runs the tests, builds `RAD.app` with `scripts/package-app.sh`, commits "Release N" with the tag `vN` to `main`, and publishes the GitHub release "RAD vN" with `RAD-N.zip`. When a step fails, nothing is pushed. Afterwards run `git pull`: the workflow added a commit to `main`.
 
-**Signing.** With the Apple secrets set, the workflow signs `RAD.app` with your Developer ID certificate, has Apple notarize it, and staples the ticket (`scripts/sign-and-notarize.sh`); a downloaded copy then opens without a warning. Without them the release is ad-hoc signed: the first time, macOS does not open it; then open System Settings → Privacy & Security and click Open Anyway (since macOS 15, right-click → Open no longer does this). Or run `xattr -dr com.apple.quarantine /Applications/RAD.app`.
+**Signing.** With the Apple secrets set, the workflow signs `RAD.app` with your Developer ID certificate, has Apple notarize it, and staples the ticket (`scripts/sign-and-notarize.sh`); a downloaded copy then opens without a warning. With the hardened runtime, macOS lets a program in a terminal ask for the microphone only when the signature has the entitlement `com.apple.security.device.audio-input`; the script adds it. Without them the release is ad-hoc signed: the first time, macOS does not open it; then open System Settings → Privacy & Security and click Open Anyway (since macOS 15, right-click → Open no longer does this). Or run `xattr -dr com.apple.quarantine /Applications/RAD.app`.
 
 To set up signing once (an Apple Developer Program membership is needed):
 

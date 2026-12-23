@@ -39,8 +39,19 @@ if [ -z "$IDENTITY" ]; then
   exit 1
 fi
 
-# Notarization needs the hardened runtime and a secure timestamp.
-codesign --force --options runtime --timestamp --sign "$IDENTITY" --keychain "$KEYCHAIN" "$APP"
+# Notarization needs the hardened runtime and a secure timestamp. With the hardened runtime,
+# macOS lets a program in a RAD terminal ask for the microphone only with this entitlement.
+cat > "$WORK/entitlements.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>com.apple.security.device.audio-input</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --options runtime --timestamp --entitlements "$WORK/entitlements.plist" \
+  --sign "$IDENTITY" --keychain "$KEYCHAIN" "$APP"
 codesign --verify --strict "$APP"
 
 printf '%s' "$APPLE_API_KEY_P8" | base64 --decode > "$WORK/api-key.p8"

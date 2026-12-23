@@ -1109,6 +1109,14 @@ The note under a field, such as the path of the Java runtime that RAD found, goe
 | --- | --- | --- | --- |
 | 289 | Install a JDK in a folder with a long path, such as `~/Library/Java/JavaVirtualMachines/temurin-25.0.2/Contents/Home`, and leave Java runtime for JDT LS empty. Open Language → Language Settings…. Then type a long path that does not exist into JDT LS executable. Do this in a large window and in the smallest one, in the light and in the dark theme | All fields start at the same left edge and have the same width. All Choose… buttons end at the same right edge, inside the dialog. The long notes, also the red one, use two lines. In the smallest window the fields scroll, and the two buttons at the bottom stay in view | **Passed** (2026-12-21, in RAD Test copies in `default-light` and `default-dark`): all six fields and all six Choose… buttons have the same left and right edges, and both long notes use two lines |
 
+## The microphone in a terminal (added 2026-12-23)
+
+macOS asks for the microphone as the app that started the program, here RAD. RAD 37 had no text for this question in its Info.plist, and its signature had no entitlement for the microphone, so macOS refused without a question. Now `scripts/package-app.sh` writes the text, and `scripts/sign-and-notarize.sh` signs with the entitlement.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 290 | In a RAD terminal, run `ffmpeg -f avfoundation -i ":default" -t 3 /tmp/rad-mic.wav` and say something. Then run `afplay /tmp/rad-mic.wav`. Run ffmpeg again in a second tab. Look at System Settings → Privacy & Security → Microphone. Turn RAD off there, run ffmpeg again, and turn RAD on again. Do it in a release build, which has the hardened runtime | The first time, macOS asks if RAD can use the microphone, with the text "A program in a RAD terminal wants to use the microphone." After Allow, afplay plays what you said. The second time, macOS does not ask. RAD is in the list, and it is on. While it is off, the file has no sound, or ffmpeg stops with an error | **Passed** (2026-12-23, by the owner, in a RAD Test copy with the hardened runtime and the entitlement, signed ad hoc). The Developer ID signature of a release is not checked yet |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

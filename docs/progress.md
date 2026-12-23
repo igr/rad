@@ -2041,6 +2041,12 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - `scripts/notices.py` now takes the crates from `cargo tree`. `cargo metadata` puts the features of the tests and of the app together, so it would list all 49 as crates of the app. `THIRD_PARTY_NOTICES.md` now has 730 crates, not 837: 107 that RAD compiles on no platform are gone. All crates of the release build are in it.
 - A test cannot see real fonts, colors, macOS menus, Finder or the terminal's native view. These stay manual checks.
 
+## The microphone in a terminal (2026-12-23)
+
+- The owner asked how a program in a terminal can use the microphone. macOS asks for it as the app that started the program. For a terminal of RAD this is RAD: neither RAD nor the terminal library gives this role away. macOS asks only when the app's Info.plist has `NSMicrophoneUsageDescription` and, with the hardened runtime, when the app's signature has the entitlement `com.apple.security.device.audio-input`. RAD 37 had neither. So macOS refused without a question, and RAD was not in System Settings → Privacy & Security → Microphone. There was no setting to turn on.
+- `scripts/package-app.sh` now writes the text "A program in a RAD terminal wants to use the microphone." `scripts/sign-and-notarize.sh` writes the entitlements file in its temporary folder and signs with it. A local build has no hardened runtime, so the text is enough for it.
+- No unit test: only the scripts changed. Checked: both scripts pass `sh -n`. A new `dist/RAD.app` has the text (`plutil -lint`, `plutil -extract`) and passes `codesign --verify --strict`. A copy signed ad hoc with `--options runtime` and the script's entitlements file passes `codesign --verify --strict`, and `codesign -d --entitlements -` shows the entitlement. Manual check #290 passed: the owner ran it in a RAD Test copy signed ad hoc with the hardened runtime and the entitlement. The Developer ID signature of a release is not checked yet.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

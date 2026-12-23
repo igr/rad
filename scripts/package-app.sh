@@ -37,6 +37,7 @@ cat > "$STAGE/RAD.app/Contents/Info.plist" <<PLIST
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>A program in a RAD terminal wants to use the microphone.</string>
 </dict>
 </plist>
 PLIST
