@@ -771,7 +771,7 @@ impl TerminalPanel {
         let Some(first) = split_target(self.shown_tab(project), &self.splits) else {
             return;
         };
-        match self.spawn_session(project, None, window, cx) {
+        match self.spawn_session(project, None, None, window, cx) {
             Ok(session) => {
                 let second = session.id;
                 // Right after the first half: when that closes, the second takes its place.
@@ -824,20 +824,32 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.start_in(project, command, false, window, cx);
+        self.start_in(project, command, None, false, window, cx);
     }
 
-    /// Starts a session and shows its tab. `from_page`: from the New Session page, whose tab closes
-    /// then.
+    /// Browse's Open in Terminal: starts the built-in Terminal for `project` in `folder`.
+    pub fn open_folder(
+        &mut self,
+        project: ProjectId,
+        folder: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.start_in(project, None, Some(folder), false, window, cx);
+    }
+
+    /// Starts a session in `folder` (none: the project folder) and shows its tab. `from_page`:
+    /// from the New Session page, whose tab closes then.
     fn start_in(
         &mut self,
         project: ProjectId,
         command: Option<ShellCommand>,
+        folder: Option<PathBuf>,
         from_page: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.spawn_session(project, command, window, cx) {
+        match self.spawn_session(project, command, folder, window, cx) {
             Ok(session) => {
                 let id = session.id;
                 self.sessions.push(session);
@@ -848,10 +860,12 @@ impl TerminalPanel {
         }
     }
 
+    /// A session in `folder`, or in the project folder.
     fn spawn_session(
         &mut self,
         project_id: ProjectId,
         command: Option<ShellCommand>,
+        folder: Option<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<TerminalSession, String> {
@@ -860,14 +874,14 @@ impl TerminalPanel {
             .store(cx)
             .project(project_id)
             .ok_or("The project no longer exists.")?;
-        if !project.root.is_dir() {
+        let cwd = folder.unwrap_or_else(|| project.root.clone());
+        if !cwd.is_dir() {
             return Err(format!(
                 "Cannot start a terminal: {} is missing.",
-                platform::tilde(&project.root)
+                platform::tilde(&cwd)
             ));
         }
         let id = TerminalSessionId(self.next_id);
-        let cwd = project.root.clone();
         let shell = ws.login_shell(cx);
         let line = command_line(command.as_ref(), &shell);
         let (spec, title) = match &command {
@@ -933,8 +947,11 @@ impl TerminalPanel {
             return;
         };
         let (project, folder) = (s.project_id, s.cwd.clone());
-        match clicked_path(text, &folder) {
-            Some((path, place)) if path.is_file() && path.starts_with(&folder) => {
+        // The session can start in a folder of the project.
+        let root = self.session.read(cx).store(cx).project(project);
+        let root = root.map_or_else(|| folder.clone(), |p| p.root.clone());
+        match clicked_path(text, &folder, &root) {
+            Some((path, place)) if path.is_file() && path.starts_with(&root) => {
                 let reveal = place.map(place_reveal);
                 self.browse.update(cx, |b, cx| {
                     b.open_location(project, DocUri::File(path), reveal, window, cx)
@@ -957,7 +974,8 @@ impl TerminalPanel {
         };
         let project = self.sessions[ix].project_id;
         let command = self.sessions[ix].command.clone();
-        match self.spawn_session(project, command, window, cx) {
+        let folder = self.sessions[ix].cwd.clone();
+        match self.spawn_session(project, command, Some(folder), window, cx) {
             Ok(mut session) => {
                 let new_id = session.id;
                 // A renamed session keeps its name.
@@ -1056,7 +1074,7 @@ impl TerminalPanel {
             "Rename Session",
             "Rename",
             title,
-            move |name, this: &mut Self, cx| this.rename(id, name, cx),
+            move |name, this: &mut Self, _, cx| this.rename(id, name, cx),
             window,
             cx,
         );
@@ -1232,7 +1250,7 @@ impl TerminalPanel {
                 )
                 .when_some(command.as_ref(), |b, c| b.tooltip(c.command.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.start_in(project, command.clone(), true, window, cx)
+                    this.start_in(project, command.clone(), None, true, window, cx)
                 })),
         )
     }
@@ -1288,7 +1306,7 @@ impl TerminalPanel {
                         gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_in(project, Some(command.clone()), true, window, cx)
+                        this.start_in(project, Some(command.clone()), None, true, window, cx)
                     }))
                     .into_any_element()
             })
@@ -1811,14 +1829,19 @@ impl Render for TerminalPanel {
     }
 }
 
-/// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and with
-/// `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in it,
-/// counted from 0. A path in `folder` comes back under `folder` also when the terminal wrote it
-/// through a link, as `/tmp/…` for `/private/tmp/…`. Ghostty's link also takes what can follow a
-/// path: the marks that end a sentence ("See src/a.rs:12."), the text after the line in `grep -n`
-/// output ("src/a.rs:12:fn"), and `git diff` puts `a/` or `b/` before it. When the path is not
-/// there as written, it is looked for again without these. `None` when nothing is there.
-fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, usize)>)> {
+/// A path that a Command-click in a terminal gave, maybe relative to the session's `folder` and
+/// with `:line`, `:line:column` or `:line-line` after it, as the file or folder and the place in
+/// it, counted from 0. A path in the project folder `root` comes back under `root` also when the
+/// terminal wrote it through a link, as `/tmp/…` for `/private/tmp/…`. Ghostty's link also takes
+/// what can follow a path: the marks that end a sentence ("See src/a.rs:12."), the text after the
+/// line in `grep -n` output ("src/a.rs:12:fn"), and `git diff` puts `a/` or `b/` before it. When
+/// the path is not there as written, it is looked for again without these. `None` when nothing is
+/// there.
+fn clicked_path(
+    text: &str,
+    folder: &Path,
+    root: &Path,
+) -> Option<(PathBuf, Option<(usize, usize)>)> {
     let cleaned = without_text_after_place(text)
         .unwrap_or_else(|| text.trim_end_matches(['.', ':', ';', '!', '?', '*']));
     let git = cleaned
@@ -1837,7 +1860,7 @@ fn clicked_path(text: &str, folder: &Path) -> Option<(PathBuf, Option<(usize, us
                     path.push(part);
                 }
             }
-            path.exists().then(|| (under_folder(path, folder), place))
+            path.exists().then(|| (under_folder(path, root), place))
         })
 }
 
@@ -2020,26 +2043,26 @@ mod tests {
         let file = folder.join("src/a.rs");
         // As Claude, compilers and stack traces write it.
         let at = |line, column| Some((file.clone(), Some((line, column))));
-        assert_eq!(clicked_path("src/a.rs:12:5", folder), at(11, 4));
-        assert_eq!(clicked_path("src/a.rs:12-20", folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12:5", folder, folder), at(11, 4));
+        assert_eq!(clicked_path("src/a.rs:12-20", folder, folder), at(11, 0));
         assert_eq!(
-            clicked_path(&format!("{}:3", file.display()), folder),
+            clicked_path(&format!("{}:3", file.display()), folder, folder),
             at(2, 0)
         );
         assert_eq!(
-            clicked_path("./src/a.rs", folder),
+            clicked_path("./src/a.rs", folder, folder),
             Some((file.clone(), None))
         );
         assert_eq!(
-            clicked_path("src/../src/a.rs", folder),
+            clicked_path("src/../src/a.rs", folder, folder),
             Some((file.clone(), None))
         );
         // A folder is there too; a missing file is not.
         assert_eq!(
-            clicked_path("src", folder),
+            clicked_path("src", folder, folder),
             Some((folder.join("src"), None))
         );
-        assert_eq!(clicked_path("src/b.rs:1", folder), None);
+        assert_eq!(clicked_path("src/b.rs:1", folder, folder), None);
     }
 
     #[test]
@@ -2052,23 +2075,23 @@ mod tests {
         std::fs::write(folder.join("src/a.rs"), "").unwrap();
         let file = folder.join("src/a.rs");
         let at = |line, column| Some((file.clone(), Some((line, column))));
-        assert_eq!(clicked_path("src/a.rs:12.", folder), at(11, 0));
-        assert_eq!(clicked_path("src/a.rs:12:5;", folder), at(11, 4));
-        assert_eq!(clicked_path("src/a.rs:12?", folder), at(11, 0));
-        assert_eq!(clicked_path("src/a.rs:12**", folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12.", folder, folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12:5;", folder, folder), at(11, 4));
+        assert_eq!(clicked_path("src/a.rs:12?", folder, folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12**", folder, folder), at(11, 0));
         assert_eq!(
-            clicked_path("src/a.rs.", folder),
+            clicked_path("src/a.rs.", folder, folder),
             Some((file.clone(), None))
         );
         assert_eq!(
-            clicked_path("src/a.rs!", folder),
+            clicked_path("src/a.rs!", folder, folder),
             Some((file.clone(), None))
         );
         assert_eq!(
-            clicked_path(&format!("{}:3.", file.display()), folder),
+            clicked_path(&format!("{}:3.", file.display()), folder, folder),
             at(2, 0)
         );
-        assert_eq!(clicked_path("src/b.rs:1.", folder), None);
+        assert_eq!(clicked_path("src/b.rs:1.", folder, folder), None);
     }
 
     #[test]
@@ -2081,9 +2104,9 @@ mod tests {
         std::fs::write(folder.join("src/a.rs"), "").unwrap();
         let file = folder.join("src/a.rs");
         let at = |line, column| Some((file.clone(), Some((line, column))));
-        assert_eq!(clicked_path("src/a.rs:12:fn", folder), at(11, 0));
-        assert_eq!(clicked_path("src/a.rs:12:5:let", folder), at(11, 4));
-        assert_eq!(clicked_path("src/b.rs:12:fn", folder), None);
+        assert_eq!(clicked_path("src/a.rs:12:fn", folder, folder), at(11, 0));
+        assert_eq!(clicked_path("src/a.rs:12:5:let", folder, folder), at(11, 4));
+        assert_eq!(clicked_path("src/b.rs:12:fn", folder, folder), None);
     }
 
     #[test]
@@ -2095,19 +2118,19 @@ mod tests {
         std::fs::write(folder.join("src/a.rs"), "").unwrap();
         let file = folder.join("src/a.rs");
         assert_eq!(
-            clicked_path("a/src/a.rs", folder),
+            clicked_path("a/src/a.rs", folder, folder),
             Some((file.clone(), None))
         );
         assert_eq!(
-            clicked_path("b/src/a.rs", folder),
+            clicked_path("b/src/a.rs", folder, folder),
             Some((file.clone(), None))
         );
-        assert_eq!(clicked_path("c/src/a.rs", folder), None);
+        assert_eq!(clicked_path("c/src/a.rs", folder, folder), None);
         // A folder that is named a opens as it is written.
         std::fs::create_dir_all(folder.join("a/src")).unwrap();
         std::fs::write(folder.join("a/src/a.rs"), "").unwrap();
         assert_eq!(
-            clicked_path("a/src/a.rs", folder),
+            clicked_path("a/src/a.rs", folder, folder),
             Some((folder.join("a/src/a.rs"), None))
         );
     }
@@ -2130,16 +2153,34 @@ mod tests {
         std::os::unix::fs::symlink(&folder, dir.path().join("link")).unwrap();
         let through_link = dir.path().join("link/src/a.rs");
         assert_eq!(
-            clicked_path(&format!("{}:3", through_link.display()), &folder),
+            clicked_path(&format!("{}:3", through_link.display()), &folder, &folder),
             Some((folder.join("src/a.rs"), Some((2, 0))))
         );
         // A file outside the folder stays as it is.
         let outside = dir.path().join("b.rs");
         std::fs::write(&outside, "").unwrap();
         assert_eq!(
-            clicked_path(&outside.display().to_string(), &folder),
+            clicked_path(&outside.display().to_string(), &folder, &folder),
             Some((outside, None))
         );
+    }
+
+    #[test]
+    fn a_clicked_path_out_of_the_session_folder_comes_back_under_the_project_folder() {
+        // Open in Terminal starts a session in a folder of the project.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let folder = root.join("src/app");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(root.join("notes.md"), "").unwrap();
+        std::os::unix::fs::symlink(&root, dir.path().join("link")).unwrap();
+        let notes = Some((root.join("notes.md"), None));
+        let through_link = dir.path().join("link/notes.md");
+        assert_eq!(
+            clicked_path(&through_link.display().to_string(), &folder, &root),
+            notes
+        );
+        assert_eq!(clicked_path("../../notes.md", &folder, &root), notes);
     }
 
     fn s(n: u64) -> TerminalSessionId {

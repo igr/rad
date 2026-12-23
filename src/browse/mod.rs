@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
     WindowExt as _,
@@ -23,7 +24,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Editor, EditorState, Input, InputEvent, InputState},
     label::Label,
-    menu::ContextMenuExt as _,
+    menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     notification::Notification,
     resizable::{h_resizable, resizable_panel},
     text::TextView,
@@ -41,10 +42,11 @@ use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
     BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
     FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
-    MoveTabLeft, MoveTabRight, MoveToTrash, NextFile, NextTab, OpenWithDefaultApp, PICTURE_CONTEXT,
-    PreviousFile, PreviousTab, ReimportProject, ReplaceInFile, RestartLanguageServer,
-    RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode, ToggleOnlyChangedFiles,
-    ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture, step_index,
+    MoveTabLeft, MoveTabRight, MoveToTrash, NewFile, NewFolder, NextFile, NextTab, OpenInTerminal,
+    OpenWithDefaultApp, PICTURE_CONTEXT, PreviousFile, PreviousTab, ReimportProject, ReplaceInFile,
+    RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode,
+    ToggleOnlyChangedFiles, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture,
+    step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -307,6 +309,9 @@ pub struct BrowseView {
     /// The pictures drawn while their tab is open, to free once the tab closes or the file changes.
     drawn_pictures: Vec<PathBuf>,
     tab_scroll: ScrollHandle,
+    /// A tab's right-click menu is open. The tabs have no tooltip meanwhile: GPUI would draw it
+    /// over the menu.
+    tab_menu_open: bool,
     /// The active tab that the row scrolled to last.
     scrolled_to: Option<((ProjectId, DocUri), Pixels)>,
     definition: DefinitionProbe,
@@ -360,6 +365,7 @@ impl BrowseView {
             picture_area: Rc::default(),
             drawn_pictures: Vec::new(),
             tab_scroll: ScrollHandle::new(),
+            tab_menu_open: false,
             scrolled_to: None,
             definition: DefinitionProbe::default(),
             show_draft: None,
@@ -1280,6 +1286,61 @@ impl BrowseView {
         );
     }
 
+    /// New File… and New Folder… of the file tree: asks for the name of a file, or of a folder
+    /// (`is_dir`), in `folder`. A new file opens in edit mode.
+    fn ask_new_entry(
+        &mut self,
+        folder: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(id) = self.selected(cx) else { return };
+        let Some(root) = self.projects.get(&id).map(|p| p.tree.root.clone()) else {
+            return;
+        };
+        // The folder from the project's folder on, as `rad/src`.
+        let shown = root.parent().and_then(|top| folder.strip_prefix(top).ok());
+        let shown = shown.unwrap_or(&folder).display();
+        let kind = if is_dir { "Folder" } else { "File" };
+        crate::app::name_dialog(
+            format!("New {kind} in {shown}"),
+            "Create",
+            String::new(),
+            move |name, this, window, cx| match tree::create_entry(&folder, &name, is_dir) {
+                Ok(path) => this.entry_created(id, &folder, path, is_dir, window, cx),
+                Err(note) => window.push_notification(Notification::error(note), cx),
+            },
+            window,
+            cx,
+        );
+    }
+
+    /// Shows the new file or folder `path` in the tree, without waiting for the file watcher, and
+    /// opens a new file in edit mode.
+    fn entry_created(
+        &mut self,
+        id: ProjectId,
+        folder: &Path,
+        path: PathBuf,
+        is_dir: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let made: Vec<PathBuf> = path
+            .ancestors()
+            .take_while(|a| *a != folder)
+            .map(Path::to_path_buf)
+            .collect();
+        if let Some(p) = self.projects.get_mut(&id) {
+            p.tree.invalidate(&made, false);
+        }
+        self.locate(id, &path, cx);
+        if !is_dir {
+            self.open_for_edit(id, DocUri::File(path), None, window, cx);
+        }
+    }
+
     /// Moves `path` to the Trash and closes the tabs of its files, or shows macOS's reason.
     fn move_to_trash(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(reason) = crate::platform::move_to_trash(path) {
@@ -1321,6 +1382,15 @@ impl BrowseView {
     pub fn hex_colors_changed(&mut self, cx: &mut Context<Self>) {
         for tab in self.projects.values().flat_map(|p| &p.tabs) {
             tab.hex_colors.show(&tab.editor.read(cx).value(), cx);
+        }
+    }
+
+    /// View → Soft Wrap changed: every tab wraps its long lines, or not.
+    pub fn soft_wrap_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wrap = crate::config::soft_wrap(cx);
+        for tab in self.projects.values().flat_map(|p| &p.tabs) {
+            tab.editor
+                .update(cx, |e, cx| e.set_soft_wrap(wrap, window, cx));
         }
     }
 
@@ -1535,6 +1605,32 @@ impl BrowseView {
         };
         if self.save_tab(&editor, false, window, cx) {
             self.close_tab(project, ix, cx);
+        }
+    }
+
+    /// Close Other Tabs (`keep`) and Close All Tabs (`None`) of a tab's menu. Each tab saves its
+    /// changes first; a tab that cannot save stays open. The kept tab becomes the active one.
+    fn close_tabs(
+        &mut self,
+        project: ProjectId,
+        keep: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.projects.get(&project) else {
+            return;
+        };
+        let kept = keep.and_then(|ix| p.tabs.get(ix)).map(|t| t.editor.clone());
+        // From the last tab, so the places of the tabs still to close do not change.
+        for ix in (0..p.tabs.len()).rev().filter(|&ix| Some(ix) != keep) {
+            self.request_close_tab(project, ix, window, cx);
+        }
+        let kept = self.projects.get(&project).and_then(|p| {
+            let kept = kept?;
+            p.tabs.iter().position(|t| t.editor == kept)
+        });
+        if let Some(ix) = kept {
+            self.activate_tab(project, ix, window, cx);
         }
     }
 
@@ -2589,12 +2685,13 @@ fn tabs_under(uris: &[&DocUri], path: &Path) -> Vec<usize> {
 /// A tab for `uri`, read-only, with an empty editor until its text is loaded.
 fn new_tab(uri: &DocUri, preview: bool, window: &mut Window, cx: &mut Context<BrowseView>) -> Tab {
     let language = uri.language();
+    let wrap = crate::config::soft_wrap(cx);
     let editor = cx.new(|cx| {
         EditorState::new(window, cx)
             .language(language)
             .line_number(true)
             .searchable(true)
-            .soft_wrap(false)
+            .soft_wrap(wrap)
     });
     let hex_colors = editor.update(cx, |e, cx| {
         e.set_readonly(true, cx);
@@ -2690,6 +2787,18 @@ fn path_label(path: &Path, root: &Path) -> String {
     }
 }
 
+/// New File… and New Folder… of the file tree's menus, for `folder`.
+fn new_entry_items(menu: PopupMenu, folder: &Path) -> PopupMenu {
+    let new_file = Box::new(NewFile {
+        folder: folder.to_path_buf(),
+    });
+    let new_folder = Box::new(NewFolder {
+        folder: folder.to_path_buf(),
+    });
+    menu.menu("New File…", new_file)
+        .menu("New Folder…", new_folder)
+}
+
 /// The chevron and the icon at the start of a file tree row. `dark`: the theme is dark.
 fn tree_row_icons(
     row: &tree::Row,
@@ -2752,7 +2861,8 @@ impl BrowseView {
                 })
             })
             .collect();
-        uniform_list("file-tree", rows.len(), move |range, _, cx| {
+        let area_root = root.clone();
+        let list = uniform_list("file-tree", rows.len(), move |range, _, cx| {
             range
                 .map(|ix| {
                     let row = rows[ix].clone();
@@ -2767,6 +2877,7 @@ impl BrowseView {
                         is_dir,
                     };
                     let el = ui::list_row(("tree-row", ix), is_selected, row_colors, cx)
+                        .test_support()
                         .pl(ui::indent(row.depth))
                         // Rows without a chevron keep its space, so icons and names line up.
                         .child(div().flex_none().size_3().when_some(chevron, |d, c| {
@@ -2819,7 +2930,13 @@ impl BrowseView {
                         return el.into_any_element();
                     }
                     let copied = copy_reference(&menu_path, &root, "", 0..0);
+                    // New File…, New Folder… and Open in Terminal of a file are for its folder.
+                    let folder = match menu_path.parent() {
+                        Some(parent) if !is_dir => parent.to_path_buf(),
+                        _ => menu_path.clone(),
+                    };
                     el.context_menu(move |menu, _, _| {
+                        let menu = new_entry_items(menu, &folder).separator();
                         crate::app::path_items(menu, &menu_path, copied.clone())
                             .when(!is_dir, |menu| {
                                 let path = menu_path.clone();
@@ -2828,6 +2945,12 @@ impl BrowseView {
                                     Box::new(OpenWithDefaultApp { path }),
                                 )
                             })
+                            .menu(
+                                "Open in Terminal",
+                                Box::new(OpenInTerminal {
+                                    folder: folder.clone(),
+                                }),
+                            )
                             .separator()
                             .menu(
                                 "Move to Trash",
@@ -2841,8 +2964,21 @@ impl BrowseView {
                 .collect::<Vec<_>>()
         })
         .track_scroll(p.shown_scroll())
-        .size_full()
-        .into_any_element()
+        .size_full();
+        // The empty part below the rows has the items of the project's folder.
+        div()
+            .id("file-tree-area")
+            .size_full()
+            .child(list)
+            .context_menu(move |menu, _, _| {
+                let terminal = Box::new(OpenInTerminal {
+                    folder: area_root.clone(),
+                });
+                new_entry_items(menu, &area_root)
+                    .separator()
+                    .menu("Open in Terminal", terminal)
+            })
+            .into_any_element()
     }
 
     fn render_search(&self, id: ProjectId, cx: &mut Context<Self>) -> AnyElement {
@@ -3001,11 +3137,49 @@ impl BrowseView {
                 ix,
                 title: title.clone().into(),
             };
+            let view = cx.entity().downgrade();
+            let menu = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<PopupMenu>| {
+                let _ = view.update(cx, |this, cx| {
+                    this.tab_menu_open = true;
+                    cx.notify();
+                });
+                let closed = view.clone();
+                cx.subscribe_self(move |_, _: &DismissEvent, cx| {
+                    let _ = closed.update(cx, |this, cx| {
+                        this.tab_menu_open = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+                type Close =
+                    fn(&mut BrowseView, ProjectId, usize, &mut Window, &mut Context<BrowseView>);
+                let item = |label: &'static str, close: Close| {
+                    let view = view.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| close(this, id, ix, window, cx));
+                    })
+                };
+                menu.item(item("Close Tab", |this, id, ix, window, cx| {
+                    this.request_close_tab(id, ix, window, cx)
+                }))
+                .item(
+                    item("Close Other Tabs", |this, id, ix, window, cx| {
+                        this.close_tabs(id, Some(ix), window, cx)
+                    })
+                    .disabled(count == 1),
+                )
+                .item(item("Close All Tabs", |this, id, _, window, cx| {
+                    this.close_tabs(id, None, window, cx)
+                }))
+            };
             bar = bar.child(
                 ui::tab(("tab", ix), active, cx)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
-                            .build(window, cx)
+                    .test_support()
+                    .when(!self.tab_menu_open, |t| {
+                        t.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
+                                .build(window, cx)
+                        })
                     })
                     .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         this.activate_tab(id, ix, window, cx);
@@ -3050,7 +3224,8 @@ impl BrowseView {
                             cx.stop_propagation();
                             this.request_close_tab(id, ix, window, cx)
                         },
-                    ))),
+                    )))
+                    .context_menu(menu),
             );
         }
         // A drop on the empty part of the bar moves the tab to the end.
@@ -4183,6 +4358,12 @@ impl Render for BrowseView {
             )
             .on_action(cx.listener(|this, a: &MoveToTrash, window, cx| {
                 this.ask_move_to_trash(a.path.clone(), window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &NewFile, window, cx| {
+                this.ask_new_entry(a.folder.clone(), false, window, cx)
+            }))
+            .on_action(cx.listener(|this, a: &NewFolder, window, cx| {
+                this.ask_new_entry(a.folder.clone(), true, window, cx)
             }))
             .on_action(cx.listener(|this, _: &GoToLine, window, cx| this.go_to_line(window, cx)))
             .on_action(cx.listener(move |this, _: &RestartLanguageServer, _, cx| {

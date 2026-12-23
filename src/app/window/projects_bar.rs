@@ -326,7 +326,7 @@ impl RadWindow {
             "Rename Group",
             "Rename",
             name,
-            move |name, this, cx| {
+            move |name, this, _, cx| {
                 this.session
                     .update(cx, |s, cx| s.rename_group(id, name, cx))
             },

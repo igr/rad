@@ -160,6 +160,9 @@ impl RadWindow {
         if config.show_hex_colors != crate::config::show_hex_colors(cx) {
             crate::app::use_hex_colors(config.show_hex_colors, cx);
         }
+        if config.soft_wrap != crate::config::soft_wrap(cx) {
+            crate::app::use_soft_wrap(config.soft_wrap, cx);
+        }
         if config.trim_edited_lines != crate::config::trim_edited_lines(cx) {
             crate::app::use_trim_edited_lines(config.trim_edited_lines, cx);
         }
@@ -214,6 +217,10 @@ impl RadWindow {
             cx.observe_global_in::<crate::config::ShowHexColors>(window, |this, _, cx| {
                 this.browse.update(cx, |b, cx| b.hex_colors_changed(cx));
                 this.review.update(cx, |_, cx| cx.notify());
+            }),
+            cx.observe_global_in::<crate::config::SoftWrap>(window, |this, window, cx| {
+                this.browse
+                    .update(cx, |b, cx| b.soft_wrap_changed(window, cx));
             }),
             cx.observe_global_in::<crate::config::Agents>(window, |this, _, cx| {
                 this.agents_changed(cx)
@@ -546,7 +553,7 @@ impl RadWindow {
             "New Group",
             "Create",
             String::new(),
-            |name, this, cx| this.session.update(cx, |s, cx| s.new_group(name, cx)),
+            |name, this, _, cx| this.session.update(cx, |s, cx| s.new_group(name, cx)),
             window,
             cx,
         );
@@ -1019,6 +1026,11 @@ impl Render for RadWindow {
                 let dir = this.session.read(cx).config_dir.clone();
                 crate::app::save_hex_colors(&dir, on, w, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleSoftWrap, w, cx| {
+                let on = !crate::config::soft_wrap(cx);
+                let dir = this.session.read(cx).config_dir.clone();
+                crate::app::save_soft_wrap(&dir, on, w, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleTrimEditedLines, w, cx| {
                 let on = !crate::config::trim_edited_lines(cx);
                 let dir = this.session.read(cx).config_dir.clone();
@@ -1043,6 +1055,15 @@ impl Render for RadWindow {
                 this.apply_view(ViewKind::Terminal, window, cx);
                 this.terminal
                     .update(cx, |t, cx| t.open_new_session(window, cx));
+            }))
+            .on_action(cx.listener(|this, a: &OpenInTerminal, window, cx| {
+                let Some(project) = this.session.read(cx).selected_project(cx) else {
+                    return;
+                };
+                this.apply_view(ViewKind::Terminal, window, cx);
+                let folder = a.folder.clone();
+                this.terminal
+                    .update(cx, |t, cx| t.open_folder(project, folder, window, cx));
             }))
             .on_action(cx.listener(|this, a: &RunInTerminal, window, cx| {
                 let Some(project) = this.session.read(cx).selected_project(cx) else {

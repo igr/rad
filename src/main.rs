@@ -24,6 +24,7 @@ fn main() {
             cx.set_global(config::ShellCommands(config.shell_commands.clone()));
             cx.set_global(config::ShowHexColors(config.show_hex_colors));
             cx.set_global(config::TrimEditedLines(config.trim_edited_lines));
+            cx.set_global(config::SoftWrap(config.soft_wrap));
             cx.set_global(config.tree);
             cx.set_global(config.agents.clone());
             let (theme, _) = config::UiTheme::load(&dir, &config.theme);

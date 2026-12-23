@@ -1839,6 +1839,8 @@ pub struct ReviewView {
     collapsed: HashSet<(PathBuf, Category, String)>,
     /// The commit message per worktree, in memory only.
     messages: HashMap<PathBuf, (Entity<TextareaState>, Subscription)>,
+    /// The worktrees whose Commit changes the last commit (the Amend check box).
+    amend: HashSet<PathBuf>,
     /// The worktree that a write runs on (Commit or an item of the list menu), and the write's
     /// text, which the Commit button shows while it commits.
     writing: Option<(PathBuf, &'static str)>,
@@ -1922,6 +1924,7 @@ impl ReviewView {
             checks: Checks::default(),
             collapsed: HashSet::new(),
             messages: HashMap::new(),
+            amend: HashSet::new(),
             writing: None,
             panels: FittedLayout::default(),
             tree_panels: FittedLayout::default(),
@@ -3797,12 +3800,42 @@ impl ReviewView {
         let Some((root, list)) = self.shown_list(cx) else {
             return false;
         };
-        let some_checked = self.checks.any_checked(&root, list);
+        // Amend can change only the message.
+        let some_checked = self.checks.any_checked(&root, list) || self.amends(&root);
         let blank = self
             .messages
             .get(&root)
             .is_none_or(|(m, _)| commit::is_blank(&m.read(cx).value()));
         commit::can_commit(self.writing.is_some(), some_checked, blank)
+    }
+
+    /// The Amend check box of worktree `root`. On, it puts the last commit's message in an empty
+    /// message box.
+    fn set_amend(&mut self, root: PathBuf, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !on {
+            self.amend.remove(&root);
+        } else if self.amend.insert(root.clone()) {
+            let blank = self
+                .messages
+                .get(&root)
+                .is_none_or(|(m, _)| commit::is_blank(&m.read(cx).value()));
+            if blank {
+                self.use_last_message(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether the branch of worktree `root` has a commit yet, which Amend can change.
+    fn has_commit(&self, root: &Path) -> bool {
+        self.worktrees.iter().any(|w| {
+            w.info.root == root && matches!(&w.status, Load::Ready((b, _)) if !b.is_unborn())
+        })
+    }
+
+    /// Whether Commit in worktree `root` changes the last commit.
+    fn amends(&self, root: &Path) -> bool {
+        self.amend.contains(root) && self.has_commit(root)
     }
 
     /// Pull, Update, Push, Force Push and New/Checkout can start: a worktree shows and no
@@ -3838,7 +3871,11 @@ impl ReviewView {
             return None;
         }
         let (root, list) = self.shown_list(cx)?;
-        let some_checked = self.checks.any_checked(&root, list);
+        let has_commit = self.has_commit(&root);
+        let amend = self.amends(&root);
+        let files_checked = self.checks.any_checked(&root, list);
+        // Amend can change only the message.
+        let some_checked = files_checked || amend;
         let message =
             self.messages
                 .entry(root.clone())
@@ -3877,7 +3914,11 @@ impl ReviewView {
         let message_off = busy || !some_checked;
         let commit = ui::bar_button("commit")
             .icon(Icon::new(gpui_kit::assets::IconName::GitCommitHorizontal))
-            .label(if committing { COMMITTING } else { "Commit" })
+            .label(match (committing, amend) {
+                (true, _) => COMMITTING,
+                (false, true) => "Amend",
+                (false, false) => "Commit",
+            })
             .disabled(!commit::can_commit(busy, some_checked, blank))
             .on_click(cx.listener(|this, _, window, cx| this.commit_checked(window, cx)));
         let message_box =
@@ -3906,14 +3947,34 @@ impl ReviewView {
                                 } else {
                                     "Generate"
                                 })
-                                .disabled(!configured || !some_checked || self.generating.is_some())
-                                .when_some(generate_tooltip(configured, some_checked), |b, t| {
+                                .disabled(
+                                    !configured || !files_checked || self.generating.is_some(),
+                                )
+                                .when_some(generate_tooltip(configured, files_checked), |b, t| {
                                     b.tooltip(t)
                                 })
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.generate_message(window, cx)
                                 })),
-                        ),
+                        )
+                        .child(div().flex_1())
+                        .child({
+                            let (view, root) = (cx.entity().downgrade(), root.clone());
+                            Checkbox::new("amend")
+                                .label("Amend")
+                                .checked(amend)
+                                .disabled(busy || !has_commit)
+                                .tooltip(
+                                    "Change the last commit instead of making a new one. A \
+                                     pushed commit then needs Force Push.",
+                                )
+                                .on_click(move |on, window, cx| {
+                                    let on = *on;
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.set_amend(root.clone(), on, window, cx)
+                                    });
+                                })
+                        }),
                 )
                 .child(Textarea::new(&message).disabled(message_off))
                 .into_any_element();
@@ -4088,16 +4149,17 @@ impl ReviewView {
             .map(|(m, _)| m.read(cx).value().to_string())
             .unwrap_or_default();
         let name = self.worktree_name(&root);
+        let amend = self.amends(&root);
         let r = root.clone();
         let job = move || {
-            commit::commit(
-                &r,
-                &picked.deleted,
-                &picked.untracked,
-                &picked.paths,
-                &message,
-            )
-            .map(|id| format!("Committed {} ({id}).", files(picked.files)))
+            let (deleted, untracked, paths) = (&picked.deleted, &picked.untracked, &picked.paths);
+            if amend {
+                commit::amend(&r, deleted, untracked, paths, &message)
+                    .map(|id| format!("Amended the last commit ({id})."))
+            } else {
+                commit::commit(&r, deleted, untracked, paths, &message)
+                    .map(|id| format!("Committed {} ({id}).", files(picked.files)))
+            }
         };
         let target = root.clone();
         let done = move |this: &mut Self,
@@ -4114,8 +4176,10 @@ impl ReviewView {
                 if let Some((m, _)) = this.messages.get(&root) {
                     m.update(cx, |m, cx| m.set_value("", window, cx));
                 }
+                this.amend.remove(&root);
             }
-            report("Commit", &name, result, window, cx);
+            let what = if amend { "Amend" } else { "Commit" };
+            report(what, &name, result, window, cx);
         };
         self.run_write(target, COMMITTING, job, done, window, cx);
     }

@@ -45,6 +45,29 @@ pub fn commit(
     if paths.is_empty() {
         bail!("No files are checked.");
     }
+    write_commit(worktree, deleted, untracked, paths, message, false)
+}
+
+/// Review's Amend: as [`commit`], but the checked `paths` and `message` go into the last commit
+/// (HEAD) with `git commit --amend --only`. With no paths, only the message changes.
+pub fn amend(
+    worktree: &Path,
+    deleted: &[GitPath],
+    untracked: &[GitPath],
+    paths: &[GitPath],
+    message: &str,
+) -> Result<String> {
+    write_commit(worktree, deleted, untracked, paths, message, true)
+}
+
+fn write_commit(
+    worktree: &Path,
+    deleted: &[GitPath],
+    untracked: &[GitPath],
+    paths: &[GitPath],
+    message: &str,
+    amend: bool,
+) -> Result<String> {
     if is_blank(message) {
         bail!("The commit message is empty.");
     }
@@ -58,7 +81,12 @@ pub fn commit(
     if !untracked.is_empty() {
         add(worktree, untracked)?;
     }
-    let committed = run(worktree, &["commit", "--only", "-m", message], paths);
+    let args: &[&str] = if amend {
+        &["commit", "--amend", "--only", "-m", message]
+    } else {
+        &["commit", "--only", "-m", message]
+    };
+    let committed = run(worktree, args, paths);
     if committed.is_err() && !untracked.is_empty() {
         // `--force`: a hook may have changed the files after they were added.
         let unstage = ["rm", "--cached", "--force", "--quiet", "--ignore-unmatch"];
@@ -261,6 +289,55 @@ pub(crate) mod tests {
             &picked.paths,
             message,
         )
+    }
+
+    #[test]
+    fn amend_puts_the_checked_files_and_the_message_in_the_last_commit() {
+        let (_dir, root) = repo();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "Change a"]);
+        let parent = git_ok(&root, &["rev-parse", "HEAD~1"]);
+        fs::write(root.join("b.txt"), "b changed\n").unwrap();
+        fs::write(root.join("n.txt"), "new\n").unwrap();
+        fs::write(root.join("x.txt"), "x staged\n").unwrap();
+        git_ok(&root, &["add", "x.txt"]);
+        let listed = changes(&git::status(&root).unwrap());
+        let mut checks = Checks::default();
+        checks.set_all(&root, &[p("b.txt"), p("n.txt")], true);
+        let picked = checks.picked(&root, &listed);
+        let id = amend(
+            &root,
+            &picked.deleted,
+            &picked.untracked,
+            &picked.paths,
+            "Change a and b",
+        )
+        .unwrap();
+        assert!(head(&root).starts_with(&id), "{id}");
+        assert_eq!(git_ok(&root, &["rev-parse", "HEAD~1"]), parent);
+        assert_eq!(show(&root, "HEAD:a.txt"), "a changed\n");
+        assert_eq!(show(&root, "HEAD:b.txt"), "b changed\n");
+        assert_eq!(show(&root, "HEAD:n.txt"), "new\n");
+        assert_eq!(show(&root, "HEAD:x.txt"), "x base\n");
+        assert_eq!(git_ok(&root, &["status", "--short"]), "M  x.txt\n");
+        assert_eq!(message(&root).trim_end(), "Change a and b");
+    }
+
+    #[test]
+    fn amend_without_checked_files_changes_only_the_message() {
+        let (_dir, root) = repo();
+        let tree = git_ok(&root, &["rev-parse", "HEAD^{tree}"]);
+        fs::write(root.join("x.txt"), "x staged\n").unwrap();
+        git_ok(&root, &["add", "x.txt"]);
+        let id = amend(&root, &[], &[], &[], "Base, with a better message").unwrap();
+        assert!(head(&root).starts_with(&id), "{id}");
+        assert_eq!(git_ok(&root, &["rev-parse", "HEAD^{tree}"]), tree);
+        assert_eq!(git_ok(&root, &["rev-list", "--count", "HEAD"]), "1\n");
+        assert_eq!(git_ok(&root, &["status", "--short"]), "M  x.txt\n");
+        assert_eq!(message(&root).trim_end(), "Base, with a better message");
+        assert!(amend(&root, &[], &[], &[], " ").is_err(), "a blank message");
+        let (_empty_dir, empty) = empty_repo();
+        assert!(amend(&empty, &[], &[], &[], "First").is_err(), "no commit");
     }
 
     #[test]

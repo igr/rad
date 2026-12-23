@@ -343,6 +343,14 @@ impl Projects {
         cx.emit(ProjectsEvent::FsChanged(Arc::new(change)));
     }
 
+    /// The UI tests stop the file watcher: GPUI's test scheduler does not allow its thread.
+    #[cfg(test)]
+    pub fn stop_watching(&mut self) {
+        self.watcher = None;
+        self.watched.clear();
+        self.watched_parents.clear();
+    }
+
     fn ensure_watcher(&mut self) {
         if self.watcher.is_some() {
             return;

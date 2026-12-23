@@ -130,6 +130,31 @@ pub fn changed_dirs(
     dirs
 }
 
+/// New File… and New Folder… of the file tree: makes the file or folder `name` in `folder`, and
+/// the folders that a name with `/` needs. Gives its path, or the note to show.
+pub fn create_entry(folder: &Path, name: &str, is_dir: bool) -> Result<PathBuf, String> {
+    if name
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(format!("“{name}” is not a name of a file or a folder."));
+    }
+    let path = folder.join(name);
+    let note = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => format!("“{name}” already exists."),
+        _ => format!("Could not make “{name}”: {e}"),
+    };
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(note)?;
+    }
+    if is_dir {
+        std::fs::create_dir(&path).map_err(note)?;
+    } else {
+        std::fs::File::create_new(&path).map_err(note)?;
+    }
+    Ok(path)
+}
+
 /// Lists one directory: folders first, then files, case-insensitive.
 pub fn list_dir(dir: &Path) -> Result<Vec<Entry>, String> {
     let read = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
@@ -538,6 +563,27 @@ pub fn step_file(rows: &[Row], current: Option<&Path>, forward: bool) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_entry_gets_the_folders_its_name_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = create_entry(dir.path(), "notes/todo.md", false).unwrap();
+        assert_eq!(file, dir.path().join("notes/todo.md"));
+        assert!(file.is_file());
+        let folder = create_entry(dir.path(), "src/new", true).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!(
+            create_entry(dir.path(), "notes/todo.md", false),
+            Err("“notes/todo.md” already exists.".to_string())
+        );
+        for name in ["../x", "a//b", "/x", "a/", "./x", "a/../b"] {
+            assert_eq!(
+                create_entry(dir.path(), name, false),
+                Err(format!("“{name}” is not a name of a file or a folder.")),
+            );
+        }
+        assert!(!dir.path().join("a").exists());
+    }
 
     #[test]
     fn git_states_mark_new_changed_and_conflicted_files() {

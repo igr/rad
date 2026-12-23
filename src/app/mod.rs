@@ -85,6 +85,7 @@ actions!(
         ToggleCompactFolders,
         ToggleHexColors,
         ToggleTrimEditedLines,
+        ToggleSoftWrap,
         ToggleTree,
         ToggleProjects,
         SelectProject,
@@ -146,6 +147,28 @@ pub struct OpenWithDefaultApp {
 #[action(namespace = rad, no_json)]
 pub struct MoveToTrash {
     pub path: std::path::PathBuf,
+}
+
+/// Browse's file tree: asks for a name, then makes a file in `folder`.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct NewFile {
+    pub folder: std::path::PathBuf,
+}
+
+/// Browse's file tree: asks for a name, then makes a folder in `folder`.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct NewFolder {
+    pub folder: std::path::PathBuf,
+}
+
+/// Browse's file tree: starts a shell in `folder` in a new Terminal session of the selected
+/// project and shows the Terminal view.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = rad, no_json)]
+pub struct OpenInTerminal {
+    pub folder: std::path::PathBuf,
 }
 
 /// Right-click menus of files and projects: copies `text`, a path.
@@ -420,6 +443,24 @@ pub fn save_hex_colors(dir: &std::path::Path, on: bool, window: &mut Window, cx:
     use_hex_colors(on, cx);
 }
 
+/// Wraps long lines, or not, in Browse's editors of every window, and marks View → Soft Wrap.
+pub fn use_soft_wrap(on: bool, cx: &mut App) {
+    cx.set_global(crate::config::SoftWrap(on));
+    set_menus(cx);
+}
+
+/// View → Soft Wrap: saves `on` in `config.json` and uses it. When the file cannot be saved,
+/// `window` says so; the setting applies anyway.
+pub fn save_soft_wrap(dir: &std::path::Path, on: bool, window: &mut Window, cx: &mut App) {
+    if let Err(e) = crate::config::update_soft_wrap(dir, on) {
+        window.push_notification(
+            Notification::error(format!("Could not save the soft wrap setting: {e}")),
+            cx,
+        );
+    }
+    use_soft_wrap(on, cx);
+}
+
 /// Browse's Show popup and the View menu: save the file tree options in `config.json`
 /// and uses them. When the file cannot be saved, `window` says so; the options apply anyway.
 pub fn save_tree_options(
@@ -475,6 +516,7 @@ fn menus(cx: &App) -> Vec<Menu> {
             themes,
             crate::config::tree_options(cx),
             crate::config::show_hex_colors(cx),
+            crate::config::soft_wrap(cx),
         ),
         navigate_menu(),
         review_menu(),
@@ -530,7 +572,12 @@ fn edit_menu(trim: bool) -> Menu {
 
 /// The View menu. Theme lists `themes`; each file tree option has a check mark while it is on, and
 /// so has Show Hex Colors.
-fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions, hex_colors: bool) -> Menu {
+fn view_menu(
+    themes: Vec<MenuItem>,
+    tree: crate::config::TreeOptions,
+    hex_colors: bool,
+    soft_wrap: bool,
+) -> Menu {
     Menu::new("View").items([
         MenuItem::action("Browse", ShowBrowse),
         MenuItem::action("Review", ShowReview),
@@ -548,6 +595,7 @@ fn view_menu(themes: Vec<MenuItem>, tree: crate::config::TreeOptions, hex_colors
         MenuItem::action("Show Hidden Files", ToggleHiddenFiles).checked(tree.show_hidden_files),
         MenuItem::action("Compact Folders", ToggleCompactFolders).checked(tree.compact_folders),
         MenuItem::action("Show Hex Colors", ToggleHexColors).checked(hex_colors),
+        MenuItem::action("Soft Wrap", ToggleSoftWrap).checked(soft_wrap),
         MenuItem::separator(),
         MenuItem::action("Increase Font Size", IncreaseFontSize),
         MenuItem::action("Decrease Font Size", DecreaseFontSize),
@@ -652,13 +700,14 @@ pub fn confirm<T: 'static>(
 /// A dialog with one name field, its text selected; `on_ok` gets the name as typed and runs on
 /// the entity of `cx`. A blank name cannot be confirmed.
 pub fn name_dialog<T: 'static>(
-    title: &'static str,
+    title: impl Into<SharedString>,
     ok: &'static str,
     initial: String,
-    on_ok: impl Fn(String, &mut T, &mut Context<T>) + 'static,
+    on_ok: impl Fn(String, &mut T, &mut Window, &mut Context<T>) + 'static,
     window: &mut Window,
     cx: &mut Context<T>,
 ) {
+    let title = title.into();
     let input = cx.new(|cx| InputState::new(window, cx).default_value(initial));
     let weak = cx.entity().downgrade();
     let field = input.clone();
@@ -670,7 +719,7 @@ pub fn name_dialog<T: 'static>(
         // A blank name (empty or only white space) cannot be confirmed.
         let blank = group_name(&input.read(cx).value()).is_none();
         dialog
-            .title(title)
+            .title(title.clone())
             .child(v_flex().gap_1().child(Input::new(&input)).when(blank, |d| {
                 d.child(
                     Label::new("The name cannot be empty.")
@@ -681,12 +730,12 @@ pub fn name_dialog<T: 'static>(
             .footer(ok_cancel_footer(
                 Button::new("ok").label(ok).disabled(blank),
             ))
-            .on_ok(move |_, _, cx| {
+            .on_ok(move |_, window, cx| {
                 let text = input2.read(cx).value().to_string();
                 let Some(name) = group_name(&text).map(str::to_string) else {
                     return false;
                 };
-                let _ = weak.update(cx, |this, cx| on_ok(name, this, cx));
+                let _ = weak.update(cx, |this, cx| on_ok(name, this, window, cx));
                 true
             })
     });
@@ -857,7 +906,12 @@ mod tests {
 
     #[test]
     fn the_view_menu_lists_its_options_together() {
-        let menu = view_menu(Vec::new(), crate::config::TreeOptions::default(), true);
+        let menu = view_menu(
+            Vec::new(),
+            crate::config::TreeOptions::default(),
+            true,
+            true,
+        );
         assert_eq!(menu.name, "View");
         let items: Vec<String> = menu.items.iter().map(menu_text).collect();
         assert_eq!(
@@ -879,6 +933,7 @@ mod tests {
                 "✓ Show Hidden Files (rad::ToggleHiddenFiles)",
                 "✓ Compact Folders (rad::ToggleCompactFolders)",
                 "✓ Show Hex Colors (rad::ToggleHexColors)",
+                "✓ Soft Wrap (rad::ToggleSoftWrap)",
                 "-",
                 "Increase Font Size (rad::IncreaseFontSize)",
                 "Decrease Font Size (rad::DecreaseFontSize)",
@@ -892,8 +947,8 @@ mod tests {
     #[test]
     fn each_option_marks_its_own_view_menu_item() {
         use crate::config::TreeOptions;
-        let marked = |options, hex_colors| -> Vec<String> {
-            view_menu(Vec::new(), options, hex_colors)
+        let marked = |options, hex_colors, soft_wrap| -> Vec<String> {
+            view_menu(Vec::new(), options, hex_colors, soft_wrap)
                 .items
                 .iter()
                 .map(menu_text)
@@ -917,10 +972,12 @@ mod tests {
             compact_folders: false,
             ..on
         };
-        assert_eq!(marked(no_build, true), [hidden, compact, colors]);
-        assert_eq!(marked(no_hidden, true), [build, compact, colors]);
-        assert_eq!(marked(no_compact, true), [build, hidden, colors]);
-        assert_eq!(marked(on, false), [build, hidden, compact]);
+        let wrap = "Soft Wrap (rad::ToggleSoftWrap)";
+        assert_eq!(marked(no_build, true, false), [hidden, compact, colors]);
+        assert_eq!(marked(no_hidden, true, false), [build, compact, colors]);
+        assert_eq!(marked(no_compact, true, false), [build, hidden, colors]);
+        assert_eq!(marked(on, false, false), [build, hidden, compact]);
+        assert_eq!(marked(on, false, true), [build, hidden, compact, wrap]);
     }
 
     #[test]
@@ -1369,7 +1426,11 @@ mod tests {
             cx.set_reduce_motion(true);
             cx.bind_keys(key_bindings());
             cx.set_global(UiTheme::load(dir, DEFAULT_THEME).0);
-            let projects = cx.new(|cx| Projects::load(dir.into(), cx));
+            let projects = cx.new(|cx| {
+                let mut projects = Projects::load(dir.into(), cx);
+                projects.stop_watching();
+                projects
+            });
             let language = cx.new(|cx| LanguageManager::new(projects.clone(), dir, cx));
             cx.set_global(AppProjects(projects));
             cx.set_global(AppLanguage(language));
@@ -1447,5 +1508,103 @@ mod tests {
             }
         })
         .unwrap();
+    }
+
+    const DEMO: &str = "58962e50-c905-4296-b42f-801a447977af";
+
+    /// `dir` gets the project `demo` with `files`, all open in Browse. Gives the project folder.
+    fn open_files_in_browse(dir: &Path, files: &[&str]) -> std::path::PathBuf {
+        let root = dir.join("demo");
+        std::fs::create_dir_all(&root).unwrap();
+        let docs: Vec<_> = files
+            .iter()
+            .map(|name| {
+                std::fs::write(root.join(name), *name).unwrap();
+                serde_json::json!({"uri": format!("file://{}", root.join(name).display())})
+            })
+            .collect();
+        let projects = serde_json::json!({
+            "schema_version": 2,
+            "projects": [{"id": DEMO, "name": "demo", "root": root}],
+            "windows": [{"open": [DEMO], "ui": {"active_view": "browse", "selected_project": DEMO}}],
+            "project_ui": {DEMO: {"open_documents": docs}},
+        });
+        std::fs::write(dir.join("projects.json"), projects.to_string()).unwrap();
+        root
+    }
+
+    /// The names of the files that Browse has open, as `projects.json` keeps them.
+    fn files_open_in_browse(dir: &Path, cx: &mut TestAppContext) -> Vec<String> {
+        cx.update(|cx| {
+            let projects = cx.global::<AppProjects>().0.clone();
+            projects.update(cx, |p, _| p.save_now());
+        });
+        let saved = std::fs::read(dir.join("projects.json")).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        let docs = saved["project_ui"][DEMO]["open_documents"]
+            .as_array()
+            .cloned();
+        docs.unwrap_or_default()
+            .iter()
+            .map(|d| {
+                d["uri"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// Right-clicks `target` and clicks item `item` of the menu that opens.
+    fn menu_item(
+        window: AnyWindowHandle,
+        target: impl Into<ElementId>,
+        item: usize,
+        cx: &mut TestAppContext,
+    ) {
+        let target = target.into();
+        cx.update_window(window, |_, window, cx| window.right_click(target, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("popup-menu").click(item, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_of_a_tab_closes_the_other_tabs_or_all_tabs(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        open_files_in_browse(&dir, &["a.txt", "b.txt", "c.txt"]);
+        let window = open_rad(&dir, cx);
+        // Close Tab, Close Other Tabs, Close All Tabs.
+        menu_item(window, ("tab", 1usize), 1, cx);
+        assert_eq!(files_open_in_browse(&dir, cx), ["b.txt"]);
+        menu_item(window, ("tab", 0usize), 2, cx);
+        assert!(files_open_in_browse(&dir, cx).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn new_file_in_the_menu_of_a_tree_row_makes_the_file_and_opens_it(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = open_files_in_browse(&dir, &["a.txt"]);
+        let window = open_rad(&dir, cx);
+        // The row of a.txt; New File… is the first item.
+        menu_item(window, ("tree-row", 0usize), 0, cx);
+        cx.update_window(window, |_, window, cx| {
+            window.input("notes/todo.md", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(root.join("notes/todo.md").is_file());
+        assert_eq!(files_open_in_browse(&dir, cx), ["a.txt", "todo.md"]);
     }
 }

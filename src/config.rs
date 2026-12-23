@@ -32,6 +32,8 @@ pub struct AppConfig {
     pub tree: TreeOptions,
     /// Browse and Review draw each hex color, such as `#FFAE34`, on its own color.
     pub show_hex_colors: bool,
+    /// Browse wraps long lines at the edge of the editor (View → Soft Wrap).
+    pub soft_wrap: bool,
     /// Browse trims the spaces and tabs at the end of edited lines when it saves them.
     pub trim_edited_lines: bool,
     /// Each agent: shown or not, and its command.
@@ -49,6 +51,7 @@ impl Default for AppConfig {
             shell_commands: default_shell_commands(),
             tree: TreeOptions::default(),
             show_hex_colors: true,
+            soft_wrap: false,
             trim_edited_lines: true,
             agents: Agents::default(),
         }
@@ -279,6 +282,16 @@ impl gpui_kit::Global for ShowHexColors {}
 /// Whether hex colors show; on until a config is read.
 pub fn show_hex_colors(cx: &gpui_kit::App) -> bool {
     cx.try_global::<ShowHexColors>().is_none_or(|s| s.0)
+}
+
+/// Whether Browse wraps long lines at the edge of the editor.
+pub struct SoftWrap(pub bool);
+
+impl gpui_kit::Global for SoftWrap {}
+
+/// Whether long lines wrap; off until a config is read.
+pub fn soft_wrap(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<SoftWrap>().is_some_and(|s| s.0)
 }
 
 /// Whether Browse trims the spaces at the end of edited lines when it saves them.
@@ -543,6 +556,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         show_hidden_files: flag(value, "show_hidden_files", &mut notes.tree),
     };
     let show_hex_colors = flag(value, "show_hex_colors", &mut notes.editor);
+    let soft_wrap = flag_or(value, "soft_wrap", false, &mut notes.editor);
     let trim_edited_lines = flag(value, "trim_edited_lines", &mut notes.editor);
     let agents = agents_from(value.get("agents"), &mut notes.agents);
     let config = AppConfig {
@@ -554,6 +568,7 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
         shell_commands,
         tree,
         show_hex_colors,
+        soft_wrap,
         trim_edited_lines,
         agents,
     };
@@ -563,14 +578,19 @@ fn from_value(value: &Value) -> (AppConfig, Notes) {
 /// A setting that is on or off: on when it is missing, and on with a note when it is not true
 /// or false.
 fn flag(value: &Value, key: &str, notes: &mut Vec<String>) -> bool {
+    flag_or(value, key, true, notes)
+}
+
+/// The flag `key`, or `default` when it is not there or not true or false.
+fn flag_or(value: &Value, key: &str, default: bool, notes: &mut Vec<String>) -> bool {
     match value.get(key) {
-        None | Some(Value::Null) => true,
+        None | Some(Value::Null) => default,
         Some(Value::Bool(on)) => *on,
         Some(_) => {
             notes.push(format!(
-                "config.json {key} is not true or false; using true."
+                "config.json {key} is not true or false; using {default}."
             ));
-            true
+            default
         }
     }
 }
@@ -1077,6 +1097,11 @@ pub fn update_show_hex_colors(dir: &Path, on: bool) -> io::Result<()> {
     update_flag(dir, "show_hex_colors", on)
 }
 
+/// View → Soft Wrap.
+pub fn update_soft_wrap(dir: &Path, on: bool) -> io::Result<()> {
+    update_flag(dir, "soft_wrap", on)
+}
+
 /// Edit → Trim Trailing Spaces on Save.
 pub fn update_trim_edited_lines(dir: &Path, on: bool) -> io::Result<()> {
     update_flag(dir, "trim_edited_lines", on)
@@ -1229,6 +1254,25 @@ mod tests {
             notes.editor,
             ["config.json show_hex_colors is not true or false; using true."]
         );
+    }
+
+    #[test]
+    fn soft_wrap_is_off_unless_the_file_says_true() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!load(dir.path()).0.soft_wrap);
+        let written = read_value(&fs::read(config_path(dir.path())).unwrap()).unwrap();
+        assert_eq!(written["soft_wrap"], false);
+        fs::write(config_path(dir.path()), r#"{"soft_wrap": true}"#).unwrap();
+        assert!(load(dir.path()).0.soft_wrap);
+        fs::write(config_path(dir.path()), r#"{"soft_wrap": "yes"}"#).unwrap();
+        let (config, notes) = load(dir.path());
+        assert!(!config.soft_wrap);
+        assert_eq!(
+            notes.editor,
+            ["config.json soft_wrap is not true or false; using false."]
+        );
+        update_soft_wrap(dir.path(), true).unwrap();
+        assert!(load(dir.path()).0.soft_wrap);
     }
 
     #[test]
@@ -1577,6 +1621,7 @@ mod tests {
                 "show_build_folders",
                 "show_hidden_files",
                 "show_hex_colors",
+                "soft_wrap",
                 "trim_edited_lines",
                 "agents"
             ]
