@@ -202,6 +202,7 @@ footer a { color: var(--text); }
             <li>Go to Line <kbd>⌘L</kbd>, Find in Project <kbd>⌘⇧F</kbd>, Find in File <kbd>⌘F</kbd>, Replace in File <kbd>⌥⌘F</kbd></li>
             <li>Highlighting for Java, Kotlin, Rust, TypeScript, JavaScript, Python, Go, Swift, C, C++ and more, and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
             <li>Hex colors such as <code>#FFAE34</code> and <code>0xFFFFAE34</code> show on their own color, also in Review's diffs; View → Show Hex Colors turns this off</li>
+            <li>View → Soft Wrap wraps long lines at the edge of the editor</li>
             <li>One click shows a file in a preview tab with an italic name, and the next click reuses that tab; a double click or an edit keeps it</li>
             <li>Step through the files of the tree with <kbd>⌃⌘↓</kbd> <kbd>⌃⌘↑</kbd>, each in the preview tab</li>
             <li>Files open read-only: <kbd>⌘E</kbd> or the Edit button under the editor makes one editable, with its name in bold, and <kbd>⌘S</kbd> saves it, as do View and leaving the editor; a save trims the spaces at the end of the lines you changed, unless you turn that off in the Edit menu</li>
@@ -210,7 +211,9 @@ footer a { color: var(--text); }
             <li>When a language server fails, Details… tells why, with Settings… and Restart at hand</li>
             <li>Turn the language server of one project off when it keeps the CPU busy: right-click the project, or use Language → Language Server</li>
             <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
+            <li>Right-click a tab to close the other tabs or all tabs; RAD saves their changes first</li>
             <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
+            <li>Right-click a file or folder in the tree for New File… and New Folder…; a name such as <code>notes/todo.md</code> also makes the folder</li>
             <li>Right-click a file or folder in the tree to reveal it in Finder, or to move it to the Trash: RAD asks first, and then closes its tabs</li>
             <li>Open a file in its default app from the same menu; a binary or very large file also has a button for it</li>
             <li>Drag a file or folder from the tree out of RAD: Finder copies it, and a terminal pastes its path</li>
@@ -254,7 +257,9 @@ footer a { color: var(--text); }
             <li>Switch sessions with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
             <li><kbd>⌘</kbd>-click a path to open it in Browse at its line, also in the output of <code>grep -n</code> or <code>git diff</code>, or a link to open it in your browser</li>
             <li>Drop a file on a terminal to paste its path; Claude takes a dropped picture into the prompt</li>
+            <li>A program in a terminal can use the microphone; the first time, macOS asks you to allow it for RAD</li>
             <li>Right-click a project for New Shell, even a closed one</li>
+            <li>Right-click a file or folder in Browse's tree for Open in Terminal: a new shell starts right there</li>
           </ul>
         </details>
       </div>
@@ -286,6 +291,7 @@ footer a { color: var(--text); }
             <li>Unified or side-by-side diffs, one click or <kbd>⌘↓</kbd> into the source, <kbd>⌘E</kbd> to edit the file; a changed picture shows the old and the new picture</li>
             <li>A file of HEAD, the base, the parent or a commit opens in Browse read-only, with the side's icon on its tab</li>
             <li>Check files and Commit <kbd>⌘Enter</kbd>, with no step to stage them; generate the message with a command you choose, or reuse the last commit's; a failed commit shows Git's whole output, hooks included</li>
+            <li>Amend changes the last commit instead of making a new one: it adds the checked files, or changes only the message</li>
             <li>Right-click a file, folder or group to Discard its changes or to add new files to Git, or a new file to add it to <code>.gitignore</code>; nothing asks first, and the note after a discard has Undo</li>
             <li>The commit tree with HEAD, branch, origin, tag and base badges, and each commit's details; right-click a commit to copy its id or message, or open it on GitHub</li>
             <li>Pick the branch the tree shows, local or on origin, newest first; check out a branch or a tag from the tree</li>
