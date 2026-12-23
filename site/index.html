@@ -248,6 +248,7 @@ footer a { color: var(--text); }
             <li>Start a shell, Claude, Codex, OpenCode or Antigravity with one click on the New Session tab <kbd>⌘T</kbd>, or resume a past Claude or Codex session; add your own commands</li>
             <li>Agent Settings: turn each agent on or off and choose the command that starts it, such as <code>clauded</code>; a resume uses it too</li>
             <li>Agents and your own commands start after your shell's prompt hooks, so direnv loads the project's <code>.envrc</code> first</li>
+            <li>Past sessions come from the folders that <code>CLAUDE_CONFIG_DIR</code> and <code>CODEX_HOME</code> give in the project folder, for example from its <code>.envrc</code></li>
             <li>Split a tab in two with the icons beside the tabs, or with <kbd>⌘D</kbd> and <kbd>⇧⌘D</kbd>; move between the halves with <kbd>⌘[</kbd> <kbd>⌘]</kbd></li>
             <li>Double-click a tab to rename its session</li>
             <li>Drag the line between the halves to resize them; double-click it to make them equal again</li>
@@ -298,6 +299,7 @@ footer a { color: var(--text); }
             <li>New/Checkout lists the branches with a search: pick one to check it out, or type a new name to create it</li>
             <li>A picked branch also lists the files it changed since the base, with their diffs and with nothing checked out</li>
             <li>Right-click a branch in the list to check it out, use it as the base, copy its name, open it on GitHub, or delete a local branch: RAD first says how many commits the delete loses</li>
+            <li>Update a local branch from origin without checking it out: right-click it for Update from origin/main, for example; RAD moves it only by a fast-forward</li>
             <li>Refresh <kbd>⌘R</kbd> fetches from origin; Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
             <li>A Pull Request button opens GitHub's page that creates the pull request for your branch</li>
             <li>The modes, Commit and the Git commands are also in the Review menu and the command palette</li>
