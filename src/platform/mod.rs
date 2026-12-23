@@ -58,37 +58,39 @@ impl LoginEnvironment {
 
 /// Runs `shell -l -c /usr/bin/env -0` with a timeout and parses the result.
 pub fn resolve_login_environment(shell: &Path, timeout: Duration) -> LoginEnvironment {
-    let child = Command::new(shell)
+    let mut command = Command::new(shell);
+    command
         .args(["-l", "-c", "/usr/bin/env -0"])
+        .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()));
+    match environment_of(command, timeout) {
+        Ok(vars) => LoginEnvironment { vars, error: None },
+        Err(error) => LoginEnvironment {
+            vars: BTreeMap::new(),
+            error: Some(error),
+        },
+    }
+}
+
+/// Runs `command`, which prints an environment as `env -0` does, with a timeout, and parses it.
+pub fn environment_of(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<BTreeMap<String, String>, String> {
+    let program = tilde(Path::new(command.get_program()));
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .current_dir(std::env::var_os("HOME").unwrap_or_else(|| "/".into()))
         .process_group(0)
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => {
-            return LoginEnvironment {
-                vars: BTreeMap::new(),
-                error: Some(format!("cannot start {}: {e}", tilde(shell))),
-            };
-        }
-    };
+        .spawn()
+        .map_err(|e| format!("cannot start {program}: {e}"))?;
     let out = read_all(child.stdout.take());
     match wait_group(&mut child, timeout, &AtomicBool::new(false)) {
-        Ok(Some(_)) => LoginEnvironment {
-            vars: parse_env0(&out.bytes(Duration::from_millis(500))),
-            error: None,
-        },
-        _ => LoginEnvironment {
-            vars: BTreeMap::new(),
-            error: Some(format!(
-                "{} did not report its environment within {}s",
-                tilde(shell),
-                timeout.as_secs()
-            )),
-        },
+        Ok(Some(_)) => Ok(parse_env0(&out.bytes(Duration::from_millis(500)))),
+        _ => Err(format!(
+            "{program} did not report its environment within {}s",
+            timeout.as_secs()
+        )),
     }
 }
 

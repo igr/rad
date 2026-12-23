@@ -1,6 +1,7 @@
 //! Builds the command string handed to the terminal component.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// POSIX single-quote quoting: the result is one word for `/bin/sh`.
 pub fn shell_quote(s: &str) -> String {
@@ -65,6 +66,23 @@ pub fn terminal_command(spec: &LaunchSpec) -> String {
     }
 }
 
+/// A command that prints, as `env -0` does, the environment that a command of a terminal in
+/// `folder` gets: the interactive login shell runs its prompt hooks there first, as in
+/// `terminal_command`. A NUL comes first, so what the shell prints before it, such as fish's
+/// greeting and its folder sequence without a new line, cannot hide the first variable.
+pub fn folder_environment_command(shell: &Path, folder: &Path) -> Command {
+    let print = "/usr/bin/printf '\\0'\n/usr/bin/env -0";
+    let script = match prompt_hooks(shell) {
+        Some(hooks) => format!("{hooks}\n{print}"),
+        None => print.into(),
+    };
+    let mut command = Command::new(shell);
+    command
+        .args(["-l", "-i", "-c", &script])
+        .current_dir(folder);
+    command
+}
+
 /// The line that runs the prompt hooks of `shell` (fish, zsh or bash, by its file name) as the
 /// shell runs them before a prompt. Other shells have none. In zsh, `always` clears an error of a
 /// hook, which would end the whole script, and `-` keeps `NO_UNSET` from failing on no hooks. In
@@ -87,6 +105,7 @@ mod tests {
     use super::*;
     use std::path::Path;
     use std::process::{Command, Stdio};
+    use std::time::Duration;
 
     #[test]
     fn quotes_only_when_needed() {
@@ -108,6 +127,50 @@ mod tests {
             terminal_command(&spec),
             "/opt/homebrew/bin/fish -i -c 'emit fish_prompt\nclaude --resume\nexec /usr/bin/env -u DIRENV_WATCHES /opt/homebrew/bin/fish -l'"
         );
+    }
+
+    /// The environment of a folder is what a command in a terminal there gets: the shell runs its
+    /// prompt hooks in that folder first, as direnv needs.
+    #[test]
+    fn the_environment_of_a_folder_has_what_its_prompt_hooks_set_there() {
+        let cases = [
+            (
+                "/bin/bash",
+                ".bash_profile",
+                "PROMPT_COMMAND='export CLAUDE_CONFIG_DIR=$PWD/claude'\n",
+            ),
+            (
+                "/bin/zsh",
+                ".zshrc",
+                "precmd() { export CLAUDE_CONFIG_DIR=$PWD/claude }\n",
+            ),
+            (
+                "/opt/homebrew/bin/fish",
+                ".config/fish/config.fish",
+                "function h --on-event fish_prompt; set -gx CLAUDE_CONFIG_DIR $PWD/claude; end\n",
+            ),
+        ];
+        for (shell, config, text) in cases {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().canonicalize().unwrap();
+            std::fs::create_dir_all(home.join(".cache/fish/generated_completions")).unwrap();
+            let config = home.join(config);
+            std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+            std::fs::write(&config, text).unwrap();
+            let folder = home.join("project");
+            std::fs::create_dir(&folder).unwrap();
+            let mut command = folder_environment_command(Path::new(shell), &folder);
+            command
+                .env_clear()
+                .env("HOME", &home)
+                .env("PATH", "/usr/bin:/bin");
+            let env = crate::platform::environment_of(command, Duration::from_secs(20)).unwrap();
+            let expected = folder.join("claude").display().to_string();
+            assert_eq!(env.get("CLAUDE_CONFIG_DIR"), Some(&expected), "{shell}");
+        }
     }
 
     #[test]

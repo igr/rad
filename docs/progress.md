@@ -2058,6 +2058,14 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Manual checks #291–#295 passed on 2026-12-23 in a RAD Test copy. The run found two defects, fixed on the same day. A ⌘-click on a file of the project outside the session's folder opened the file in its macOS app when the project's path goes through a link, such as `/tmp`: `clicked_path` now finds the real path in the project's folder, with a test. And a tab's path tooltip covered the tab's menu: the tabs have no tooltip while a tab's menu is open (GPUI keeps the tooltip's state to itself, so only the manual check covers it).
 - Tests: two UI tests with GPUI Kit's test mode (the tab menu closes the other tabs and all tabs; New File… in a row's menu makes `notes/todo.md` and opens it), `create_entry`, Soft Wrap in config.json and the View menu, and two Git tests of Amend. The UI tests stop the file watcher: GPUI's test scheduler fails a test when the watcher's thread wakes a task. Browse's tabs and tree rows are now registered for UI tests (`test_support`). Open in Terminal starts a real shell, which the test mode cannot run. Manual checks #291–#295.
 
+## Sessions in another Claude or Codex folder (2026-12-23)
+
+- The owner keeps the Claude sessions of some projects in another folder: direnv's `.envrc` sets `CLAUDE_CONFIG_DIR`. The New Session page read only `~/.claude`, so the newest sessions of those projects were not in the list.
+- `AgentHomes` holds the two folders: `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, else `~/.claude` and `~/.codex`. `AgentHomes::of_folder` gets them from the environment of a terminal in the folder. `folder_environment_command` runs the login shell with `-i`, its prompt hooks and `env -0` in the folder, and `platform::environment_of` reads the result (`resolve_login_environment` uses it too now). A NUL comes before the output of `env -0`: fish 4 prints its folder (OSC 7) without a new line, and that hid the first variable.
+- The Terminal panel asks once for each project folder while RAD runs (`agent_homes`, a shared task, so lists that open at the same time ask only once). A shell that does not answer in 15 seconds gives the default folders.
+- Tests: the folders that the variables give, Claude's list from another folder, and the variables that the prompt hooks of bash, zsh and fish set in a folder. A run on the owner's projects listed the missing sessions, and a project without the variable stayed on `~/.claude`.
+- Manual check #296 passed on 2026-12-23, in a RAD Test copy.
+
 ## Next
 
 1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).

@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use futures::future::{FutureExt as _, Shared};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _, button::Button, h_flex,
@@ -18,7 +19,7 @@ use gpui_libghostty::{
 };
 
 use super::ghostty::TerminalEvent;
-use super::history::{self, Agent, PastSession};
+use super::history::{self, Agent, AgentHomes, PastSession};
 use super::launch::{LaunchSpec, terminal_command};
 use crate::app::assets::rad_icon;
 use crate::app::ui;
@@ -401,6 +402,8 @@ pub struct TerminalPanel {
     past: HashMap<(Agent, PathBuf), Option<Vec<PastSession>>>,
     /// The user's home folder, where `.claude` and `.codex` are.
     home: PathBuf,
+    /// Where Claude and Codex keep the sessions of each project folder, asked of its shell once.
+    agent_homes: HashMap<PathBuf, Shared<Task<AgentHomes>>>,
     _poll: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -490,6 +493,7 @@ impl TerminalPanel {
             home: std::env::var_os("HOME")
                 .map(PathBuf::from)
                 .unwrap_or_default(),
+            agent_homes: HashMap::new(),
             _poll: poll,
             _subscriptions: vec![sub],
         }
@@ -620,10 +624,11 @@ impl TerminalPanel {
             }
             let key = (agent, folder.clone());
             self.past.entry(key.clone()).or_insert(None);
-            let (home, folder) = (self.home.clone(), folder.clone());
+            let (homes, folder) = (self.agent_homes(&folder, cx), folder.clone());
             cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+                let homes = homes.await;
                 let list = cx
-                    .background_spawn(async move { agent.sessions(&home, &folder, listed + 1) })
+                    .background_spawn(async move { agent.sessions(&homes, &folder, listed + 1) })
                     .await;
                 let _ = this.update(cx, |this, cx| {
                     // A shorter read that ends after a longer one would hide "…more".
@@ -635,6 +640,20 @@ impl TerminalPanel {
             })
             .detach();
         }
+    }
+
+    /// The folders of Claude and Codex for a terminal in `folder`.
+    fn agent_homes(&mut self, folder: &Path, cx: &mut Context<Self>) -> Shared<Task<AgentHomes>> {
+        if let Some(homes) = self.agent_homes.get(folder) {
+            return homes.clone();
+        }
+        let shell = self.session.read(cx).login_shell(cx);
+        let (home, dir) = (self.home.clone(), folder.to_path_buf());
+        let homes = cx
+            .background_spawn(async move { AgentHomes::of_folder(&shell, &home, &dir) })
+            .shared();
+        self.agent_homes.insert(folder.to_path_buf(), homes.clone());
+        homes
     }
 
     /// Only the shown tab's terminals are visible, while the Terminal view shows: its session's,

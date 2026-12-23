@@ -1,15 +1,16 @@
 //! Past Claude and Codex sessions of a project folder, for the Terminal view's folders.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use super::launch::shell_quote;
+use super::launch::{folder_environment_command, shell_quote};
 use crate::config::ShellCommand;
+use crate::platform;
 
 /// How many sessions an open folder lists at first, and how many more each "…more" adds.
 pub const LISTED: usize = 7;
@@ -101,13 +102,42 @@ impl Agent {
         }
     }
 
-    /// The `limit` newest sessions started in `folder`; `home` is the user's home folder.
-    pub fn sessions(self, home: &Path, folder: &Path, limit: usize) -> Vec<PastSession> {
+    /// The `limit` newest sessions started in `folder`, read from `homes`.
+    pub fn sessions(self, homes: &AgentHomes, folder: &Path, limit: usize) -> Vec<PastSession> {
         match self {
-            Agent::Claude => claude_sessions(&home.join(".claude"), folder, limit),
-            Agent::Codex => codex_sessions(&home.join(".codex"), folder, limit),
+            Agent::Claude => claude_sessions(&homes.claude, folder, limit),
+            Agent::Codex => codex_sessions(&homes.codex, folder, limit),
             Agent::OpenCode | Agent::Antigravity => Vec::new(),
         }
+    }
+}
+
+/// The folders where Claude and Codex keep their sessions: `CLAUDE_CONFIG_DIR` and `CODEX_HOME`
+/// of `env`, else `~/.claude` and `~/.codex`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentHomes {
+    pub claude: PathBuf,
+    pub codex: PathBuf,
+}
+
+impl AgentHomes {
+    pub fn new(home: &Path, env: &BTreeMap<String, String>) -> AgentHomes {
+        let dir = |var: &str, default: &str| match env.get(var) {
+            Some(value) if !value.is_empty() => PathBuf::from(value),
+            _ => home.join(default),
+        };
+        AgentHomes {
+            claude: dir("CLAUDE_CONFIG_DIR", ".claude"),
+            codex: dir("CODEX_HOME", ".codex"),
+        }
+    }
+
+    /// The folders of a terminal in `folder`, as the login `shell` gives them there. A shell that
+    /// does not answer in time gives the default folders.
+    pub fn of_folder(shell: &Path, home: &Path, folder: &Path) -> AgentHomes {
+        let command = folder_environment_command(shell, folder);
+        let env = platform::environment_of(command, Duration::from_secs(15)).unwrap_or_default();
+        AgentHomes::new(home, &env)
     }
 }
 
@@ -369,6 +399,7 @@ fn modified(path: &Path) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -392,6 +423,10 @@ mod tests {
         home.join(".claude/projects")
             .join(claude_folder_name(Path::new(folder)))
             .join(format!("{id}.jsonl"))
+    }
+
+    fn homes(home: &Path) -> AgentHomes {
+        AgentHomes::new(home, &BTreeMap::new())
     }
 
     fn codex_file(home: &Path, id: &str) -> PathBuf {
@@ -676,17 +711,62 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_of_the_folder_can_move_where_claude_and_codex_keep_sessions() {
+        let home = Path::new("/Users/me");
+        let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let moved = AgentHomes::new(
+            home,
+            &env(&[
+                ("CLAUDE_CONFIG_DIR", "/Users/me/.claude-work"),
+                ("CODEX_HOME", "/Users/me/.codex-work"),
+            ]),
+        );
+        assert_eq!(moved.claude, Path::new("/Users/me/.claude-work"));
+        assert_eq!(moved.codex, Path::new("/Users/me/.codex-work"));
+        // Not set, or set to nothing: the default folders.
+        let plain = AgentHomes::new(home, &env(&[("CLAUDE_CONFIG_DIR", "")]));
+        assert_eq!(plain.claude, Path::new("/Users/me/.claude"));
+        assert_eq!(plain.codex, Path::new("/Users/me/.codex"));
+    }
+
+    #[test]
+    fn claude_lists_the_sessions_of_the_config_folder_that_the_shell_gives() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = "/work/rad";
+        let default = claude_file(home.path(), folder, "1");
+        let rest = default.strip_prefix(home.path().join(".claude")).unwrap();
+        let work = home.path().join(".claude-work");
+        let title = json!({"type": "ai-title", "aiTitle": "Work"});
+        write(&work.join(rest), &[title], 1);
+        let env = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), work.display().to_string())]);
+        let titles = |homes: &AgentHomes| -> Vec<String> {
+            Agent::Claude
+                .sessions(homes, Path::new(folder), LISTED)
+                .into_iter()
+                .map(|s| s.title)
+                .collect()
+        };
+        assert_eq!(titles(&AgentHomes::new(home.path(), &env)), ["Work"]);
+        assert!(titles(&homes(home.path())).is_empty());
+    }
+
+    #[test]
     fn missing_folders_give_no_sessions() {
         let home = tempfile::tempdir().unwrap();
         let folder = Path::new("/work/rad");
         assert!(
             Agent::Claude
-                .sessions(home.path(), folder, LISTED)
+                .sessions(&homes(home.path()), folder, LISTED)
                 .is_empty()
         );
         assert!(
             Agent::Codex
-                .sessions(home.path(), folder, LISTED)
+                .sessions(&homes(home.path()), folder, LISTED)
                 .is_empty()
         );
     }
@@ -709,7 +789,7 @@ mod tests {
         let folder = Path::new("/work/rad");
         assert!(
             Agent::OpenCode
-                .sessions(home.path(), folder, LISTED)
+                .sessions(&homes(home.path()), folder, LISTED)
                 .is_empty()
         );
     }
@@ -737,7 +817,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert!(
             Agent::Antigravity
-                .sessions(home.path(), Path::new("/work/rad"), LISTED)
+                .sessions(&homes(home.path()), Path::new("/work/rad"), LISTED)
                 .is_empty()
         );
         let past = PastSession {
