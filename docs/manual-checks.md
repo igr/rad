@@ -1137,6 +1137,14 @@ The New Session page reads past sessions from the folders that `CLAUDE_CONFIG_DI
 | --- | --- | --- | --- |
 | 296 | In a project whose `.envrc` sets `CLAUDE_CONFIG_DIR` to another folder (after `direnv allow`), start Claude once and quit it. In RAD, open the New Session page and the arrow before Claude. Click the newest session. Then select a project without the variable | After a few seconds, the list shows the sessions of that folder, with the new one first. The click resumes it in a new session. The other project lists the sessions of `~/.claude` | **Passed** (2026-12-23, by the owner in a RAD Test copy, on a project whose `.envrc` sets `CLAUDE_CONFIG_DIR`). Before the fix, the list showed only the sessions of `~/.claude`, so the newest ones were missing |
 
+## Update a branch from the branch list (added 2026-12-23)
+
+A local branch that follows a remote branch has Update from origin/<name> in the branch list's menu. It fetches the remote branch and fast-forwards the local branch without a checkout. Git tests check the fast-forward, the refusals and the remote branch of each local branch. A test checks the menu's items.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 297 | In a clone, check out a feature branch. From another clone, push a new commit to `main`. In Review, open Branches and right-click `main`. Click Update from origin/main, then do it again. Under Local, right-click the checked-out branch, then a branch that was never pushed | The menu has Update from origin/main after Checkout. The popup says "Pulled 1 commit into main from origin/main.", the age of `main` in the list changes, and the checked-out branch and its files stay as they were. The second time, the popup says "main is up to date with origin/main." For the checked-out branch, Update is off. For the branch that was never pushed, the item says Update from Upstream and is off | Partly run (2026-12-23, by the owner in a RAD Test copy): Update from origin/main pulled 2 commits into `main`, and `feature` stayed checked out. The menu of `origin/feature` under Origin has no Update, as planned. Not reported yet: the second Update, the dialog for a branch that moved on on both sides, and the items that are off under Local |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

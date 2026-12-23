@@ -2066,7 +2066,15 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: the folders that the variables give, Claude's list from another folder, and the variables that the prompt hooks of bash, zsh and fish set in a folder. A run on the owner's projects listed the missing sessions, and a project without the variable stayed on `~/.claude`.
 - Manual check #296 passed on 2026-12-23, in a RAD Test copy.
 
+## Update a branch from the branch list (2026-12-23)
+
+- The owner asked for an item in the branch list's menu that updates a local branch without a checkout.
+- A local branch that follows a remote branch has Update from origin/<name>, after Checkout. `push::update_branch` refuses the checked-out branch (Pull updates it) and a branch without a remote branch. Then it fetches the remote branch and fast-forwards the local one with `fast_forward`, which Update's base uses too now. It never merges or rebases: a branch with commits of its own while its remote branch moved on stays as it was, and a dialog says so.
+- `BranchTip` has the branch's `upstream` (from `%(upstream:short)`; none when the remote is `.`), so the menu names the remote branch and the item is off without one. The action is `FastForwardBranch`, because the Git menu's Update already has the name `UpdateBranch`.
+- Tests: the remote branch of each local branch, the fast-forward of a branch that is not checked out, its refusals, and the menu's items.
+- Rows under Origin have no Update: the owner chose that on 2026-12-23. Their Checkout is off when the local branch of the same name is checked out.
+
 ## Next
 
-1. Not run yet: the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
+1. Not run yet: the rest of Update from the branch list (#297), the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
 2. Optional: IME support in the terminal component (upstream).

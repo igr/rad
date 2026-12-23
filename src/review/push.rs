@@ -1,5 +1,6 @@
 //! Review's Pull, Update, Push and Force Push of the checked-out branch, the local and origin's
-//! branches for the Tree's picker, Checkout of a branch or a tag, and origin's GitHub pages.
+//! branches for the Tree's picker, Checkout of a branch or a tag, the update of a branch that is
+//! not checked out, and origin's GitHub pages.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -137,6 +138,8 @@ pub struct BranchTip {
     pub subject: String,
     /// The last commit's age, such as "2 hours ago".
     pub when: String,
+    /// The remote branch that a local branch follows, such as `origin/main`.
+    pub upstream: Option<String>,
 }
 
 /// The branches of the Tree's picker, each list newest first.
@@ -161,7 +164,8 @@ pub fn fetch_origin(worktree: &Path) -> Result<()> {
 /// parts of their ref names taken off. Symbolic refs, such as `origin/HEAD`, are left out.
 fn branch_tips(worktree: &Path, refs: &str, lstrip: u8) -> Result<Vec<BranchTip>> {
     let format = format!(
-        "--format=%(refname:lstrip={lstrip})%1f%(symref)%1f%(subject)%1f%(committerdate:relative)"
+        "--format=%(refname:lstrip={lstrip})%1f%(symref)%1f%(subject)%1f%(committerdate:relative)\
+         %1f%(upstream:short)%1f%(upstream:remotename)"
     );
     let args = [
         os("for-each-ref"),
@@ -173,10 +177,12 @@ fn branch_tips(worktree: &Path, refs: &str, lstrip: u8) -> Result<Vec<BranchTip>
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|line| match line.split('\x1f').collect::<Vec<_>>()[..] {
-            [name, "", subject, when] => Some(BranchTip {
+            [name, "", subject, when, upstream, remote] => Some(BranchTip {
                 name: name.to_string(),
                 subject: subject.to_string(),
                 when: when.to_string(),
+                // The remote `.` is this repository: a local branch follows another one.
+                upstream: (!remote.is_empty() && remote != ".").then(|| upstream.to_string()),
             }),
             _ => None,
         })
@@ -382,6 +388,22 @@ pub fn pull(worktree: &Path) -> Result<String> {
     })
 }
 
+/// Brings the local branch `name` up to date with the remote branch it follows, without a
+/// checkout: fetches that branch, then moves `name` only by a fast-forward. Refuses the
+/// checked-out branch, which Pull updates, and a branch without a remote branch. Returns the text
+/// to show.
+pub fn update_branch(worktree: &Path, name: &str) -> Result<String> {
+    let Some(old) = resolve(worktree, &format!("refs/heads/{name}"))? else {
+        bail!("There is no local branch named {name}.");
+    };
+    if checked_out_branch(worktree)?.as_deref() == Some(name) {
+        bail!("{name} is checked out: use Pull to update it.");
+    }
+    fast_forward(worktree, name, &old)?.ok_or_else(|| {
+        anyhow!("{name} has no upstream to update from. Push it first, or set one in the Terminal.")
+    })
+}
+
 /// Brings Review's base branch up to date, then rebases the checked-out branch onto it
 /// (Review's Update). `base` is Review's base of the worktree; without one, `main`, then
 /// `master`. A local base with an upstream is fetched and fast-forwarded, never merged; a remote
@@ -440,44 +462,9 @@ pub fn update(worktree: &Path, base: Option<&str>) -> Result<String> {
 
 /// Brings Update's base up to date and says what happened to it.
 fn update_base(worktree: &Path, base: &str) -> Result<String> {
-    let local = format!("refs/heads/{base}");
-    if let Some(old) = resolve(worktree, &local)? {
-        let upstream = (
-            config(worktree, &format!("branch.{base}.remote"))?,
-            config(worktree, &format!("branch.{base}.merge"))?,
-        );
-        let (Some(remote), Some(merge)) = upstream else {
-            return Ok(format!("{base} has no upstream to pull from."));
-        };
-        if remote == "." {
-            return Ok(format!("{base} has no upstream to pull from."));
-        }
-        let merge = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
-        let tracking = format!("refs/remotes/{remote}/{merge}");
-        let upstream = format!("{remote}/{merge}");
-        fetch(worktree, &remote, merge, &tracking)?;
-        let new = resolve(worktree, &tracking)?
-            .ok_or_else(|| anyhow!("{upstream} was not found after the fetch."))?;
-        if new == old || is_ancestor(worktree, &new, &old)? {
-            return Ok(format!("{base} is up to date with {upstream}."));
-        }
-        if !is_ancestor(worktree, &old, &new)? {
-            bail!(
-                "{base} and {upstream} have both moved on. Bring {base} up to date in the \
-                 Terminal, then update."
-            );
-        }
-        let count = count(worktree, &old, &new)?;
-        // Only a fast-forward; Git refuses a base that another worktree has checked out.
-        let refspec = format!("{tracking}:{local}");
-        git::run(
-            worktree,
-            &[os("fetch"), os("--quiet"), os("."), OsStr::new(&refspec)],
-            64 * 1024,
-        )?
-        .ok()
-        .map_err(|e| anyhow!("Could not move {base} to {upstream}: {e:#}"))?;
-        return Ok(format!("Pulled {count} into {base} from {upstream}."));
+    if let Some(old) = resolve(worktree, &format!("refs/heads/{base}"))? {
+        return Ok(fast_forward(worktree, base, &old)?
+            .unwrap_or_else(|| format!("{base} has no upstream to pull from.")));
     }
     let tracking = format!("refs/remotes/{base}");
     if let (Some(old), Some((remote, name))) = (resolve(worktree, &tracking)?, base.split_once('/'))
@@ -495,6 +482,49 @@ fn update_base(worktree: &Path, base: &str) -> Result<String> {
         });
     }
     bail!("\"{base}\" is not a branch. Choose a branch as the base, then update.")
+}
+
+/// Fetches the remote branch that the local `branch` follows and fast-forwards `branch`, now at
+/// commit `old`, to it. Returns the text to show; `None` when `branch` follows no remote branch.
+fn fast_forward(worktree: &Path, branch: &str, old: &str) -> Result<Option<String>> {
+    let upstream = (
+        config(worktree, &format!("branch.{branch}.remote"))?,
+        config(worktree, &format!("branch.{branch}.merge"))?,
+    );
+    let (Some(remote), Some(merge)) = upstream else {
+        return Ok(None);
+    };
+    if remote == "." {
+        return Ok(None);
+    }
+    let merge = merge.strip_prefix("refs/heads/").unwrap_or(&merge);
+    let tracking = format!("refs/remotes/{remote}/{merge}");
+    let upstream = format!("{remote}/{merge}");
+    fetch(worktree, &remote, merge, &tracking)?;
+    let new = resolve(worktree, &tracking)?
+        .ok_or_else(|| anyhow!("{upstream} was not found after the fetch."))?;
+    if new == old || is_ancestor(worktree, &new, old)? {
+        return Ok(Some(format!("{branch} is up to date with {upstream}.")));
+    }
+    if !is_ancestor(worktree, old, &new)? {
+        bail!(
+            "{branch} and {upstream} have both moved on. Bring {branch} up to date in the \
+             Terminal, then update."
+        );
+    }
+    let count = count(worktree, old, &new)?;
+    // Only a fast-forward; Git refuses a branch that a worktree has checked out.
+    let refspec = format!("{tracking}:refs/heads/{branch}");
+    git::run(
+        worktree,
+        &[os("fetch"), os("--quiet"), os("."), OsStr::new(&refspec)],
+        64 * 1024,
+    )?
+    .ok()
+    .map_err(|e| anyhow!("Could not move {branch} to {upstream}: {e:#}"))?;
+    Ok(Some(format!(
+        "Pulled {count} into {branch} from {upstream}."
+    )))
 }
 
 /// Fetches `branch` of `remote` into `tracking`.
@@ -798,6 +828,25 @@ mod tests {
         assert_eq!(names, [b.as_str(), "z-2020", "a-2019"]);
         assert_eq!(local[1].subject, "z-2020");
         assert!(local[1].when.ends_with(" ago"), "{}", local[1].when);
+    }
+
+    #[test]
+    fn local_branches_know_the_remote_branch_they_follow() {
+        let (_dir, root) = repo();
+        let b = branch(&root);
+        add_origin(&root);
+        push(&root, false).unwrap();
+        git_ok(&root, &["branch", "plain"]);
+        git_ok(&root, &["branch", "--track", "side", &b]);
+        let local = local_branches(&root).unwrap();
+        let upstream = |name: &str| {
+            let tip = local.iter().find(|t| t.name == name).unwrap();
+            tip.upstream.clone()
+        };
+        assert_eq!(upstream(&b), Some(format!("origin/{b}")));
+        assert_eq!(upstream("plain"), None);
+        // It follows a local branch: nothing to fetch.
+        assert_eq!(upstream("side"), None);
     }
 
     #[test]
@@ -1191,6 +1240,48 @@ mod tests {
         let local = head(&root, &base);
         git_ok(&root, &["checkout", "-q", "feature"]);
         let err = update(&root, Some(&base)).unwrap_err().to_string();
+        assert!(err.contains("in the Terminal"), "{err}");
+        assert_eq!(head(&root, &base), local);
+    }
+
+    #[test]
+    fn update_branch_brings_a_branch_that_is_not_checked_out_up_to_date() {
+        let (dir, root) = repo();
+        let (base, id) = feature_behind(dir.path(), &root, "b.txt", "a.txt");
+        let a = read(&root, "a.txt");
+        assert_eq!(
+            update_branch(&root, &base).unwrap(),
+            format!("Pulled 1 commit into {base} from origin/{base}.")
+        );
+        assert_eq!(head(&root, &base), id);
+        // The checked-out branch and its files stay as they were.
+        assert_eq!(branch(&root), "feature");
+        assert_eq!(read(&root, "a.txt"), a);
+        assert_eq!(read(&root, "b.txt"), "mine\n");
+        assert_eq!(
+            update_branch(&root, &base).unwrap(),
+            format!("{base} is up to date with origin/{base}.")
+        );
+    }
+
+    #[test]
+    fn update_branch_refuses_the_checked_out_branch_one_without_upstream_and_a_diverged_one() {
+        let (dir, root) = repo();
+        let (base, _) = feature_behind(dir.path(), &root, "b.txt", "a.txt");
+        let err = update_branch(&root, "feature").unwrap_err().to_string();
+        assert!(err.contains("use Pull"), "{err}");
+        git_ok(&root, &["branch", "plain"]);
+        let err = update_branch(&root, "plain").unwrap_err().to_string();
+        assert!(err.contains("no upstream"), "{err}");
+        let err = update_branch(&root, "nope").unwrap_err().to_string();
+        assert!(err.contains("no local branch named nope"), "{err}");
+        // The branch has its own commit while its remote branch moved on.
+        git_ok(&root, &["checkout", "-q", &base]);
+        std::fs::write(root.join("c.txt"), "local\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "local"]);
+        let local = head(&root, &base);
+        git_ok(&root, &["checkout", "-q", "feature"]);
+        let err = update_branch(&root, &base).unwrap_err().to_string();
         assert!(err.contains("in the Terminal"), "{err}");
         assert_eq!(head(&root, &base), local);
     }

@@ -176,6 +176,15 @@ struct ShowInTree {
     name: String,
 }
 
+/// Branch list menu: brings the local branch `name` of `worktree` up to date with the remote
+/// branch it follows, without a checkout.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct FastForwardBranch {
+    worktree: PathBuf,
+    name: String,
+}
+
 /// Branch list menu: deletes the local branch `name` of `worktree`, after a dialog.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -848,6 +857,7 @@ fn branch_target(pick: &TreePick) -> Option<BranchTarget> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BranchItem {
     Checkout { off: bool },
+    Update { off: bool },
     ShowInTree,
     UseAsBase,
     CopyName,
@@ -857,22 +867,30 @@ enum BranchItem {
 }
 
 /// The right-click menu of a branch row, in its order. `current`: the checked-out branch; `busy`:
-/// a Git action runs; `github`: origin is on GitHub. Checkout and Delete Branch are off for the
-/// checked-out branch and while a Git action runs. Only origin's branches have a page on GitHub,
-/// and only local branches can be deleted: deleting origin's would delete it for everyone.
+/// a Git action runs; `github`: origin is on GitHub; `upstream`: the local branch follows a remote
+/// branch. Checkout, Update and Delete Branch are off for the checked-out branch and while a Git
+/// action runs, and Update also without a remote branch. Only origin's branches have a page on
+/// GitHub, and only local branches can be updated and deleted: deleting origin's would delete it
+/// for everyone.
 fn branch_items(
     target: &BranchTarget,
     current: Option<&str>,
     busy: bool,
     github: bool,
+    upstream: bool,
 ) -> Vec<BranchItem> {
     let off = busy || current == Some(target.name.as_str());
-    let mut items = vec![
-        BranchItem::Checkout { off },
+    let mut items = vec![BranchItem::Checkout { off }];
+    if target.local {
+        items.push(BranchItem::Update {
+            off: off || !upstream,
+        });
+    }
+    items.extend([
         BranchItem::ShowInTree,
         BranchItem::UseAsBase,
         BranchItem::CopyName,
-    ];
+    ]);
     if target.local {
         items.extend([BranchItem::Separator, BranchItem::Delete { off }]);
     } else if github {
@@ -1642,6 +1660,9 @@ enum RemoteAction {
     Checkout(CheckoutTarget),
     /// Creates a branch of this name at the checked-out commit and switches to it.
     NewBranch(String),
+    /// Brings a local branch that is not checked out up to date with the remote branch it
+    /// follows.
+    FastForward(String),
     /// Deletes the local branch `name`, merged or not. `own` commits are only on it and go with
     /// it.
     DeleteBranch {
@@ -1659,6 +1680,7 @@ impl RemoteAction {
             Self::ForcePush => "Force Push",
             Self::Checkout(_) => "Checkout",
             Self::NewBranch(_) => "New Branch",
+            Self::FastForward(_) => "Update Branch",
             Self::DeleteBranch { .. } => "Delete Branch",
         }
     }
@@ -1678,6 +1700,7 @@ impl RemoteAction {
             Self::ForcePush => "Force Pushing…",
             Self::Checkout(_) => "Checking out…",
             Self::NewBranch(_) => "Creating…",
+            Self::FastForward(_) => "Updating…",
             Self::DeleteBranch { .. } => "Deleting…",
         }
     }
@@ -3127,6 +3150,7 @@ impl ReviewView {
                                 push::checkout_tag(&root, &name)
                             }
                             RemoteAction::NewBranch(name) => push::new_branch(&root, &name),
+                            RemoteAction::FastForward(name) => push::update_branch(&root, &name),
                             RemoteAction::DeleteBranch { name, .. } => {
                                 push::delete_branch(&root, &name)
                             }
@@ -3171,13 +3195,40 @@ impl ReviewView {
             .find(|w| w.info.root == worktree)
             .and_then(|w| w.github.clone());
         let busy = self.remote_action.is_some();
+        let upstream = self
+            .branches
+            .as_ref()
+            .filter(|b| b.worktree == worktree)
+            .and_then(|b| match &b.lists {
+                Load::Ready(lists) => lists.local.iter().find(|t| t.name == target.name),
+                _ => None,
+            })
+            .and_then(|tip| tip.upstream.clone());
         let mut menu = NativeMenu::new();
-        for item in branch_items(&target, current.as_deref(), busy, github.is_some()) {
+        let items = branch_items(
+            &target,
+            current.as_deref(),
+            busy,
+            github.is_some(),
+            upstream.is_some(),
+        );
+        for item in items {
             menu = match item {
                 BranchItem::Checkout { off } => {
                     let target = CheckoutTarget::Branch(target.name.clone());
                     let label = checkout_label(&target);
                     menu.menu_with_disabled(label, off, Box::new(CheckoutRef { target }))
+                }
+                BranchItem::Update { off } => {
+                    let label = match &upstream {
+                        Some(upstream) => format!("Update from {upstream}"),
+                        None => "Update from Upstream".to_string(),
+                    };
+                    let update = FastForwardBranch {
+                        worktree: worktree.clone(),
+                        name: target.name.clone(),
+                    };
+                    menu.menu_with_disabled(label, off, Box::new(update))
                 }
                 BranchItem::ShowInTree => {
                     let name = target.full.clone();
@@ -5756,6 +5807,10 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, a: &ShowInTree, window, cx| {
                 this.show_in_tree(TreePick::Branch(a.name.clone()), window, cx)
             }))
+            .on_action(cx.listener(|this, a: &FastForwardBranch, window, cx| {
+                let action = RemoteAction::FastForward(a.name.clone());
+                this.run_remote_in(a.worktree.clone(), action, window, cx)
+            }))
             .on_action(cx.listener(|this, a: &DeleteBranch, window, cx| {
                 this.ask_delete_branch(a.worktree.clone(), a.name.clone(), window, cx)
             }))
@@ -5881,13 +5936,14 @@ mod tests {
     }
 
     #[test]
-    fn a_local_branch_can_be_deleted_unless_it_is_checked_out() {
+    fn a_local_branch_can_be_updated_and_deleted_unless_it_is_checked_out() {
         use BranchItem::*;
         let local = target(TreePick::local("feature"));
         assert_eq!(
-            branch_items(&local, Some("main"), false, true),
+            branch_items(&local, Some("main"), false, true, true),
             [
                 Checkout { off: false },
+                Update { off: false },
                 ShowInTree,
                 UseAsBase,
                 CopyName,
@@ -5896,9 +5952,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            branch_items(&local, Some("feature"), false, false),
+            branch_items(&local, Some("feature"), false, false, true),
             [
                 Checkout { off: true },
+                Update { off: true },
                 ShowInTree,
                 UseAsBase,
                 CopyName,
@@ -5908,15 +5965,21 @@ mod tests {
         );
         // A Git action runs: nothing that changes the repository.
         assert_eq!(
-            branch_items(&local, None, true, false),
+            branch_items(&local, None, true, false, true),
             [
                 Checkout { off: true },
+                Update { off: true },
                 ShowInTree,
                 UseAsBase,
                 CopyName,
                 Separator,
                 Delete { off: true }
             ]
+        );
+        // No remote branch to update from.
+        assert_eq!(
+            branch_items(&local, Some("main"), false, false, false)[1],
+            Update { off: true }
         );
     }
 
@@ -5925,7 +5988,7 @@ mod tests {
         use BranchItem::*;
         let origin = target(TreePick::origin("feature"));
         assert_eq!(
-            branch_items(&origin, Some("main"), false, true),
+            branch_items(&origin, Some("main"), false, true, false),
             [
                 Checkout { off: false },
                 ShowInTree,
@@ -5935,12 +5998,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            branch_items(&origin, Some("main"), false, false),
+            branch_items(&origin, Some("main"), false, false, false),
             [Checkout { off: false }, ShowInTree, UseAsBase, CopyName]
         );
         // Its local branch is checked out already.
         assert_eq!(
-            branch_items(&origin, Some("feature"), false, false)[0],
+            branch_items(&origin, Some("feature"), false, false, false)[0],
             Checkout { off: true }
         );
     }
@@ -6025,6 +6088,7 @@ mod tests {
             name: name.into(),
             subject: format!("{name} subject"),
             when: "2 days ago".into(),
+            upstream: None,
         }
     }
 
