@@ -244,11 +244,11 @@ Build-only tools (not shipped): Zig 0.17.0 (MIT), Rust 1.100.1. External program
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 | https://github.com/rust-windowing/glutin |
 | gpu-allocator | 0.28.0 | MIT OR Apache-2.0 | https://github.com/Traverse-Research/gpu-allocator |
 | gpui | 0.3.0 | Apache-2.0 | https://github.com/zed-industries/gpui |
-| gpui-base | 1.1.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| gpui-component | 1.1.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| gpui-component-macros | 1.1.0 | Apache-2.0 |  |
-| gpui-kit | 1.1.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
-| gpui-kit-assets | 1.1.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| gpui-base | 1.2.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| gpui-component | 1.2.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| gpui-component-macros | 1.2.0 | Apache-2.0 |  |
+| gpui-kit | 1.2.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
+| gpui-kit-assets | 1.2.0 | Apache-2.0 | https://github.com/longbridge/gpui-kit |
 | gpui-libghostty | 0.4.1 | MIT | https://github.com/behzade/gpui-libghostty |
 | gpui-macros | 0.3.0 | Apache-2.0 | https://github.com/zed-industries/gpui |
 | gpui-pre-macros | 0.3.16 | Apache-2.0 | https://github.com/zed-industries/zed |

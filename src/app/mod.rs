@@ -1607,4 +1607,36 @@ mod tests {
         assert!(root.join("notes/todo.md").is_file());
         assert_eq!(files_open_in_browse(&dir, cx), ["a.txt", "todo.md"]);
     }
+
+    /// Presses `keys` one after the other; the window draws after each, as on the screen.
+    fn press(window: AnyWindowHandle, keys: &[&str], cx: &mut TestAppContext) {
+        for key in keys {
+            cx.update_window(window, |_, window, cx| {
+                window.press(key, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn undo_works_after_edit_mode_ends_and_starts_again(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let file = open_files_in_browse(&dir, &["a.txt"]).join("a.txt");
+        let window = open_rad(&dir, cx);
+        cx.update_window(window, |_, window, cx| window.click(("tab", 0usize), cx))
+            .unwrap();
+        press(window, &["cmd-e"], cx);
+        cx.update_window(window, |_, window, cx| window.input("Q", cx))
+            .unwrap();
+        // ⌘E saves the typed Q and ends edit mode.
+        press(window, &["cmd-e"], cx);
+        let typed = std::fs::read_to_string(&file).unwrap();
+        assert!(typed.contains('Q'), "{typed:?}");
+        // ⌘E again, ⌘Z takes the Q back, and ⌘E saves that.
+        press(window, &["cmd-e", "cmd-z", "cmd-e"], cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a.txt");
+    }
 }

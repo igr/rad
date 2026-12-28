@@ -1154,6 +1154,14 @@ Switch to <branch> in the branch list's menu checks out a branch and takes the u
 | 298 | In a clone, check out a branch that is behind `main`. Change a tracked file and add a new file. In Review, open Branches, right-click a branch under Origin and close the menu. Right-click `main` and click Switch to main. Then change a line that `main` changed since the old branch, and switch to the old branch with Switch | Both menus have Switch to <branch> right after Checkout. The popup says "Switched to main with your changes."; the changed file and the new file are on `main`, and `git stash list` in the Terminal shows nothing. The second time, a dialog says "Your changes to <file> conflict with <branch>. RAD went back to main and put your changes back." `main` stays checked out, the file has your line and no conflict markers, and `git stash list` shows nothing | **Passed** (2026-12-28, by the owner in a RAD Test copy) |
 | 299 | In a RAD Test copy marked as built with SDK 15.5, like the release (see progress.md), right-click a branch in Branches. Then right-click a commit in the Tree that has a branch and a tag, in the light and in the dark theme | In Branches, Checkout has a branch icon and Switch to <branch> two arrows, followed by a separator. In the Tree, a branch's Checkout has the branch icon and a tag's Checkout a tag icon. The icons have the color of the text, also when the item is off | Not run |
 
+## GPUI Kit 1.2.0 (added 2026-12-28)
+
+The library under every view is new again. RAD's code did not change, so this check looks at what the library's notes say is different. The undo history that #288 found cleared after ⌘E, ⌘E stays now.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 300 | In a RAD Test copy marked as built with SDK 15.5, like the release, in the light and in the dark theme: open a code file of a sandbox project in Browse and put the caret next to a bracket. Press ⌘E, type a word, then ⌘E, ⌘E and ⌘Z. Press ⌥⌘F, then ⌥⌘R, find `(\w+)\(` and replace one match with `$1 (`. Right-click a project in the Projects bar. Start a Git action in Review and look at the buttons that are off while it runs. Hide the Projects bar (⌘P), quit RAD Test, start it again and press ⌘P. Then go once through Browse, Terminal and Review | The bracket and its partner have an outline. ⌘Z takes the word back. The find bar's field has three buttons with icons, and ⌥⌘R turns the last one on; the replace puts a space between the name and its bracket. A menu with a checked item (such as Language Server, when it is on) opens with that item highlighted. A button that is off fades as a whole, its icon too. The Projects bar comes back at the width it had. When macOS shows scroll bars always, RAD's scrollbars stay too. Everything else looks and works as in RAD 39 | Not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):
