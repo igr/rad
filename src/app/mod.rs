@@ -1705,6 +1705,98 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_selected_branch_and_the_one_under_the_pointer_have_checkout_switch_and_update(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::review::commit::tests::git_ok;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = open_files_in_browse(&dir, &["a.txt"]);
+        git_ok(&dir, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git_ok(&root, &["init", "-q", "-b", "main"]);
+        let origin = dir.join("origin.git");
+        git_ok(
+            &root,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        git_ok(&root, &["add", "-A"]);
+        let commit = [
+            "-c",
+            "user.name=RAD Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "files",
+        ];
+        git_ok(&root, &commit);
+        git_ok(&root, &["branch", "feature"]);
+        git_ok(&root, &["branch", "solo"]);
+        git_ok(&root, &["push", "-q", "-u", "origin", "main", "feature"]);
+        let window = open_rad(&dir, cx);
+        press(window, &["cmd-2"], cx);
+        let shown = |id: &'static str, cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, _| window.try_find(id).is_some())
+                .unwrap()
+        };
+        let act = |cx: &mut TestAppContext, f: &dyn Fn(&mut Window, &mut App)| {
+            cx.update_window(window, |_, window, cx| f(window, cx))
+                .unwrap();
+            cx.run_until_parked();
+        };
+        let age = |row: &'static str, cx: &mut TestAppContext| {
+            let row = ElementId::Name(row.into());
+            cx.update_window(window, |_, window, _| {
+                let texts = gpui_kit::base::test_support::texts(window);
+                (texts.iter()).any(|t| t.path().contains(&row) && t.text().ends_with(" ago"))
+            })
+            .unwrap()
+        };
+        act(cx, &|window, cx| window.click("review-branches", cx));
+        assert!(
+            !shown("checkout-feature", cx),
+            "no row is selected or under the pointer"
+        );
+        act(cx, &|window, cx| window.hover("branch-feature", cx));
+        for id in ["checkout-feature", "switch-feature", "update-feature"] {
+            assert!(shown(id, cx), "{id}");
+        }
+        assert!(
+            !shown("checkout-main", cx),
+            "the checked-out branch keeps its age"
+        );
+        assert!(age("branch-main", cx) && age("branch-solo", cx));
+        assert!(
+            !age("branch-feature", cx),
+            "the buttons are in place of the age"
+        );
+        act(cx, &|window, cx| window.click("branch-solo", cx));
+        act(cx, &|window, cx| window.hover("review-branches", cx));
+        assert!(shown("checkout-solo", cx), "the selected row");
+        assert!(
+            !shown("checkout-feature", cx),
+            "no longer under the pointer"
+        );
+        assert!(age("branch-feature", cx) && !age("branch-solo", cx));
+        let update_off = cx
+            .update_window(window, |_, window, _| window.find("update-solo").disabled())
+            .unwrap();
+        assert_eq!(update_off, Some(true), "solo follows no remote branch");
+        act(cx, &|window, cx| window.hover("branch-feature", cx));
+        act(cx, &|window, cx| window.click("update-feature", cx));
+        assert!(
+            shown("checkout-solo", cx),
+            "a click on a button does not pick its row"
+        );
+        act(cx, &|window, cx| window.click("checkout-solo", cx));
+        let head = git_ok(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(head.trim(), "solo");
+        assert!(!shown("checkout-solo", cx), "solo is checked out now");
+    }
+
+    #[gpui_kit::test]
     fn copy_diff_copies_the_diff_of_the_rows_as_review_shows_it(cx: &mut TestAppContext) {
         use crate::review::commit::tests::p;
         use crate::review::git::Category;

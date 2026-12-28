@@ -316,6 +316,8 @@ struct PickRow {
     when: SharedString,
     /// The row has a HEAD pill and the name in a branch's pill, as the Tree's badges.
     checked_out: bool,
+    /// The remote branch that the local branch follows: `origin/main`.
+    upstream: Option<SharedString>,
 }
 
 /// A group of the branch list: Local or Origin.
@@ -340,10 +342,10 @@ struct BranchSection {
 }
 
 impl PickRow {
-    /// Two lines: the name and the age, then the subject and, for what the Tree shows, a check. The
-    /// kit's own check would take its width from the names of all rows. All rows have one height,
-    /// as the kit's list needs.
-    fn render(&self, picked: bool, cx: &mut App) -> impl IntoElement {
+    /// Two lines: the name and the age, or `buttons` in place of the age, then the subject and, for
+    /// what the Tree shows, a check. The kit's own check would take its width from the names of all
+    /// rows. All rows have one height, as the kit's list needs.
+    fn render(&self, picked: bool, buttons: Option<AnyElement>, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let colors = crate::config::colors(cx);
         let muted = theme.muted_foreground;
@@ -370,14 +372,12 @@ impl PickRow {
         v_flex()
             .h(rems(2.5))
             .justify_center()
-            .child(
-                h_flex().gap_2().child(name).child(div().flex_1()).child(
-                    Label::new(self.when.clone())
-                        .text_xs()
-                        .text_color(muted)
-                        .flex_none(),
-                ),
-            )
+            .child(h_flex().gap_2().child(name).child(div().flex_1()).child(
+                buttons.unwrap_or_else(|| {
+                    let when = Label::new(self.when.clone()).text_xs().text_color(muted);
+                    when.flex_none().into_any_element()
+                }),
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -416,6 +416,14 @@ struct BranchRows {
     view: WeakEntity<ReviewView>,
     /// In a dialog: the row for what was typed. A dialog's rows have no menu and no double click.
     typed: Option<TypedRow>,
+    /// The row with the list's cursor, and the row under the pointer.
+    selected: Option<IndexPath>,
+    hovered: Option<IndexPath>,
+    /// For the buttons of a row: the worktree of the rows, its checked-out branch, and whether a
+    /// Git action runs.
+    worktree: Option<PathBuf>,
+    current: Option<String>,
+    busy: bool,
 }
 
 /// The last group of a dialog's branch list, for what was typed; `None` when that gets no row.
@@ -444,6 +452,11 @@ impl BranchRows {
             note: None,
             view,
             typed: None,
+            selected: None,
+            hovered: None,
+            worktree: None,
+            current: None,
+            busy: false,
         };
         rows.set_rows(groups);
         rows
@@ -531,6 +544,65 @@ impl BranchRows {
         }
     }
 
+    /// Checkout, Switch and Update of the row `ix` while it has the cursor or is under the pointer,
+    /// as its menu has them. The rows of the checked-out branch keep their age, as none of the
+    /// three does anything there, and a dialog's rows have no buttons.
+    fn buttons_at(&self, ix: IndexPath) -> Vec<BranchItem> {
+        let at = |row: Option<IndexPath>| row.is_some_and(|row| row.eq_row(ix));
+        let shown = self.typed.is_none() && (at(self.selected) || at(self.hovered));
+        let row = self.row(ix).filter(|_| shown);
+        let Some((row, target)) = row.and_then(|r| Some((r, branch_target(&r.pick)?))) else {
+            return Vec::new();
+        };
+        let current = self.current.as_deref();
+        if current == Some(target.name.as_str()) {
+            return Vec::new();
+        }
+        let items = branch_items(&target, current, self.busy, false, row.upstream.is_some());
+        let button = |i: &BranchItem| {
+            matches!(
+                i,
+                BranchItem::Checkout { .. } | BranchItem::Switch { .. } | BranchItem::Update { .. }
+            )
+        };
+        items.into_iter().filter(button).collect()
+    }
+
+    /// The buttons of `items` on `row`, with the names of the menu's items as tooltips; `None`
+    /// without items, so that the row keeps its age. A click runs the item's action, as the menu
+    /// does, and does not pick the row.
+    fn render_buttons(&self, row: &PickRow, items: &[BranchItem]) -> Option<AnyElement> {
+        let target = branch_target(&row.pick).filter(|_| !items.is_empty())?;
+        let worktree = self.worktree.as_ref()?;
+        let buttons = items.iter().filter_map(|&item| {
+            let (kind, off) = match item {
+                BranchItem::Checkout { off } => ("checkout", off),
+                BranchItem::Switch { off } => ("switch", off),
+                BranchItem::Update { off } => ("update", off),
+                _ => return None,
+            };
+            let upstream = row.upstream.as_deref();
+            let (label, icon, action) = branch_command(item, &target, worktree, upstream)?;
+            let view = self.view.clone();
+            let button = ui::line_button(SharedString::from(format!("{kind}-{}", row.title)))
+                .icon(Icon::new(icon))
+                .tooltip(label)
+                .disabled(off)
+                .on_click(move |_, window, cx| {
+                    let action = action.boxed_clone();
+                    let _ = view.update(cx, |this, cx| this.run_branch_action(action, window, cx));
+                });
+            Some(button)
+        });
+        let buttons = h_flex()
+            .id("branch-buttons")
+            .flex_none()
+            .gap_0p5()
+            .children(buttons)
+            .on_click(|_, _, cx| cx.stop_propagation());
+        Some(buttons.into_any_element())
+    }
+
     /// The lines with the names of `groups`. While something is typed, matches show in collapsed
     /// groups too, so the lines have no arrow and take no click.
     fn headers(
@@ -585,6 +657,7 @@ impl kit_list::ListDelegate for BranchRows {
         _: &mut Context<kit_list::ListState<Self>>,
     ) -> Task<()> {
         self.query = query.to_string();
+        self.hovered = None;
         self.sync_shown();
         Task::ready(())
     }
@@ -607,13 +680,25 @@ impl kit_list::ListDelegate for BranchRows {
         let (view, pick) = (self.view.clone(), row.pick.clone());
         let (shown, double) = (self.view.clone(), row.pick.clone());
         let picked = row.pick == self.pick;
-        let item = kit_list::ListItem::new(SharedString::from(format!("branch-{ix}")))
+        let buttons = self.render_buttons(row, &self.buttons_at(ix));
+        let item = kit_list::ListItem::new(SharedString::from(format!("branch-{}", row.title)))
             .confirmed(picked)
-            .child(row.render(picked, cx));
+            .child(row.render(picked, buttons, cx));
         if self.typed.is_some() {
             return Some(item);
         }
         let item = item
+            .on_hover(cx.listener(move |list, hovered: &bool, _, cx| {
+                let rows = list.delegate_mut();
+                if *hovered {
+                    rows.hovered = Some(ix);
+                } else if rows.hovered == Some(ix) {
+                    rows.hovered = None;
+                } else {
+                    return;
+                }
+                cx.notify();
+            }))
             // The first click picks the row. The second one stops here: the list would pick it
             // again.
             .on_click(move |ev, window, cx| {
@@ -685,10 +770,11 @@ impl kit_list::ListDelegate for BranchRows {
 
     fn set_selected_index(
         &mut self,
-        _: Option<IndexPath>,
+        ix: Option<IndexPath>,
         _: &mut Window,
         _: &mut Context<kit_list::ListState<Self>>,
     ) {
+        self.selected = ix;
     }
 }
 
@@ -747,6 +833,7 @@ fn picker_groups(
         subject: tip.subject.clone().into(),
         when: tip.when.clone().into(),
         checked_out,
+        upstream: tip.upstream.clone().map(Into::into),
     };
     let local = local.iter().map(|t| {
         let head = checked_out == Some(t.name.as_str());
@@ -837,6 +924,7 @@ fn typed_section(header: &'static str, query: &str, what: &'static str) -> Branc
             subject: what.into(),
             when: "".into(),
             checked_out: false,
+            upstream: None,
         }],
     }
 }
@@ -898,7 +986,8 @@ enum BranchItem {
     Delete { off: bool },
 }
 
-/// The right-click menu of a branch row, in its order. `current`: the checked-out branch; `busy`:
+/// The right-click menu of a branch row, in its order; its Checkout, Switch and Update are also the
+/// row's buttons. `current`: the checked-out branch; `busy`:
 /// a Git action runs; `github`: origin is on GitHub; `upstream`: the local branch follows a remote
 /// branch. Checkout, Switch, Update and Delete Branch are off for the checked-out branch and while
 /// a Git action runs, and Update also without a remote branch. Only origin's branches have a page on
@@ -933,6 +1022,39 @@ fn branch_items(
         items.push(BranchItem::OpenOnGitHub);
     }
     items
+}
+
+/// The name, icon and action of Checkout, Switch and Update for the branch `target` of
+/// `worktree`, in its menu and on its row; `None` for the other items. `upstream`: the remote branch
+/// that the local branch follows.
+fn branch_command(
+    item: BranchItem,
+    target: &BranchTarget,
+    worktree: &Path,
+    upstream: Option<&str>,
+) -> Option<(String, IconName, Box<dyn Action>)> {
+    let (worktree, name) = (worktree.to_path_buf(), target.name.clone());
+    match item {
+        BranchItem::Checkout { .. } => {
+            let target = CheckoutTarget::Branch(name);
+            let (label, icon) = (checkout_label(&target), checkout_icon(&target));
+            Some((label, icon, Box::new(CheckoutRef { target })))
+        }
+        BranchItem::Switch { .. } => {
+            let label = format!("Switch to {name}");
+            let switch = SwitchBranch { worktree, name };
+            Some((label, IconName::ArrowRightLeft, Box::new(switch)))
+        }
+        BranchItem::Update { .. } => {
+            let label = match upstream {
+                Some(upstream) => format!("Update from {upstream}"),
+                None => "Update from Upstream".to_string(),
+            };
+            let update = FastForwardBranch { worktree, name };
+            Some((label, IconName::CloudDownload, Box::new(update)))
+        }
+        _ => None,
+    }
 }
 
 /// What the Delete Branch dialog says: how many commits only the branch `name` has (`own`), which
@@ -3267,31 +3389,15 @@ impl ReviewView {
         );
         for item in items {
             menu = match item {
-                BranchItem::Checkout { off } => {
-                    let target = CheckoutTarget::Branch(target.name.clone());
-                    let (label, icon) = (checkout_label(&target), checkout_icon(&target));
-                    let checkout = Box::new(CheckoutRef { target });
-                    menu.menu_with_icon_disabled(label, Icon::new(icon), off, checkout)
-                }
-                BranchItem::Switch { off } => {
-                    let switch = SwitchBranch {
-                        worktree: worktree.clone(),
-                        name: target.name.clone(),
-                    };
-                    let label = format!("Switch to {}", target.name);
-                    let icon = Icon::new(IconName::ArrowRightLeft);
-                    menu.menu_with_icon_disabled(label, icon, off, Box::new(switch))
-                }
-                BranchItem::Update { off } => {
-                    let label = match &upstream {
-                        Some(upstream) => format!("Update from {upstream}"),
-                        None => "Update from Upstream".to_string(),
-                    };
-                    let update = FastForwardBranch {
-                        worktree: worktree.clone(),
-                        name: target.name.clone(),
-                    };
-                    menu.menu_with_disabled(label, off, Box::new(update))
+                BranchItem::Checkout { off }
+                | BranchItem::Switch { off }
+                | BranchItem::Update { off } => {
+                    match branch_command(item, &target, &worktree, upstream.as_deref()) {
+                        Some((label, icon, action)) => {
+                            menu.menu_with_icon_disabled(label, Icon::new(icon), off, action)
+                        }
+                        None => menu,
+                    }
                 }
                 BranchItem::ShowInTree => {
                     let name = target.full.clone();
@@ -3328,6 +3434,19 @@ impl ReviewView {
         self.branch_list
             .update(cx, |list, cx| list.focus(window, cx));
         menu.show(position, window, cx);
+    }
+
+    /// Runs the action of a branch row's button from the branch list, as its menu item does, so that
+    /// it reaches Review.
+    fn run_branch_action(
+        &mut self,
+        action: Box<dyn Action>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.branch_list
+            .update(cx, |list, cx| list.focus(window, cx));
+        window.dispatch_action(action, cx);
     }
 
     /// Delete Branch…: counts the commits that only the local branch `name` of `worktree` has,
@@ -5163,10 +5282,19 @@ impl ReviewView {
         let pick = self.tree_pick(worktree);
         let groups =
             (!built).then(|| picker_groups(&lists.local, &lists.origin, current.as_deref()));
+        let busy = self.remote_action.is_some();
         self.branch_list.update(cx, |list, cx| {
             let rows = list.delegate_mut();
             let changed = rows.pick != pick;
             rows.pick = pick.clone();
+            rows.current = current.clone();
+            if rows.worktree.as_deref() != Some(worktree) {
+                rows.worktree = Some(worktree.to_path_buf());
+            }
+            if rows.busy != busy {
+                rows.busy = busy;
+                cx.notify();
+            }
             if let Some(groups) = groups {
                 rows.set_rows(groups);
                 cx.notify();
@@ -6146,6 +6274,46 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_rows_buttons_have_the_names_icons_and_actions_of_its_menu_items() {
+        use BranchItem::*;
+        let worktree = Path::new("/r");
+        let local = target(TreePick::local("feature"));
+        let command = |item, upstream| branch_command(item, &local, worktree, upstream).unwrap();
+        let (label, icon, action) = command(Checkout { off: false }, None);
+        assert_eq!(
+            (label.as_str(), icon),
+            ("Checkout feature", IconName::GitBranch)
+        );
+        let checkout = CheckoutTarget::Branch("feature".into());
+        assert!(action.partial_eq(&CheckoutRef { target: checkout }));
+        let (label, icon, action) = command(Switch { off: false }, None);
+        assert_eq!(
+            (label.as_str(), icon),
+            ("Switch to feature", IconName::ArrowRightLeft)
+        );
+        let (worktree, name) = (worktree.to_path_buf(), "feature".to_string());
+        assert!(action.partial_eq(&SwitchBranch {
+            worktree: worktree.clone(),
+            name: name.clone()
+        }));
+        let (label, icon, action) = command(Update { off: false }, Some("origin/feature"));
+        assert_eq!(
+            (label.as_str(), icon),
+            ("Update from origin/feature", IconName::CloudDownload)
+        );
+        assert!(action.partial_eq(&FastForwardBranch { worktree, name }));
+        assert_eq!(
+            command(Update { off: true }, None).0,
+            "Update from Upstream"
+        );
+        let origin = target(TreePick::origin("spike"));
+        let (label, _, _) =
+            branch_command(Checkout { off: false }, &origin, Path::new("/r"), None).unwrap();
+        assert_eq!(label, "Checkout spike");
+        assert!(branch_command(ShowInTree, &local, Path::new("/r"), None).is_none());
+    }
+
+    #[test]
     fn origins_branch_has_its_github_page_and_no_delete() {
         use BranchItem::*;
         let origin = target(TreePick::origin("feature"));
@@ -6556,6 +6724,68 @@ mod tests {
         };
         assert_eq!(with_pill(Some("main")), ["main"], "not origin's main");
         assert!(with_pill(None).is_empty(), "HEAD is detached");
+    }
+
+    #[test]
+    fn a_branch_row_has_checkout_switch_and_update_while_selected_or_under_the_pointer() {
+        use BranchItem::*;
+        let followed = |name: &str| BranchTip {
+            upstream: Some(format!("origin/{name}")),
+            ..tip(name)
+        };
+        let local = [followed("main"), followed("feature"), tip("solo")];
+        let groups = picker_groups(&local, &[tip("main"), tip("spike")], Some("main"));
+        let mut rows = BranchRows::new(groups, WeakEntity::new_invalid());
+        rows.current = Some("main".into());
+        let at = |section, row| IndexPath::default().section(section).row(row);
+        let on = [
+            Checkout { off: false },
+            Switch { off: false },
+            Update { off: false },
+        ];
+        assert!(rows.buttons_at(at(0, 1)).is_empty(), "the age");
+        rows.selected = Some(at(0, 1));
+        assert_eq!(rows.buttons_at(at(0, 1)), on, "selected");
+        rows.hovered = Some(at(0, 2));
+        assert_eq!(rows.buttons_at(at(0, 1)), on, "still selected");
+        assert_eq!(
+            rows.buttons_at(at(0, 2)),
+            [
+                Checkout { off: false },
+                Switch { off: false },
+                Update { off: true }
+            ],
+            "under the pointer, with no remote branch to update from"
+        );
+        rows.hovered = Some(at(1, 1));
+        assert_eq!(
+            rows.buttons_at(at(1, 1)),
+            [Checkout { off: false }, Switch { off: false }],
+            "origin's branch"
+        );
+        rows.selected = Some(at(0, 0));
+        rows.hovered = Some(at(1, 0));
+        assert!(
+            rows.buttons_at(at(0, 0)).is_empty(),
+            "the checked-out branch"
+        );
+        assert!(
+            rows.buttons_at(at(1, 0)).is_empty(),
+            "origin's branch of it"
+        );
+        rows.busy = true;
+        rows.hovered = Some(at(0, 1));
+        assert_eq!(
+            rows.buttons_at(at(0, 1)),
+            [
+                Checkout { off: true },
+                Switch { off: true },
+                Update { off: true }
+            ],
+            "a Git action runs"
+        );
+        rows.typed = Some(typed_branch);
+        assert!(rows.buttons_at(at(0, 1)).is_empty(), "a dialog");
     }
 
     #[test]

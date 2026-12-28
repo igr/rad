@@ -58,7 +58,8 @@ gpui_kit::assets::icon_assets!(
         Crosshair,
         Funnel,
         Tag,
-        ArrowRightLeft
+        ArrowRightLeft,
+        CloudDownload
     ]
 );
 
