@@ -14,23 +14,21 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 
 use super::branch;
-use super::git::{self, PATCH_FLAGS, PrivateIndex, os};
+use super::git::{self, GitOutput, PATCH_FLAGS, PrivateIndex, os};
 use super::status::GitPath;
 use crate::config::MessageCommand;
 use crate::platform::{LoginEnvironment, expand_home, find_executable, read_all, wait_group};
 
 pub const DIFF_LIMIT: usize = 200 * 1024;
 pub const TIME_LIMIT: Duration = Duration::from_secs(120);
-/// Files Generate takes at most: their names go on Git's command line, which holds about 1 MiB.
+/// Files a diff takes at most: their names go on Git's command line, which holds about 1 MiB.
 const FILE_LIMIT: usize = 2000;
 
 /// The checked files as Commit would commit them: each as it is on disk against HEAD (the empty
 /// tree before the first commit). Reads with a private copy of the index, and the one write it
 /// needs goes to a private object folder: `.git` stays as it is.
 pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<String> {
-    if paths.len() > FILE_LIMIT {
-        bail!("Generate works on at most {FILE_LIMIT} files. Check fewer files.");
-    }
+    check_file_count(paths)?;
     let index = PrivateIndex::copy_of(worktree)?;
     let names: Vec<&OsStr> = paths.iter().map(|p| OsStr::from_bytes(&p.0)).collect();
     // New files show only when the index knows them. A path on neither the disk nor the index
@@ -52,11 +50,43 @@ pub fn checked_diff(worktree: &Path, paths: &[GitPath], limit: usize) -> Result<
     args.extend([OsStr::new(&base), os("--")]);
     args.extend(names);
     let out = git::run_with(worktree, &args, limit, Some(&index))?.ok()?;
+    Ok(diff_text(out))
+}
+
+/// Review's Copy Diff of rows between two commits: the files at `paths` (with `None` all of them)
+/// from `base` to `head`, as Review shows them.
+pub fn range_diff(
+    worktree: &Path,
+    base: &str,
+    head: &str,
+    paths: Option<&[GitPath]>,
+    limit: usize,
+) -> Result<String> {
+    let mut args = vec![os("diff")];
+    args.extend(PATCH_FLAGS.map(os));
+    args.extend([OsStr::new(base), OsStr::new(head)]);
+    if let Some(paths) = paths {
+        check_file_count(paths)?;
+        args.push(os("--"));
+        args.extend(paths.iter().map(|p| OsStr::from_bytes(&p.0)));
+    }
+    Ok(diff_text(git::run(worktree, &args, limit)?.ok()?))
+}
+
+fn check_file_count(paths: &[GitPath]) -> Result<()> {
+    if paths.len() > FILE_LIMIT {
+        bail!("RAD reads the diff of at most {FILE_LIMIT} files at a time. Pick fewer files.");
+    }
+    Ok(())
+}
+
+/// The diff that Git printed. One over the limit ends with a note.
+fn diff_text(out: GitOutput) -> String {
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.truncated {
         text.push_str("\n[RAD: the rest of the diff was cut]\n");
     }
-    Ok(text)
+    text
 }
 
 /// Sets its flag when dropped. The Generate task holds it, so a Commit that drops the task stops
@@ -254,6 +284,33 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("at most"), "{e}");
+        let head = git_ok(&root, &["rev-parse", "HEAD"]);
+        let e = range_diff(&root, head.trim(), head.trim(), Some(&paths), DIFF_LIMIT)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("at most"), "{e}");
+    }
+
+    #[test]
+    fn the_diff_between_two_commits_has_the_asked_files_or_all() {
+        let (_dir, root) = repo();
+        let base = git_ok(&root, &["rev-parse", "HEAD"]).trim().to_string();
+        fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        git_ok(&root, &["mv", "b.txt", "b2.txt"]);
+        git_ok(&root, &["commit", "-qam", "change"]);
+        let head = git_ok(&root, &["rev-parse", "HEAD"]).trim().to_string();
+        let all = range_diff(&root, &base, &head, None, DIFF_LIMIT).unwrap();
+        assert!(all.contains("+a changed"), "{all}");
+        assert!(all.contains("rename from b.txt"), "{all}");
+        let renamed = [p("b2.txt"), p("b.txt")];
+        let one = range_diff(&root, &base, &head, Some(&renamed), DIFF_LIMIT).unwrap();
+        assert!(one.contains("rename to b2.txt"), "{one}");
+        assert!(!one.contains("a changed"), "{one}");
+        let cut = range_diff(&root, &base, &head, None, 100).unwrap();
+        assert!(
+            cut.ends_with("[RAD: the rest of the diff was cut]\n"),
+            "{cut}"
+        );
     }
 
     #[test]

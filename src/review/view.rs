@@ -244,6 +244,28 @@ struct DiscardRows {
     paths: Option<Vec<GitPath>>,
 }
 
+/// List menu: Copy Diff of a row's files; `None` for all of the category.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+pub(crate) struct CopyDiff {
+    pub(crate) worktree: PathBuf,
+    pub(crate) category: Category,
+    pub(crate) paths: Option<Vec<GitPath>>,
+}
+
+/// Copy Diff copies at most this much; the rest is cut with a note.
+const COPY_LIMIT: usize = 16 * 1024 * 1024;
+
+/// Copy Diff of a list row's files (`None`: the whole category). A conflict has none: RAD shows
+/// no diff of one.
+fn copy_diff(worktree: &Path, category: Category, paths: Option<Vec<GitPath>>) -> Option<CopyDiff> {
+    (category != Category::Conflicted).then(|| CopyDiff {
+        worktree: worktree.to_path_buf(),
+        category,
+        paths,
+    })
+}
+
 /// List menu: Add to .gitignore of an Untracked file.
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = review, no_json)]
@@ -1171,16 +1193,25 @@ fn write_items(
     menu.menu_with_disabled(label, off, Box::new(action))
 }
 
-/// Copy Path (`text`, the path from the worktree) and Reveal in Finder of `full`, which is off when
-/// nothing is there.
-fn copy_and_reveal(menu: NativeMenu, text: String, full: PathBuf) -> NativeMenu {
+/// Copy Path (`text`, the path from the worktree), Copy Diff (`diff`) and Reveal in Finder of
+/// `full`, which is off when nothing is there.
+fn copy_and_reveal(
+    menu: NativeMenu,
+    text: String,
+    diff: Option<CopyDiff>,
+    full: PathBuf,
+) -> NativeMenu {
     let gone = full.symlink_metadata().is_err();
-    menu.menu("Copy Path", Box::new(CopyPath { text }))
-        .menu_with_disabled(
-            "Reveal in Finder",
-            gone,
-            Box::new(RevealInFinder { path: full }),
-        )
+    let menu = menu.menu("Copy Path", Box::new(CopyPath { text }));
+    let menu = match diff {
+        Some(diff) => menu.menu("Copy Diff", Box::new(diff)),
+        None => menu,
+    };
+    menu.menu_with_disabled(
+        "Reveal in Finder",
+        gone,
+        Box::new(RevealInFinder { path: full }),
+    )
 }
 
 /// Shows the menu of a row of Review's list. Its items go to the focused element, so Review takes
@@ -2385,15 +2416,7 @@ impl ReviewView {
             self.shown.preview = Preview::Loading;
         }
         let worktree = sel.worktree.clone();
-        let range = match change.category {
-            Category::Commit => self.shown.commit.as_ref().and_then(ShownCommit::range),
-            Category::Branch => self.shown.branch.as_ref().and_then(|b| b.diff.range()),
-            _ => self
-                .worktrees
-                .iter()
-                .find(|w| w.info.root == sel.worktree)
-                .and_then(|w| w.branch.range()),
-        };
+        let range = self.range_for(&sel.worktree, change.category);
         let pictures = shows_as_pictures(change.path.as_path())
             .then(|| picture_targets(&worktree, &change))
             .filter(|sides| sides.iter().any(Option::is_some));
@@ -4276,19 +4299,33 @@ impl ReviewView {
     }
 
     /// The listed changes of `category` in `worktree`: those at `paths`, or with `None` all of
-    /// them.
+    /// them. A commit of the Tree and a branch of the branch list have lists of their own.
     fn listed(
         &self,
         worktree: &Path,
         category: Category,
         paths: Option<&[GitPath]>,
     ) -> Vec<Change> {
-        let Some(list) = self
-            .worktrees
-            .iter()
-            .find(|w| w.info.root == worktree)
-            .and_then(|w| w.list_for(category))
-        else {
+        let list = match category {
+            Category::Commit => self
+                .shown
+                .commit
+                .as_ref()
+                .filter(|c| c.worktree == worktree)
+                .and_then(|c| c.changes.rows()),
+            Category::Branch => self
+                .shown
+                .branch
+                .as_ref()
+                .filter(|b| b.worktree == worktree)
+                .and_then(|b| b.diff.rows()),
+            _ => self
+                .worktrees
+                .iter()
+                .find(|w| w.info.root == worktree)
+                .and_then(|w| w.list_for(category)),
+        };
+        let Some(list) = list else {
             return Vec::new();
         };
         let wanted: Option<HashSet<&GitPath>> = paths.map(|p| p.iter().collect());
@@ -4298,6 +4335,68 @@ impl ReviewView {
             })
             .cloned()
             .collect()
+    }
+
+    /// The two commits of the comparison that rows of `category` come from (see [`two_commits`]).
+    fn range_for(&self, worktree: &Path, category: Category) -> Option<(String, String)> {
+        match category {
+            Category::Commit => self.shown.commit.as_ref().and_then(ShownCommit::range),
+            Category::Branch => self.shown.branch.as_ref().and_then(|b| b.diff.range()),
+            _ => self
+                .worktrees
+                .iter()
+                .find(|w| w.info.root == worktree)
+                .and_then(|w| w.branch.range()),
+        }
+    }
+
+    /// List menu: Copy Diff. Copies the patches of the row's files as Review shows them, new files
+    /// too. A repository inside this one has none.
+    fn copy_rows_diff(&mut self, a: &CopyDiff, window: &mut Window, cx: &mut Context<Self>) {
+        let root = a.worktree.clone();
+        let name = self.worktree_name(&root);
+        let listed = self.listed(&root, a.category, a.paths.as_deref());
+        let picked = pick(listed.iter().filter(|c| !c.is_repository()));
+        if picked.paths.is_empty() {
+            let nothing = done_note(&name, "Nothing to copy.");
+            window.push_notification(Notification::success(nothing), cx);
+            return;
+        }
+        let range = if two_commits(a.category) {
+            // The rows of a comparison come with its commits.
+            let Some(range) = self.range_for(&root, a.category) else {
+                return;
+            };
+            Some(range)
+        } else {
+            None
+        };
+        // A whole comparison needs no file names, so it can have more than Git's command line holds.
+        let whole = a.paths.is_none();
+        let paths = picked.paths;
+        let done = format!("Copied the diff of {}.", files(picked.files));
+        cx.spawn_in(window, async move |_, cx: &mut AsyncWindowContext| {
+            let r = root.clone();
+            let diff = cx
+                .background_spawn(async move {
+                    match range {
+                        Some((base, head)) => {
+                            let paths = (!whole).then_some(&paths[..]);
+                            message::range_diff(&r, &base, &head, paths, COPY_LIMIT)
+                        }
+                        None => message::checked_diff(&r, &paths, COPY_LIMIT),
+                    }
+                })
+                .await;
+            let _ = cx.update(|window, cx| {
+                let result = diff.map(|diff| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(diff));
+                    done
+                });
+                report("Copy Diff", &name, result, window, cx);
+            });
+        })
+        .detach();
     }
 
     /// List menu: Add to Git. A repository inside this one stays untracked: Git would add it as a
@@ -4553,6 +4652,7 @@ impl ReviewView {
                         } => {
                             let toggle = (view.clone(), worktree.clone());
                             let menu = (view.clone(), worktree.clone());
+                            let diff = copy_diff(&worktree, category, None);
                             clickable(false)
                                 .pl_3()
                                 .when(check.is_none(), |h| h.children(no_checkbox(category)))
@@ -4593,13 +4693,19 @@ impl ReviewView {
                                         cx.notify();
                                     });
                                 })
-                                .when(checkable(category), |h| {
+                                .when_some(diff, |h, diff| {
                                     h.on_mouse_down(MouseButton::Right, move |ev, window, cx| {
                                         let (view, worktree) = &menu;
                                         let off = writing(view, cx);
                                         let items = NativeMenu::new();
                                         let items =
                                             write_items(items, worktree, category, None, off);
+                                        let items = if items.is_empty() {
+                                            items
+                                        } else {
+                                            items.separator()
+                                        };
+                                        let items = items.menu("Copy Diff", Box::new(diff.clone()));
                                         show_row_menu(view, items, ev, window, cx);
                                     })
                                 })
@@ -4676,7 +4782,8 @@ impl ReviewView {
                                         items.separator()
                                     };
                                     let full = worktree.join(path);
-                                    let items = copy_and_reveal(items, path.clone(), full);
+                                    let diff = copy_diff(worktree, category, Some(files.clone()));
+                                    let items = copy_and_reveal(items, path.clone(), diff, full);
                                     show_row_menu(view, items, ev, window, cx);
                                 })
                                 .into_any_element()
@@ -4809,6 +4916,7 @@ impl ReviewView {
                                     let busy = writing(view, cx);
                                     let off = busy || !discard::can_discard(change);
                                     let only = Some(vec![change.path.clone()]);
+                                    let diff = copy_diff(worktree, category, only.clone());
                                     let mut items = NativeMenu::new()
                                         .menu_with_disabled("Open in Browse", no_file, open(false))
                                         .menu_with_disabled("Edit in Browse", no_edit, open(true));
@@ -4825,8 +4933,8 @@ impl ReviewView {
                                         );
                                     }
                                     let full = worktree.join(change.path.as_path());
-                                    let items =
-                                        copy_and_reveal(items.separator(), path.clone(), full);
+                                    let items = items.separator();
+                                    let items = copy_and_reveal(items, path.clone(), diff, full);
                                     show_row_menu(view, items, ev, window, cx);
                                 })
                                 .into_any_element()
@@ -5865,6 +5973,7 @@ impl Render for ReviewView {
             .on_action(cx.listener(Self::add_rows))
             .on_action(cx.listener(Self::discard_rows))
             .on_action(cx.listener(Self::ignore_file))
+            .on_action(cx.listener(Self::copy_rows_diff))
             .on_action(cx.listener(|this, a: &CheckoutRef, window, cx| {
                 this.run_remote(RemoteAction::Checkout(a.target.clone()), window, cx)
             }))
@@ -7065,6 +7174,23 @@ mod tests {
             Category::Commit,
         ] {
             assert_eq!(discard_label(category, false), None);
+        }
+    }
+
+    #[test]
+    fn every_list_menu_but_one_of_conflicts_has_copy_diff() {
+        let w = Path::new("/w");
+        assert!(copy_diff(w, Category::Conflicted, None).is_none());
+        for category in [
+            Category::Changes,
+            Category::Untracked,
+            Category::BranchCommits,
+            Category::Commit,
+            Category::Branch,
+        ] {
+            let paths = Some(vec![GitPath(b"a.txt".to_vec())]);
+            let action = copy_diff(w, category, paths.clone()).unwrap();
+            assert_eq!((action.category, action.paths), (category, paths));
         }
     }
 

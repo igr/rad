@@ -3,7 +3,8 @@
 //! not checked out, and origin's GitHub pages.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
@@ -129,6 +130,43 @@ pub fn commit_url(web: &str, id: &str) -> String {
 /// GitHub's page of origin's branch `name`.
 pub fn branch_url(web: &str, name: &str) -> String {
     format!("{web}/tree/{}", percent_encode(name.as_bytes()))
+}
+
+/// GitHub's page of the file at `path` (from the worktree's root) in commit `id`. With `lines`, the
+/// first and the last from 1, the page marks them; `?plain=1` shows a Markdown file as text, as
+/// lines need.
+pub fn file_url(web: &str, id: &str, path: &Path, lines: Option<(usize, usize)>) -> String {
+    let page = format!(
+        "{web}/blob/{id}/{}",
+        percent_encode(path.as_os_str().as_bytes())
+    );
+    match lines {
+        Some((first, last)) if first == last => format!("{page}?plain=1#L{first}"),
+        Some((first, last)) => format!("{page}?plain=1#L{first}-L{last}"),
+        None => page,
+    }
+}
+
+/// The GitHub link of `file` in the last commit (HEAD) of its worktree, with `lines` marked (see
+/// [`file_url`]). The error says why there is none.
+pub fn github_link(file: &Path, lines: Option<(usize, usize)>) -> Result<String> {
+    let not_in_git = || anyhow!("the file is not in a Git repository");
+    let folder = file.parent().ok_or_else(not_in_git)?;
+    let info = git::discover(folder)?.ok_or_else(not_in_git)?;
+    let web = origin_web_url(&info.root)
+        .ok_or_else(|| anyhow!("the origin of the repository is not on GitHub"))?;
+    let id =
+        resolve(&info.root, "HEAD")?.ok_or_else(|| anyhow!("the repository has no commit yet"))?;
+    // Git gives the root with its links resolved.
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let path = file.strip_prefix(&info.root).map_err(|_| not_in_git())?;
+    let mut spec = OsString::from(format!("{id}:"));
+    spec.push(path);
+    let found = git::run(&info.root, &[os("cat-file"), os("-e"), &spec], 4096)?;
+    if found.code != Some(0) {
+        bail!("the file is not in the last commit");
+    }
+    Ok(file_url(&web, &id, path, lines))
 }
 
 /// A branch and its last commit.
@@ -808,7 +846,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
-    use crate::review::commit::tests::{git_fails, git_ok, repo};
+    use crate::review::commit::tests::{empty_repo, git_fails, git_ok, repo};
     use crate::review::history::tests::git_env;
 
     /// A bare repository next to `root`, added as `origin`.
@@ -1639,6 +1677,59 @@ mod tests {
             origin_web_url(&root).as_deref(),
             Some("https://github.com/igr/rad")
         );
+    }
+
+    #[test]
+    fn a_file_has_its_page_on_github_with_the_lines_marked() {
+        let web = "https://github.com/o/r";
+        let path = Path::new("docs/a b#1.md");
+        let page = "https://github.com/o/r/blob/abc123/docs/a%20b%231.md";
+        assert_eq!(file_url(web, "abc123", path, None), page);
+        assert_eq!(
+            file_url(web, "abc123", path, Some((7, 7))),
+            format!("{page}?plain=1#L7")
+        );
+        assert_eq!(
+            file_url(web, "abc123", path, Some((7, 9))),
+            format!("{page}?plain=1#L7-L9")
+        );
+    }
+
+    #[test]
+    fn the_github_link_of_a_file_is_at_the_last_commit() {
+        let (dir, root) = repo();
+        let error = |file: &Path| github_link(file, None).unwrap_err().to_string();
+        assert!(error(&root.join("a.txt")).contains("GitHub"));
+        git_ok(
+            &root,
+            &["remote", "add", "origin", "git@github.com:o/r.git"],
+        );
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/b.txt"), "b\n").unwrap();
+        assert!(error(&root.join("sub/b.txt")).contains("last commit"));
+        git_ok(&root, &["add", "-A"]);
+        git_ok(&root, &["commit", "-qm", "b"]);
+        let head = git_ok(&root, &["rev-parse", "HEAD"]);
+        // The temporary folder's path has a link in it, which Git resolves.
+        let file = dir.path().join("repo/sub/b.txt");
+        assert_ne!(file, root.join("sub/b.txt"));
+        assert_eq!(
+            github_link(&file, Some((1, 1))).unwrap(),
+            format!(
+                "https://github.com/o/r/blob/{}/sub/b.txt?plain=1#L1",
+                head.trim()
+            )
+        );
+        let (_empty_dir, empty) = empty_repo();
+        git_ok(
+            &empty,
+            &["remote", "add", "origin", "https://github.com/o/r"],
+        );
+        std::fs::write(empty.join("n.txt"), "n\n").unwrap();
+        assert!(error(&empty.join("n.txt")).contains("no commit"));
+        let plain = tempfile::tempdir().unwrap();
+        std::fs::write(plain.path().join("p.txt"), "p\n").unwrap();
+        assert!(error(&plain.path().join("p.txt")).contains("Git repository"));
     }
 
     #[test]

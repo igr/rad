@@ -1162,6 +1162,14 @@ The library under every view is new again. RAD's code did not change, so this ch
 | --- | --- | --- | --- |
 | 300 | In a RAD Test copy marked as built with SDK 15.5, like the release, in the light and in the dark theme: open a code file of a sandbox project in Browse and put the caret next to a bracket. Press ⌘E, type a word, then ⌘E, ⌘E and ⌘Z. Press ⌥⌘F, then ⌥⌘R, find `(\w+)\(` and replace one match with `$1 (`. Right-click a project in the Projects bar. Start a Git action in Review and look at the buttons that are off while it runs. Hide the Projects bar (⌘P), quit RAD Test, start it again and press ⌘P. Then go once through Browse, Terminal and Review | The bracket and its partner have an outline. ⌘Z takes the word back. The find bar's field has three buttons with icons, and ⌥⌘R turns the last one on; the replace puts a space between the name and its bracket. A menu with a checked item (such as Language Server, when it is on) opens with that item highlighted. A button that is off fades as a whole, its icon too. The Projects bar comes back at the width it had. When macOS shows scroll bars always, RAD's scrollbars stay too. Everything else looks and works as in RAD 39 | Not run |
 
+## Copy GitHub Link and Copy Diff (added 2026-12-28)
+
+Both copy to the clipboard, so the owner runs this check.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 301 | In RAD Test, in a sandbox clone of a GitHub repository (for example RAD's own) whose last commit is on GitHub: open a committed file in Browse, select lines 3 to 5 and use Edit → Copy GitHub Link. Then use Copy GitHub Link in the editor's right-click menu with no selection. Open both links in a browser. Do it again with a new file that is not committed. In Review, right-click a changed file, a folder, the Changes row and the Untracked row, use Copy Diff each time and paste the text into an editor. Do the same for a commit of the Tree and for a branch of the branch list. Right-click a conflicted file and the Conflicted row in a repository with a conflict | The first link opens the file on GitHub with lines 3 to 5 marked; the second opens the file. For the new file a note says that it is not in the last commit, and the clipboard keeps what it had. Each Copy Diff gives the diff that Review shows for those files, new files too, and a note says how many files it copied. A conflicted file's menu has no Copy Diff, and the Conflicted row opens no menu | Passed (2026-12-28) by the owner in RAD Test, on a sandbox clone of RAD at a pushed commit, for all but the last step. The conflict step was not run: the sandbox had no conflict. The test `every_list_menu_but_one_of_conflicts_has_copy_diff` covers it |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

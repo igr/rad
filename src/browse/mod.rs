@@ -40,13 +40,13 @@ use crate::app::picture::{
 };
 use crate::app::ui::{self, scroll_to_shown};
 use crate::app::{
-    BROWSE_CONTEXT, CloseFindInProject, CopyReference, FIND_IN_PROJECT_CONTEXT, FindInFile,
-    FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine, LocateInTree,
-    MoveTabLeft, MoveTabRight, MoveToTrash, NewFile, NewFolder, NextFile, NextTab, OpenInTerminal,
-    OpenWithDefaultApp, PICTURE_CONTEXT, PreviousFile, PreviousTab, ReimportProject, ReplaceInFile,
-    RestartLanguageServer, RunInTerminal, SaveFile, ShowLanguageLog, ToggleEditMode,
-    ToggleOnlyChangedFiles, ToggleOutline, TogglePreview, ZoomInPicture, ZoomOutPicture,
-    step_index,
+    BROWSE_CONTEXT, CloseFindInProject, CopyGitHubLink, CopyReference, FIND_IN_PROJECT_CONTEXT,
+    FindInFile, FindNext, FindPrevious, FindReferences, FitPicture, GoToDefinition, GoToLine,
+    LocateInTree, MoveTabLeft, MoveTabRight, MoveToTrash, NewFile, NewFolder, NextFile, NextTab,
+    OpenInTerminal, OpenWithDefaultApp, PICTURE_CONTEXT, PreviousFile, PreviousTab,
+    ReimportProject, ReplaceInFile, RestartLanguageServer, RunInTerminal, SaveFile,
+    ShowLanguageLog, ToggleEditMode, ToggleOnlyChangedFiles, ToggleOutline, TogglePreview,
+    ZoomInPicture, ZoomOutPicture, step_index,
 };
 use crate::config::TreeOptions;
 use crate::language::position::{LineIndex, PositionEncoding};
@@ -54,6 +54,7 @@ use crate::language::{Backend, LanguageManager, LanguageStatus, NavResult, NavTa
 use crate::platform::tilde;
 use crate::projects::model::{ProjectId, ProjectUi, SavedDocument, ViewKind};
 use crate::projects::session::{Discovery, Session, SessionEvent};
+use crate::review::push::github_link;
 use document::{Content, DocUri};
 use outline::{OutlineItem, OutlineRow};
 use quick_open::{LinePicker, QuickOpen};
@@ -2460,21 +2461,14 @@ fn touch_recent(recent: &mut Vec<PathBuf>, root: &Path, uri: &DocUri) {
     recent.truncate(RECENT_FILES);
 }
 
-/// The reference to a file for a terminal or an AI prompt: its path from the project folder (where
-/// terminals start), with the selected lines (`docs/Foo.md:23-34`; one line: `docs/Foo.md:23`).
-/// A selection that ends at the start of a line does not take that line. A file outside the
-/// project gets its absolute path.
-fn copy_reference(path: &Path, root: &Path, text: &str, selection: Range<usize>) -> String {
-    let path = path
-        .strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+/// The first and the last line of `selection` in `text`, from 1; `None` for a caret only. A
+/// selection that ends at the start of a line does not take that line.
+fn selected_lines(text: &str, selection: Range<usize>) -> Option<(usize, usize)> {
     let bytes = text.as_bytes();
     let start = selection.start.min(selection.end).min(bytes.len());
     let end = selection.start.max(selection.end).min(bytes.len());
     if start == end {
-        return path;
+        return None;
     }
     let line = |offset: usize| bytes[..offset].iter().filter(|b| **b == b'\n').count() + 1;
     let last = if bytes[end - 1] == b'\n' {
@@ -2482,9 +2476,22 @@ fn copy_reference(path: &Path, root: &Path, text: &str, selection: Range<usize>)
     } else {
         end
     };
-    match (line(start), line(last.max(start))) {
-        (first, last) if first == last => format!("{path}:{first}"),
-        (first, last) => format!("{path}:{first}-{last}"),
+    Some((line(start), line(last.max(start))))
+}
+
+/// The reference to a file for a terminal or an AI prompt: its path from the project folder (where
+/// terminals start), with the selected `lines` (`docs/Foo.md:23-34`; one line: `docs/Foo.md:23`).
+/// A file outside the project gets its absolute path.
+fn copy_reference(path: &Path, root: &Path, lines: Option<(usize, usize)>) -> String {
+    let path = path
+        .strip_prefix(root)
+        .unwrap_or(path)
+        .display()
+        .to_string();
+    match lines {
+        None => path,
+        Some((first, last)) if first == last => format!("{path}:{first}"),
+        Some((first, last)) => format!("{path}:{first}-{last}"),
     }
 }
 
@@ -2929,7 +2936,7 @@ impl BrowseView {
                     if row.note.is_some() {
                         return el.into_any_element();
                     }
-                    let copied = copy_reference(&menu_path, &root, "", 0..0);
+                    let copied = copy_reference(&menu_path, &root, None);
                     // New File…, New Folder… and Open in Terminal of a file are for its folder.
                     let folder = match menu_path.parent() {
                         Some(parent) if !is_dir => parent.to_path_buf(),
@@ -3257,9 +3264,14 @@ impl BrowseView {
         document::has_reference(&tab.uri, content, self.outside_project(id, &tab.uri, cx))
     }
 
-    /// The reference to the file of `tab` and its selected lines (see [`copy_reference`]). Only
-    /// files on disk have one: a terminal or an AI can open them by this path.
-    fn tab_reference(&self, project: ProjectId, tab: &Tab, cx: &App) -> Option<String> {
+    /// The file of `tab` and its selected lines (see [`selected_lines`]). Only files on disk in
+    /// the project have them.
+    fn tab_lines<'a>(
+        &self,
+        project: ProjectId,
+        tab: &'a Tab,
+        cx: &App,
+    ) -> Option<(&'a Path, Option<(usize, usize)>)> {
         let DocUri::File(path) = &tab.uri else {
             return None;
         };
@@ -3267,13 +3279,19 @@ impl BrowseView {
             return None;
         }
         let content = &self.docs.get(&tab.uri)?.content;
-        let root = &self.session.read(cx).store(cx).project(project)?.root;
         if matches!(content, Content::Image { .. }) {
-            return Some(copy_reference(path, root, "", 0..0));
+            return Some((path, None));
         }
         let selection = tab.editor.read(cx).selected_range();
         let text = shown_text(tab, content.text()?, cx);
-        Some(copy_reference(path, root, &text, selection))
+        Some((path, selected_lines(&text, selection)))
+    }
+
+    /// The reference to the file of `tab` and its selected lines (see [`copy_reference`]).
+    fn tab_reference(&self, project: ProjectId, tab: &Tab, cx: &App) -> Option<String> {
+        let (path, lines) = self.tab_lines(project, tab, cx)?;
+        let root = &self.session.read(cx).store(cx).project(project)?.root;
+        Some(copy_reference(path, root, lines))
     }
 
     /// Edit → Copy Path (⌥⌘C): copies the reference of the active tab.
@@ -3285,6 +3303,29 @@ impl BrowseView {
         {
             cx.write_to_clipboard(ClipboardItem::new_string(reference));
         }
+    }
+
+    /// Edit → Copy GitHub Link: copies the GitHub link of the active tab's file in the last commit,
+    /// with the selected lines (see [`github_link`]).
+    fn copy_github_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.selected(cx).zip(self.active_tab(cx));
+        let Some((path, lines)) = active.and_then(|(id, tab)| self.tab_lines(id, tab, cx)) else {
+            return;
+        };
+        let path = path.to_path_buf();
+        cx.spawn_in(window, async move |_, cx: &mut AsyncWindowContext| {
+            let link = cx
+                .background_spawn(async move { github_link(&path, lines) })
+                .await;
+            let _ = cx.update(|window, cx| match link {
+                Ok(link) => cx.write_to_clipboard(ClipboardItem::new_string(link)),
+                Err(e) => {
+                    let note = format!("Could not copy the GitHub link: {e:#}.");
+                    window.push_notification(Notification::error(note), cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn render_editor(
@@ -3529,6 +3570,11 @@ impl BrowseView {
                                     "Copy Path",
                                     !can_reference,
                                     Box::new(CopyReference),
+                                )
+                                .menu_with_disabled(
+                                    "Copy GitHub Link",
+                                    !can_reference,
+                                    Box::new(CopyGitHubLink),
                                 )
                                 .separator();
                             let menu = if navigable {
@@ -4280,6 +4326,9 @@ impl Render for BrowseView {
                 d.on_action(
                     cx.listener(|this, _: &CopyReference, _, cx| this.copy_active_reference(cx)),
                 )
+                .on_action(cx.listener(|this, _: &CopyGitHubLink, window, cx| {
+                    this.copy_github_link(window, cx)
+                }))
             })
             // Only a file of the project has a row in the tree; for others the menu item is grey.
             .when(can_locate, |d| {
@@ -4395,8 +4444,9 @@ mod tests {
         DocUri, DraggedFile, LeftMode, NavKind, NavReplyAction, ProjectBrowse, RECENT_FILES,
         ResultsPanel, Reveal, RowIcon, TabPlace, caret_on_target, copy_reference, data_url_picture,
         drop_place, is_definition_click, language_label, leads_to_definition, move_tab,
-        nav_reply_action, released_uris, result_row_height, reveals_text, saved_active, tab_place,
-        tab_title, tab_tooltip, tabs_under, touch_recent, trash_question, tree_row_icons,
+        nav_reply_action, released_uris, result_row_height, reveals_text, saved_active,
+        selected_lines, tab_place, tab_title, tab_tooltip, tabs_under, touch_recent,
+        trash_question, tree_row_icons,
     };
     use crate::config::TreeOptions;
     use crate::language::position::PositionEncoding;
@@ -4940,7 +4990,9 @@ mod tests {
         let root = PathBuf::from("/p");
         let file = root.join("docs/Foo.md");
         let text = "a\nbb\nccc\nd";
-        let r = |range: std::ops::Range<usize>| copy_reference(&file, &root, text, range);
+        let r = |range: std::ops::Range<usize>| {
+            copy_reference(&file, &root, selected_lines(text, range))
+        };
         assert_eq!(r(3..3), "docs/Foo.md", "a cursor only");
         assert_eq!(r(2..4), "docs/Foo.md:2", "inside one line");
         assert_eq!(r(3..8), "docs/Foo.md:2-3");
@@ -4951,7 +5003,7 @@ mod tests {
         assert_eq!(r(4..99), "docs/Foo.md:2-4", "past the end");
         let other = PathBuf::from("/elsewhere/Bar.md");
         assert_eq!(
-            copy_reference(&other, &root, text, 0..1),
+            copy_reference(&other, &root, selected_lines(text, 0..1)),
             "/elsewhere/Bar.md:1"
         );
     }

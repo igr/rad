@@ -54,6 +54,7 @@ actions!(
         GoToDefinition,
         FindReferences,
         CopyReference,
+        CopyGitHubLink,
         NewSession,
         SplitRight,
         SplitDown,
@@ -552,6 +553,7 @@ fn edit_menu(trim: bool) -> Menu {
     Menu::new("Edit").items([
         MenuItem::os_action("Copy", gpui_kit::component::input::Copy, OsAction::Copy),
         MenuItem::action("Copy Path", CopyReference),
+        MenuItem::action("Copy GitHub Link", CopyGitHubLink),
         MenuItem::os_action("Paste", gpui_kit::component::input::Paste, OsAction::Paste),
         MenuItem::os_action(
             "Select All",
@@ -1000,6 +1002,16 @@ mod tests {
                 "✓ Trim Trailing Spaces on Save (rad::ToggleTrimEditedLines)",
             ]
         );
+    }
+
+    #[test]
+    fn the_edit_menu_has_copy_github_link_after_copy_path() {
+        let items: Vec<String> = edit_menu(false).items.iter().map(menu_text).collect();
+        let path = items
+            .iter()
+            .position(|t| t == "Copy Path (rad::CopyReference)")
+            .unwrap();
+        assert_eq!(items[path + 1], "Copy GitHub Link (rad::CopyGitHubLink)");
     }
 
     #[test]
@@ -1638,5 +1650,87 @@ mod tests {
         // ⌘E again, ⌘Z takes the Q back, and ⌘E saves that.
         press(window, &["cmd-e", "cmd-z", "cmd-e"], cx);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a.txt");
+    }
+
+    /// Makes `root` a repository whose origin is on GitHub, with its files in one commit. Gives
+    /// the commit's id.
+    fn commit_all(root: &Path) -> String {
+        use crate::review::commit::tests::git_ok;
+        git_ok(root, &["init", "-q"]);
+        git_ok(root, &["remote", "add", "origin", "git@github.com:o/r.git"]);
+        git_ok(root, &["add", "-A"]);
+        let user = [
+            "-c",
+            "user.name=RAD Test",
+            "-c",
+            "user.email=test@example.invalid",
+        ];
+        let commit = ["-c", "commit.gpgsign=false", "commit", "-qm", "files"];
+        git_ok(root, &[&user[..], &commit[..]].concat());
+        git_ok(root, &["rev-parse", "HEAD"]).trim().to_string()
+    }
+
+    /// Dispatches `action` in `window`, waits, and gives the text on the (test) clipboard.
+    fn copied(
+        window: AnyWindowHandle,
+        action: Box<dyn Action>,
+        cx: &mut TestAppContext,
+    ) -> Option<String> {
+        cx.update_window(window, |_, window, cx| window.dispatch_action(action, cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| cx.read_from_clipboard())
+            .and_then(|c| c.text())
+    }
+
+    #[gpui_kit::test]
+    fn copy_github_link_copies_the_link_of_the_file_at_the_last_commit(cx: &mut TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = open_files_in_browse(&dir, &["a.txt"]);
+        let head = commit_all(&root);
+        let window = open_rad(&dir, cx);
+        cx.update_window(window, |_, window, cx| window.click(("tab", 0usize), cx))
+            .unwrap();
+        let page = format!("https://github.com/o/r/blob/{head}/a.txt");
+        assert_eq!(
+            copied(window, Box::new(CopyGitHubLink), cx),
+            Some(page.clone())
+        );
+        press(window, &["cmd-a"], cx);
+        assert_eq!(
+            copied(window, Box::new(CopyGitHubLink), cx),
+            Some(format!("{page}?plain=1#L1"))
+        );
+    }
+
+    #[gpui_kit::test]
+    fn copy_diff_copies_the_diff_of_the_rows_as_review_shows_it(cx: &mut TestAppContext) {
+        use crate::review::commit::tests::p;
+        use crate::review::git::Category;
+        use crate::review::view::CopyDiff;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let root = open_files_in_browse(&dir, &["a.txt"]);
+        commit_all(&root);
+        std::fs::write(root.join("a.txt"), "a changed\n").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        let window = open_rad(&dir, cx);
+        press(window, &["cmd-2"], cx);
+        let copy = |category, paths| {
+            let worktree = root.clone();
+            Box::new(CopyDiff {
+                worktree,
+                category,
+                paths,
+            })
+        };
+        let changed = copied(window, copy(Category::Changes, Some(vec![p("a.txt")])), cx);
+        let changed = changed.unwrap_or_default();
+        assert!(changed.contains("+a changed"), "{changed}");
+        assert!(!changed.contains("new.txt"), "{changed}");
+        let new = copied(window, copy(Category::Untracked, None), cx).unwrap_or_default();
+        assert!(new.contains("+new"), "{new}");
+        assert!(!new.contains("a changed"), "{new}");
     }
 }
