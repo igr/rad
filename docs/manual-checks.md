@@ -1145,6 +1145,15 @@ A local branch that follows a remote branch has Update from origin/<name> in the
 | --- | --- | --- | --- |
 | 297 | In a clone, check out a feature branch. From another clone, push a new commit to `main`. In Review, open Branches and right-click `main`. Click Update from origin/main, then do it again. Under Local, right-click the checked-out branch, then a branch that was never pushed | The menu has Update from origin/main after Checkout. The popup says "Pulled 1 commit into main from origin/main.", the age of `main` in the list changes, and the checked-out branch and its files stay as they were. The second time, the popup says "main is up to date with origin/main." For the checked-out branch, Update is off. For the branch that was never pushed, the item says Update from Upstream and is off | Partly run (2026-12-23, by the owner in a RAD Test copy): Update from origin/main pulled 2 commits into `main`, and `feature` stayed checked out. The menu of `origin/feature` under Origin has no Update, as planned. Not reported yet: the second Update, the dialog for a branch that moved on on both sides, and the items that are off under Local |
 
+## Switch from the branch list (added 2026-12-28)
+
+Switch to <branch> in the branch list's menu checks out a branch and takes the uncommitted changes along, in a stash. When they conflict with the branch, RAD goes back and applies the stash where it was made. Git tests check the changes and new files on the branch, origin's branch, a conflict, a detached HEAD and a branch that another worktree has. Tests check the menu's items and the label of the New/Checkout button.
+
+| # | Check | Expected | Status |
+| --- | --- | --- | --- |
+| 298 | In a clone, check out a branch that is behind `main`. Change a tracked file and add a new file. In Review, open Branches, right-click a branch under Origin and close the menu. Right-click `main` and click Switch to main. Then change a line that `main` changed since the old branch, and switch to the old branch with Switch | Both menus have Switch to <branch> right after Checkout. The popup says "Switched to main with your changes."; the changed file and the new file are on `main`, and `git stash list` in the Terminal shows nothing. The second time, a dialog says "Your changes to <file> conflict with <branch>. RAD went back to main and put your changes back." `main` stays checked out, the file has your line and no conflict markers, and `git stash list` shows nothing | **Passed** (2026-12-28, by the owner in a RAD Test copy) |
+| 299 | In a RAD Test copy marked as built with SDK 15.5, like the release (see progress.md), right-click a branch in Branches. Then right-click a commit in the Tree that has a branch and a tag, in the light and in the dark theme | In Branches, Checkout has a branch icon and Switch to <branch> two arrows, followed by a separator. In the Tree, a branch's Checkout has the branch icon and a tag's Checkout a tag icon. The icons have the color of the text, also when the item is off | Not run |
+
 ## End-to-end walkthrough (M6)
 
 On a disposable Git copy of the Java fixture (`java-demo`):

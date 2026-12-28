@@ -176,6 +176,15 @@ struct ShowInTree {
     name: String,
 }
 
+/// Branch list menu: checks out the branch `name` of `worktree` and takes the uncommitted changes
+/// along.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = review, no_json)]
+struct SwitchBranch {
+    worktree: PathBuf,
+    name: String,
+}
+
 /// Branch list menu: brings the local branch `name` of `worktree` up to date with the remote
 /// branch it follows, without a checkout.
 #[derive(Clone, PartialEq, Action)]
@@ -857,6 +866,7 @@ fn branch_target(pick: &TreePick) -> Option<BranchTarget> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum BranchItem {
     Checkout { off: bool },
+    Switch { off: bool },
     Update { off: bool },
     ShowInTree,
     UseAsBase,
@@ -868,8 +878,8 @@ enum BranchItem {
 
 /// The right-click menu of a branch row, in its order. `current`: the checked-out branch; `busy`:
 /// a Git action runs; `github`: origin is on GitHub; `upstream`: the local branch follows a remote
-/// branch. Checkout, Update and Delete Branch are off for the checked-out branch and while a Git
-/// action runs, and Update also without a remote branch. Only origin's branches have a page on
+/// branch. Checkout, Switch, Update and Delete Branch are off for the checked-out branch and while
+/// a Git action runs, and Update also without a remote branch. Only origin's branches have a page on
 /// GitHub, and only local branches can be updated and deleted: deleting origin's would delete it
 /// for everyone.
 fn branch_items(
@@ -880,7 +890,11 @@ fn branch_items(
     upstream: bool,
 ) -> Vec<BranchItem> {
     let off = busy || current == Some(target.name.as_str());
-    let mut items = vec![BranchItem::Checkout { off }];
+    let mut items = vec![
+        BranchItem::Checkout { off },
+        BranchItem::Switch { off },
+        BranchItem::Separator,
+    ];
     if target.local {
         items.push(BranchItem::Update {
             off: off || !upstream,
@@ -986,6 +1000,14 @@ fn checkout_label(target: &CheckoutTarget) -> String {
     match target {
         CheckoutTarget::Branch(name) => format!("Checkout {name}"),
         CheckoutTarget::Tag(name) => format!("Checkout Tag {name}"),
+    }
+}
+
+/// The icon of a Checkout menu item: a branch, or a tag.
+fn checkout_icon(target: &CheckoutTarget) -> IconName {
+    match target {
+        CheckoutTarget::Branch(_) => IconName::GitBranch,
+        CheckoutTarget::Tag(_) => IconName::Tag,
     }
 }
 
@@ -1658,6 +1680,8 @@ enum RemoteAction {
     ForcePush,
     /// Checks out a branch, or a tag with a detached HEAD.
     Checkout(CheckoutTarget),
+    /// Checks out a branch and takes the uncommitted changes along, in a stash.
+    Switch(String),
     /// Creates a branch of this name at the checked-out commit and switches to it.
     NewBranch(String),
     /// Brings a local branch that is not checked out up to date with the remote branch it
@@ -1679,6 +1703,7 @@ impl RemoteAction {
             Self::Push => "Push",
             Self::ForcePush => "Force Push",
             Self::Checkout(_) => "Checkout",
+            Self::Switch(_) => "Switch",
             Self::NewBranch(_) => "New Branch",
             Self::FastForward(_) => "Update Branch",
             Self::DeleteBranch { .. } => "Delete Branch",
@@ -1699,6 +1724,7 @@ impl RemoteAction {
             Self::Push => "Pushing…",
             Self::ForcePush => "Force Pushing…",
             Self::Checkout(_) => "Checking out…",
+            Self::Switch(_) => "Switching…",
             Self::NewBranch(_) => "Creating…",
             Self::FastForward(_) => "Updating…",
             Self::DeleteBranch { .. } => "Deleting…",
@@ -1706,10 +1732,13 @@ impl RemoteAction {
     }
 
     /// Whether this action's button in the bottom bar is also the one of `running`: New/Checkout
-    /// has one for New Branch and Checkout.
+    /// has one for New Branch, Checkout and Switch.
     fn same_button(&self, running: &Self) -> bool {
         std::mem::discriminant(self) == std::mem::discriminant(running)
-            || matches!((self, running), (Self::NewBranch(_), Self::Checkout(_)))
+            || matches!(
+                (self, running),
+                (Self::NewBranch(_), Self::Checkout(_) | Self::Switch(_))
+            )
     }
 
     /// The text of this action's button in the bottom bar, while `running` runs. New/Checkout opens
@@ -3149,6 +3178,7 @@ impl ReviewView {
                             RemoteAction::Checkout(CheckoutTarget::Tag(name)) => {
                                 push::checkout_tag(&root, &name)
                             }
+                            RemoteAction::Switch(name) => push::switch(&root, &name),
                             RemoteAction::NewBranch(name) => push::new_branch(&root, &name),
                             RemoteAction::FastForward(name) => push::update_branch(&root, &name),
                             RemoteAction::DeleteBranch { name, .. } => {
@@ -3216,8 +3246,18 @@ impl ReviewView {
             menu = match item {
                 BranchItem::Checkout { off } => {
                     let target = CheckoutTarget::Branch(target.name.clone());
-                    let label = checkout_label(&target);
-                    menu.menu_with_disabled(label, off, Box::new(CheckoutRef { target }))
+                    let (label, icon) = (checkout_label(&target), checkout_icon(&target));
+                    let checkout = Box::new(CheckoutRef { target });
+                    menu.menu_with_icon_disabled(label, Icon::new(icon), off, checkout)
+                }
+                BranchItem::Switch { off } => {
+                    let switch = SwitchBranch {
+                        worktree: worktree.clone(),
+                        name: target.name.clone(),
+                    };
+                    let label = format!("Switch to {}", target.name);
+                    let icon = Icon::new(IconName::ArrowRightLeft);
+                    menu.menu_with_icon_disabled(label, icon, off, Box::new(switch))
                 }
                 BranchItem::Update { off } => {
                     let label = match &upstream {
@@ -5270,7 +5310,8 @@ impl ReviewView {
                     let action = Box::new(CheckoutRef {
                         target: target.clone(),
                     });
-                    menu = menu.menu_with_disabled(checkout_label(target), busy, action);
+                    let icon = Icon::new(checkout_icon(target));
+                    menu = menu.menu_with_icon_disabled(checkout_label(target), icon, busy, action);
                 }
                 if !targets.is_empty() {
                     menu = menu.separator();
@@ -5807,6 +5848,10 @@ impl Render for ReviewView {
             .on_action(cx.listener(|this, a: &ShowInTree, window, cx| {
                 this.show_in_tree(TreePick::Branch(a.name.clone()), window, cx)
             }))
+            .on_action(cx.listener(|this, a: &SwitchBranch, window, cx| {
+                let action = RemoteAction::Switch(a.name.clone());
+                this.run_remote_in(a.worktree.clone(), action, window, cx)
+            }))
             .on_action(cx.listener(|this, a: &FastForwardBranch, window, cx| {
                 let action = RemoteAction::FastForward(a.name.clone());
                 this.run_remote_in(a.worktree.clone(), action, window, cx)
@@ -5868,6 +5913,8 @@ mod tests {
             new_branch.button_label(Some(&checkout), None),
             "Checking out…"
         );
+        let switch = RemoteAction::Switch("dev".into());
+        assert_eq!(new_branch.button_label(Some(&switch), None), "Switching…");
         assert_eq!(
             new_branch.button_label(Some(&RemoteAction::Push), None),
             "New/Checkout…"
@@ -5936,13 +5983,15 @@ mod tests {
     }
 
     #[test]
-    fn a_local_branch_can_be_updated_and_deleted_unless_it_is_checked_out() {
+    fn a_local_branch_can_be_switched_to_updated_and_deleted_unless_it_is_checked_out() {
         use BranchItem::*;
         let local = target(TreePick::local("feature"));
         assert_eq!(
             branch_items(&local, Some("main"), false, true, true),
             [
                 Checkout { off: false },
+                Switch { off: false },
+                Separator,
                 Update { off: false },
                 ShowInTree,
                 UseAsBase,
@@ -5955,6 +6004,8 @@ mod tests {
             branch_items(&local, Some("feature"), false, false, true),
             [
                 Checkout { off: true },
+                Switch { off: true },
+                Separator,
                 Update { off: true },
                 ShowInTree,
                 UseAsBase,
@@ -5968,6 +6019,8 @@ mod tests {
             branch_items(&local, None, true, false, true),
             [
                 Checkout { off: true },
+                Switch { off: true },
+                Separator,
                 Update { off: true },
                 ShowInTree,
                 UseAsBase,
@@ -5978,7 +6031,7 @@ mod tests {
         );
         // No remote branch to update from.
         assert_eq!(
-            branch_items(&local, Some("main"), false, false, false)[1],
+            branch_items(&local, Some("main"), false, false, false)[3],
             Update { off: true }
         );
     }
@@ -5991,6 +6044,8 @@ mod tests {
             branch_items(&origin, Some("main"), false, true, false),
             [
                 Checkout { off: false },
+                Switch { off: false },
+                Separator,
                 ShowInTree,
                 UseAsBase,
                 CopyName,
@@ -5999,12 +6054,29 @@ mod tests {
         );
         assert_eq!(
             branch_items(&origin, Some("main"), false, false, false),
-            [Checkout { off: false }, ShowInTree, UseAsBase, CopyName]
+            [
+                Checkout { off: false },
+                Switch { off: false },
+                Separator,
+                ShowInTree,
+                UseAsBase,
+                CopyName
+            ]
         );
         // Its local branch is checked out already.
         assert_eq!(
-            branch_items(&origin, Some("feature"), false, false, false)[0],
-            Checkout { off: true }
+            branch_items(&origin, Some("feature"), false, false, false)[..2],
+            [Checkout { off: true }, Switch { off: true }]
+        );
+    }
+
+    #[test]
+    fn a_checkout_item_shows_a_branch_or_a_tag() {
+        let branch = CheckoutTarget::Branch("dev".into());
+        assert_eq!(checkout_icon(&branch), IconName::GitBranch);
+        assert_eq!(
+            checkout_icon(&CheckoutTarget::Tag("v1".into())),
+            IconName::Tag
         );
     }
 

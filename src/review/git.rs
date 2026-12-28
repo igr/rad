@@ -55,7 +55,7 @@ pub fn set_git_path(path: String) {
     let _ = GIT_PATH.set(path);
 }
 
-pub fn git_command(cwd: &Path) -> Command {
+fn command(cwd: &Path, literal_pathspecs: bool) -> Command {
     let exe = GIT_EXECUTABLE
         .get()
         .map(PathBuf::as_path)
@@ -72,23 +72,25 @@ pub fn git_command(cwd: &Path) -> Command {
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_INDEX_FILE")
-        .args([
-            "--no-pager",
-            "--literal-pathspecs",
-            "-c",
-            "core.quotePath=false",
-            "-c",
-            "color.ui=false",
-            "-c",
-            "diff.external=",
-            "-c",
-            "diff.noprefix=false",
-            "-c",
-            "diff.mnemonicPrefix=false",
-            "-c",
-            "diff.relative=false",
-        ])
-        .stdin(Stdio::null());
+        .arg("--no-pager");
+    if literal_pathspecs {
+        cmd.arg("--literal-pathspecs");
+    }
+    cmd.args([
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "color.ui=false",
+        "-c",
+        "diff.external=",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
+        "-c",
+        "diff.relative=false",
+    ])
+    .stdin(Stdio::null());
     cmd
 }
 
@@ -196,7 +198,14 @@ pub(crate) fn run_with(
     limit: usize,
     index: Option<&PrivateIndex>,
 ) -> Result<GitOutput> {
-    run_env(cwd, args, limit, index, None)
+    run_env(cwd, args, limit, index, None, true)
+}
+
+/// [`run`] without `--literal-pathspecs`, for a command that gives Git's own pathspec magic to
+/// the commands it starts: `git stash push --include-untracked` removes the new files with
+/// `git clean :/`, and a literal `:/` matches no file.
+pub fn run_with_magic_pathspecs(cwd: &Path, args: &[&OsStr], limit: usize) -> Result<GitOutput> {
+    run_env(cwd, args, limit, None, None, false)
 }
 
 /// [`run_with`] where new objects go to `objects` (no alternates), not to `.git/objects`.
@@ -207,7 +216,7 @@ pub(crate) fn run_with_objects(
     index: &PrivateIndex,
     objects: &Path,
 ) -> Result<GitOutput> {
-    run_env(cwd, args, limit, Some(index), Some(objects))
+    run_env(cwd, args, limit, Some(index), Some(objects), true)
 }
 
 fn run_env(
@@ -216,8 +225,9 @@ fn run_env(
     limit: usize,
     index: Option<&PrivateIndex>,
     objects: Option<&Path>,
+    literal_pathspecs: bool,
 ) -> Result<GitOutput> {
-    let mut cmd = git_command(cwd);
+    let mut cmd = command(cwd, literal_pathspecs);
     if let Some(objects) = objects {
         cmd.env("GIT_OBJECT_DIRECTORY", objects)
             .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");

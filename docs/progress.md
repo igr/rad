@@ -2074,7 +2074,18 @@ The model, persistence, placement and viewer tests failed first. GUI: manual che
 - Tests: the remote branch of each local branch, the fast-forward of a branch that is not checked out, its refusals, and the menu's items.
 - Rows under Origin have no Update: the owner chose that on 2026-12-23. Their Checkout is off when the local branch of the same name is checked out.
 
+## Switch from the branch list (2026-12-28)
+
+- The owner asked for Switch after Checkout in the branch list's menu: stash everything, check out the branch, apply the stash; when the stash does not apply, go back and apply it there.
+- `push::switch` stashes with `--include-untracked`, checks out with `switch_to`, which Checkout uses too, and pops the stash. A failed pop keeps the stash: `go_back` removes the stash's new files that the pop put back, runs `git reset --hard`, checks out the branch or the commit where RAD started, and pops there. When the checkout fails, RAD pops at once. The dialog names the files with conflicts and the new files that the branch has too.
+- `git stash push --include-untracked` runs without `--literal-pathspecs` (`git::run_with_magic_pathspecs`). Git removes the new files with `git clean :/`, and with literal pathspecs `:/` matched no file, so the new files stayed.
+- Switch has the menu item "Switch to <branch>", also under Origin, and is off where Checkout is. While it runs, the New/Checkout button says "Switching…".
+- Tests: the changes and new files on the branch, origin's branch, no changes, a conflict with a new file that the branch has too, a detached HEAD, a branch that another worktree has, the menu's items and the button's label.
+- Manual check #298 passed on 2026-12-28, in a RAD Test copy.
+- Then the owner asked for a separator after Switch and for icons: Checkout has `GitBranch` (in the Tree, `Tag` for a tag, by `checkout_icon`), Switch `ArrowRightLeft`. The native menu loads them as template images, so they take the color of the text. Not run yet: #299.
+- macOS 27 hides the image of a menu item in an app built with the macOS 27 SDK, unless the item sets `preferredImageVisibility` to visible. GPUI Kit 1.1.0 and 1.2.0 do not set it (`native_menu/macos.rs` calls only `setImage:`). The release is built on GitHub's `macos-15` runner (SDK 15.5), where the images stay visible; a local build (SDK 27.3) shows none. A probe showed it without the screen: `NSMenu.size` grows for a 48 × 48 item image only with SDK 15.5 or with `.visible`. To see the icons in a RAD Test copy, mark it like the release: `vtool -set-build-version macos 11.0 15.5 -replace`, then sign it again. When the release moves to a newer SDK, the icons go away until GPUI Kit sets the visibility.
+
 ## Next
 
-1. Not run yet: the rest of Update from the branch list (#297), the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
+1. Not run yet: the menu icons of Checkout and Switch (#299), the rest of Update from the branch list (#297), the Codex parts of #72 and #73, Claude reading a copied reference (#80), Add Project… from the group menu (#55), Put Back in Finder after Move to Trash (#242), Copy Branch Name and Open on GitHub in the branch list's menu (#259), and the pointer's shape over the line of a split tab (#270).
 2. Optional: IME support in the terminal component (upstream).

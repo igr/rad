@@ -56,7 +56,9 @@ gpui_kit::assets::icon_assets!(
         LocateFixed,
         Waypoints,
         Crosshair,
-        Funnel
+        Funnel,
+        Tag,
+        ArrowRightLeft
     ]
 );
 
