@@ -200,6 +200,7 @@ footer a { color: var(--text); }
             <li>Go to File <kbd>⌘K</kbd>: type a name, pick a recent file, or paste a <code>file:line</code>; files whose name matches come first, and files that Git ignores come last</li>
             <li>Locate shows the open file in the project tree</li>
             <li>Go to Line <kbd>⌘L</kbd>, Find in Project <kbd>⌘⇧F</kbd>, Find in File <kbd>⌘F</kbd>, Replace in File <kbd>⌥⌘F</kbd></li>
+            <li>The find bar can match the letter case, whole words only, or a regular expression <kbd>⌥⌘R</kbd>; with a regular expression, a replacement can use <code>$1</code></li>
             <li>Highlighting for Java, Kotlin, Rust, TypeScript, JavaScript, Python, Go, Swift, C, C++ and more, and an outline for Java, Kotlin, Rust, YAML, JSON, TOML, Markdown and shell</li>
             <li>Hex colors such as <code>#FFAE34</code> and <code>0xFFFFAE34</code> show on their own color, also in Review's diffs; View → Show Hex Colors turns this off</li>
             <li>View → Soft Wrap wraps long lines at the edge of the editor</li>
@@ -213,6 +214,7 @@ footer a { color: var(--text); }
             <li>Switch tabs with <kbd>⇧⌘[</kbd> <kbd>⇧⌘]</kbd>; drag a tab, or press <kbd>⌥⇧⌘[</kbd> <kbd>⌥⇧⌘]</kbd>, to move it</li>
             <li>Right-click a tab to close the other tabs or all tabs; RAD saves their changes first</li>
             <li>Copy Path <kbd>⌥⌘C</kbd>: a file and its lines, ready for an AI prompt</li>
+            <li>Edit → Copy GitHub Link: the link to the open file on GitHub in the last commit, with the selected lines; it is also in the editor's right-click menu</li>
             <li>Right-click a file or folder in the tree for New File… and New Folder…; a name such as <code>notes/todo.md</code> also makes the folder</li>
             <li>Right-click a file or folder in the tree to reveal it in Finder, or to move it to the Trash: RAD asks first, and then closes its tabs</li>
             <li>Open a file in its default app from the same menu; a binary or very large file also has a button for it</li>
@@ -294,12 +296,14 @@ footer a { color: var(--text); }
             <li>Check files and Commit <kbd>⌘Enter</kbd>, with no step to stage them; generate the message with a command you choose, or reuse the last commit's; a failed commit shows Git's whole output, hooks included</li>
             <li>Amend changes the last commit instead of making a new one: it adds the checked files, or changes only the message</li>
             <li>Right-click a file, folder or group to Discard its changes or to add new files to Git, or a new file to add it to <code>.gitignore</code>; nothing asks first, and the note after a discard has Undo</li>
+            <li>Right-click a file, folder or group for Copy Diff: its diff as Review shows it, ready for an AI prompt</li>
             <li>The commit tree with HEAD, branch, origin, tag and base badges, and each commit's details; right-click a commit to copy its id or message, or open it on GitHub</li>
             <li>Pick the branch the tree shows, local or on origin, newest first; check out a branch or a tag from the tree</li>
             <li>New/Checkout lists the branches with a search: pick one to check it out, or type a new name to create it</li>
             <li>A picked branch also lists the files it changed since the base, with their diffs and with nothing checked out</li>
             <li>Right-click a branch in the list to check it out, use it as the base, copy its name, open it on GitHub, or delete a local branch: RAD first says how many commits the delete loses</li>
             <li>Update a local branch from origin without checking it out: right-click it for Update from origin/main, for example; RAD moves it only by a fast-forward</li>
+            <li>Switch to a branch with your uncommitted changes, new files too: right-click it for Switch to feature, for example; when they conflict with that branch, RAD goes back and puts them back</li>
             <li>Refresh <kbd>⌘R</kbd> fetches from origin; Pull with rebase, Update onto the freshly pulled base branch, Push, or Force Push with a lease; Pull and Push count the commits, such as ↓1 and ↑2</li>
             <li>A Pull Request button opens GitHub's page that creates the pull request for your branch</li>
             <li>The modes, Commit and the Git commands are also in the Review menu and the command palette</li>
