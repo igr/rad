@@ -250,8 +250,8 @@ pub fn branch_lists(worktree: &Path) -> Result<BranchLists> {
 }
 
 /// Checks out origin's branch `name`: switches to the local branch of that name, or creates it
-/// tracking `origin/<name>`. Refuses uncommitted changes and a rebase in progress, as Pull does.
-/// Returns the text to show.
+/// tracking `origin/<name>`. Takes the uncommitted changes along, as `carrying` does, and refuses a
+/// rebase in progress, as Pull does. Returns the text to show.
 pub fn checkout(worktree: &Path, name: &str) -> Result<String> {
     if rebase_in_progress(worktree)? {
         bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
@@ -260,13 +260,15 @@ pub fn checkout(worktree: &Path, name: &str) -> Result<String> {
     if current.as_deref() == Some(name) {
         return Ok(format!("{name} is already checked out."));
     }
-    if has_changes(worktree)? {
-        let what = current.as_deref().unwrap_or("HEAD");
-        bail!("{what} has uncommitted changes. Commit or stash them, then check out {name}.");
-    }
-    Ok(match switch_to(worktree, name)? {
-        Some(tracking) => format!("Checked out {name}, tracking {tracking}."),
-        None => format!("Switched to {name}."),
+    let check_out = || switch_to(worktree, name);
+    let (tracking, changes) = carrying(worktree, current.as_deref(), name, check_out)?;
+    Ok(match (tracking, changes) {
+        (Some(tracking), true) => {
+            format!("Checked out {name}, tracking {tracking}, with your changes.")
+        }
+        (Some(tracking), false) => format!("Checked out {name}, tracking {tracking}."),
+        (None, true) => format!("Switched to {name} with your changes."),
+        (None, false) => format!("Switched to {name}."),
     })
 }
 
@@ -284,22 +286,24 @@ fn switch_to(worktree: &Path, name: &str) -> Result<Option<String>> {
     Ok((!local).then_some(tracking))
 }
 
-/// Checks out the branch `name` as Checkout does, and takes the uncommitted changes along: Git
-/// stashes them, new files too, checks out `name` and applies the stash there. When the checkout
-/// fails, or the stash does not apply on `name`, RAD goes back and applies the stash where it was
-/// made, so the changes are as before. Returns the text to show.
-pub fn switch(worktree: &Path, name: &str) -> Result<String> {
-    if rebase_in_progress(worktree)? {
-        bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
-    }
-    let current = checked_out_branch(worktree)?;
-    if current.as_deref() == Some(name) {
-        return Ok(format!("{name} is already checked out."));
-    }
-    let head = resolve(worktree, "HEAD")?.ok_or_else(|| anyhow!("There is no commit yet."))?;
-    let from = current.clone().unwrap_or_else(|| head[..7].to_string());
+/// Runs `check_out`, which checks out `to`, and takes the uncommitted changes along: Git stashes
+/// them, new files too, and applies the stash after the checkout. When the checkout fails, or the
+/// stash does not apply on `to`, RAD goes back and applies the stash where it was made, so the
+/// changes are as before. `current`: the checked-out branch. Returns what `check_out` returned,
+/// and whether there were changes to take along.
+fn carrying<T>(
+    worktree: &Path,
+    current: Option<&str>,
+    to: &str,
+    check_out: impl FnOnce() -> Result<T>,
+) -> Result<(T, bool)> {
+    let Some(head) = resolve(worktree, "HEAD")? else {
+        // No commit yet, so nothing to stash on: Git itself refuses to overwrite the files.
+        return Ok((check_out()?, false));
+    };
+    let from = current.map_or_else(|| head[..7].to_string(), str::to_string);
     let before = resolve(worktree, "refs/stash")?;
-    let message = format!("RAD Switch from {from} to {name}");
+    let message = format!("RAD Checkout from {from} to {to}");
     let stash = [
         os("stash"),
         os("push"),
@@ -311,10 +315,7 @@ pub fn switch(worktree: &Path, name: &str) -> Result<String> {
     git::run_with_magic_pathspecs(worktree, &stash, 64 * 1024)?.ok()?;
     let stashed = resolve(worktree, "refs/stash")?.filter(|id| Some(id) != before.as_ref());
     let Some(id) = stashed else {
-        return Ok(match switch_to(worktree, name)? {
-            Some(tracking) => format!("Checked out {name}, tracking {tracking}."),
-            None => format!("Switched to {name}."),
-        });
+        return Ok((check_out()?, false));
     };
     let in_stash = |e: anyhow::Error| {
         anyhow!(
@@ -322,8 +323,8 @@ pub fn switch(worktree: &Path, name: &str) -> Result<String> {
         )
     };
     let pop = [os("stash"), os("pop"), os("--quiet")];
-    let tracking = match switch_to(worktree, name) {
-        Ok(tracking) => tracking,
+    let done = match check_out() {
+        Ok(done) => done,
         Err(e) => {
             git::run(worktree, &pop, 1024 * 1024)?
                 .ok()
@@ -333,24 +334,19 @@ pub fn switch(worktree: &Path, name: &str) -> Result<String> {
     };
     let out = git::run(worktree, &pop, 1024 * 1024)?;
     if out.code == Some(0) {
-        return Ok(match tracking {
-            Some(tracking) => {
-                format!("Checked out {name}, tracking {tracking}, with your changes.")
-            }
-            None => format!("Switched to {name} with your changes."),
-        });
+        return Ok((done, true));
     }
     let files = stash_conflicts(worktree, &out.stderr)?;
     let why = match files.as_slice() {
-        [] => format!("Your changes do not apply on {name}: {}", out.stderr.trim()),
-        files => format!("Your changes to {} conflict with {name}", file_list(files)),
+        [] => format!("Your changes do not apply on {to}: {}", out.stderr.trim()),
+        files => format!("Your changes to {} conflict with {to}", file_list(files)),
     };
     if resolve(worktree, "refs/stash")?.as_deref() != Some(id.as_str()) {
         bail!(
-            "{why}. Git did not keep the stash, so RAD stayed on {name}: your changes are in the files."
+            "{why}. Git did not keep the stash, so RAD stayed on {to}: your changes are in the files."
         );
     }
-    go_back(worktree, &id, current.as_deref().unwrap_or(&head))
+    go_back(worktree, &id, current.unwrap_or(&head))
         .map_err(|e| in_stash(anyhow!("{why}. RAD could not go back to {from}: {e:#}")))?;
     bail!("{why}. RAD went back to {from} and put your changes back.")
 }
@@ -448,17 +444,13 @@ fn file_list(files: &[String]) -> String {
     }
 }
 
-/// Checks out the tag `name`: HEAD is detached at its commit. Refuses uncommitted changes and a
-/// rebase in progress, as Checkout of a branch does. Returns the text to show.
+/// Checks out the tag `name`: HEAD is detached at its commit. Takes the uncommitted changes along
+/// and refuses a rebase in progress, as Checkout of a branch does. Returns the text to show.
 pub fn checkout_tag(worktree: &Path, name: &str) -> Result<String> {
     if rebase_in_progress(worktree)? {
         bail!("A rebase is in progress. Finish or abort it in the Terminal first.");
     }
-    if has_changes(worktree)? {
-        let current = checked_out_branch(worktree)?;
-        let what = current.as_deref().unwrap_or("HEAD");
-        bail!("{what} has uncommitted changes. Commit or stash them, then check out {name}.");
-    }
+    let current = checked_out_branch(worktree)?;
     let tag = format!("refs/tags/{name}");
     let switch = [
         os("switch"),
@@ -466,8 +458,11 @@ pub fn checkout_tag(worktree: &Path, name: &str) -> Result<String> {
         os("--detach"),
         OsStr::new(&tag),
     ];
-    git::run(worktree, &switch, 1024 * 1024)?.ok()?;
-    Ok(format!("Checked out tag {name}. HEAD is detached."))
+    let to = format!("tag {name}");
+    let check_out = || git::run(worktree, &switch, 1024 * 1024)?.ok().map(drop);
+    let ((), changes) = carrying(worktree, current.as_deref(), &to, check_out)?;
+    let with = if changes { " with your changes" } else { "" };
+    Ok(format!("Checked out tag {name}{with}. HEAD is detached."))
 }
 
 /// Creates the branch `name` at the checked-out commit and switches to it (`git switch -c`).
@@ -1153,18 +1148,23 @@ mod tests {
     }
 
     #[test]
-    fn checkout_refuses_uncommitted_changes() {
+    fn checkout_without_a_commit_yet_has_nothing_to_stash() {
         let (dir, root) = repo();
-        let b = branch(&root);
         origin_with_feature(dir.path(), &root);
-        fetch_origin(&root).unwrap();
-        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
-        let err = checkout(&root, "feature/x").unwrap_err().to_string();
-        assert!(err.contains("uncommitted changes"), "{err}");
-        git_ok(&root, &["tag", "v1"]);
-        let err = checkout_tag(&root, "v1").unwrap_err().to_string();
-        assert!(err.contains("uncommitted changes"), "{err}");
-        assert_eq!(branch(&root), b);
+        let (_empty_dir, empty) = empty_repo();
+        let remote = root.parent().unwrap().join("remote.git");
+        git_ok(
+            &empty,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        fetch_origin(&empty).unwrap();
+        std::fs::write(empty.join("new.txt"), "new\n").unwrap();
+        assert_eq!(
+            checkout(&empty, "feature/x").unwrap(),
+            "Checked out feature/x, tracking origin/feature/x."
+        );
+        assert_eq!(read(&empty, "new.txt"), "new\n");
+        assert_eq!(read(&empty, "x.txt"), "x\n");
     }
 
     /// Commits `files` on a new local branch `name` and goes back to the branch of `root`.
@@ -1180,13 +1180,13 @@ mod tests {
     }
 
     #[test]
-    fn switch_takes_the_changes_and_the_new_files_along() {
+    fn checkout_takes_the_changes_and_the_new_files_along() {
         let (_dir, root) = repo();
         other_branch(&root, "other", &[("b.txt", "b on other\n")]);
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
         std::fs::write(root.join("new.txt"), "new\n").unwrap();
         assert_eq!(
-            switch(&root, "other").unwrap(),
+            checkout(&root, "other").unwrap(),
             "Switched to other with your changes."
         );
         assert_eq!(branch(&root), "other");
@@ -1197,13 +1197,13 @@ mod tests {
     }
 
     #[test]
-    fn switch_to_origins_branch_creates_its_tracking_branch() {
+    fn checkout_takes_the_changes_to_a_new_tracking_branch() {
         let (dir, root) = repo();
         origin_with_feature(dir.path(), &root);
         fetch_origin(&root).unwrap();
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
         assert_eq!(
-            switch(&root, "feature/x").unwrap(),
+            checkout(&root, "feature/x").unwrap(),
             "Checked out feature/x, tracking origin/feature/x, with your changes."
         );
         let upstream = git_ok(&root, &["rev-parse", "--abbrev-ref", "@{u}"]);
@@ -1213,19 +1213,19 @@ mod tests {
     }
 
     #[test]
-    fn switch_without_changes_is_a_checkout() {
+    fn checkout_without_changes_makes_no_stash() {
         let (_dir, root) = repo();
         git_ok(&root, &["branch", "other"]);
-        assert_eq!(switch(&root, "other").unwrap(), "Switched to other.");
+        assert_eq!(checkout(&root, "other").unwrap(), "Switched to other.");
         assert_eq!(
-            switch(&root, "other").unwrap(),
+            checkout(&root, "other").unwrap(),
             "other is already checked out."
         );
         assert_eq!(git_ok(&root, &["stash", "list"]), "");
     }
 
     #[test]
-    fn switch_goes_back_with_the_changes_when_they_conflict_with_the_branch() {
+    fn checkout_goes_back_with_the_changes_when_they_conflict_with_the_branch() {
         let (_dir, root) = repo();
         let b = branch(&root);
         let files = [("a.txt", "theirs\n"), ("n.txt", "on other\n")];
@@ -1234,7 +1234,7 @@ mod tests {
         std::fs::write(root.join("n.txt"), "my new file\n").unwrap();
         std::fs::write(root.join("m.txt"), "only mine\n").unwrap();
         assert_eq!(
-            switch(&root, "other").unwrap_err().to_string(),
+            checkout(&root, "other").unwrap_err().to_string(),
             format!(
                 "Your changes to a.txt and n.txt conflict with other. RAD went back to {b} and put \
                  your changes back."
@@ -1252,14 +1252,14 @@ mod tests {
     }
 
     #[test]
-    fn switch_from_a_detached_head_goes_back_to_its_commit() {
+    fn checkout_from_a_detached_head_goes_back_to_its_commit() {
         let (_dir, root) = repo();
         let start = head(&root, "HEAD");
         other_branch(&root, "other", &[("a.txt", "theirs\n")]);
         git_ok(&root, &["switch", "-q", "--detach", &start]);
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
         let short = git_ok(&root, &["rev-parse", "--short", "HEAD"]);
-        let err = switch(&root, "other").unwrap_err().to_string();
+        let err = checkout(&root, "other").unwrap_err().to_string();
         assert!(
             err.contains(&format!("RAD went back to {}", short.trim())),
             "{err}"
@@ -1270,7 +1270,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_keeps_the_changes_when_the_branch_cannot_be_checked_out() {
+    fn checkout_keeps_the_changes_when_the_branch_cannot_be_checked_out() {
         let (dir, root) = repo();
         let b = branch(&root);
         let elsewhere = dir.path().join("elsewhere");
@@ -1278,7 +1278,7 @@ mod tests {
         git_ok(&root, &["worktree", "add", "-q", "-b", "other", path]);
         std::fs::write(root.join("a.txt"), "mine\n").unwrap();
         std::fs::write(root.join("new.txt"), "new\n").unwrap();
-        let err = switch(&root, "other").unwrap_err().to_string();
+        let err = checkout(&root, "other").unwrap_err().to_string();
         assert!(err.contains("already used by worktree"), "{err}");
         assert!(
             err.ends_with(&format!("Your changes are still on {b}.")),
@@ -1303,6 +1303,43 @@ mod tests {
         );
         assert!(git_fails(&root, &["symbolic-ref", "-q", "HEAD"]));
         assert_eq!(head(&root, "HEAD"), tagged);
+    }
+
+    #[test]
+    fn checking_out_a_tag_takes_the_changes_along() {
+        let (_dir, root) = repo();
+        git_ok(&root, &["tag", "v1"]);
+        git_ok(&root, &["commit", "-q", "--allow-empty", "-m", "later"]);
+        std::fs::write(root.join("a.txt"), "mine\n").unwrap();
+        std::fs::write(root.join("new.txt"), "new\n").unwrap();
+        assert_eq!(
+            checkout_tag(&root, "v1").unwrap(),
+            "Checked out tag v1 with your changes. HEAD is detached."
+        );
+        assert!(git_fails(&root, &["symbolic-ref", "-q", "HEAD"]));
+        assert_eq!(read(&root, "a.txt"), "mine\n");
+        assert_eq!(read(&root, "new.txt"), "new\n");
+        assert_eq!(git_ok(&root, &["stash", "list"]), "");
+    }
+
+    #[test]
+    fn checking_out_a_tag_goes_back_when_the_changes_conflict_with_it() {
+        let (_dir, root) = repo();
+        let b = branch(&root);
+        git_ok(&root, &["tag", "v1"]);
+        std::fs::write(root.join("a.txt"), "later\n").unwrap();
+        git_ok(&root, &["commit", "-qam", "later"]);
+        std::fs::write(root.join("a.txt"), "mine\n").unwrap();
+        assert_eq!(
+            checkout_tag(&root, "v1").unwrap_err().to_string(),
+            format!(
+                "Your changes to a.txt conflict with tag v1. RAD went back to {b} and put your \
+                 changes back."
+            )
+        );
+        assert_eq!(branch(&root), b);
+        assert_eq!(read(&root, "a.txt"), "mine\n");
+        assert_eq!(git_ok(&root, &["stash", "list"]), "");
     }
 
     #[test]

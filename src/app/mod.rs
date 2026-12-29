@@ -1705,7 +1705,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_selected_branch_and_the_one_under_the_pointer_have_checkout_switch_and_update(
+    fn the_selected_branch_and_the_one_under_the_pointer_have_checkout_and_update(
         cx: &mut TestAppContext,
     ) {
         use crate::review::commit::tests::git_ok;
@@ -1760,7 +1760,7 @@ mod tests {
             "no row is selected or under the pointer"
         );
         act(cx, &|window, cx| window.hover("branch-feature", cx));
-        for id in ["checkout-feature", "switch-feature", "update-feature"] {
+        for id in ["checkout-feature", "update-feature"] {
             assert!(shown(id, cx), "{id}");
         }
         assert!(
@@ -1790,9 +1790,12 @@ mod tests {
             shown("checkout-solo", cx),
             "a click on a button does not pick its row"
         );
+        std::fs::write(root.join("a.txt"), "changed\n").unwrap();
         act(cx, &|window, cx| window.click("checkout-solo", cx));
         let head = git_ok(&root, &["rev-parse", "--abbrev-ref", "HEAD"]);
         assert_eq!(head.trim(), "solo");
+        let text = std::fs::read_to_string(root.join("a.txt")).unwrap();
+        assert_eq!(text, "changed\n", "Checkout takes the changes along");
         assert!(!shown("checkout-solo", cx), "solo is checked out now");
     }
 
